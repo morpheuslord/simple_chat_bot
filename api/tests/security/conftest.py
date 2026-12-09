@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import sys
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -13,7 +14,7 @@ import pytest_asyncio
 _FAKES = Path(__file__).parents[3] / "core" / "tests" / "abuse" / "w1_fakes.py"
 _spec = importlib.util.spec_from_file_location("w1_fakes", _FAKES)
 assert _spec and _spec.loader
-_fakes = importlib.util.module_from_spec(_spec)
+_fakes = sys.modules.setdefault("w1_fakes", importlib.util.module_from_spec(_spec))
 _spec.loader.exec_module(_fakes)
 _fakes.install()
 
