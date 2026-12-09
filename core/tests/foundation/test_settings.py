@@ -181,6 +181,7 @@ class TestChatDomainValidation:
             ("a" * 60 + ".") * 5 + "com",
             "chat.example.com\n",
             "chat.example.com\x00",
+            "\u212aiosk.example.com",
         ],
     )
     def test_rejects_anything_but_a_host(self, value: str) -> None:

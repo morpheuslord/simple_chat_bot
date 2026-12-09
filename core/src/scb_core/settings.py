@@ -34,13 +34,16 @@ class HostName:
 
     @classmethod
     def is_valid(cls, value: str) -> bool:
-        if not value or len(value) > cls.MAX_LENGTH:
+        if not value or len(value) > cls.MAX_LENGTH or not value.isascii():
             return False
         return all(cls._LABEL.fullmatch(label) for label in value.split("."))
 
     @classmethod
     def normalise(cls, value: str) -> str:
         """Lower-case a host name, or raise ValueError if it is not one."""
+        # Check before lower-casing: some unicode letters lower-case to ASCII.
+        if not value.isascii():
+            raise ValueError("must be a plain ASCII host name")
         host = value.lower()
         if not cls.is_valid(host):
             raise ValueError("must be a plain host name, e.g. chat.example.com")
