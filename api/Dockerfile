@@ -2,7 +2,8 @@
 # Build context is the repository root:  docker build -f api/Dockerfile .
 
 # ---- 1. widget + loader bundle ----
-FROM node:22-alpine AS widget
+# Static assets are the same on every architecture, so build them natively once.
+FROM --platform=$BUILDPLATFORM node:22-alpine AS widget
 WORKDIR /build/widget
 COPY widget/package.json widget/package-lock.json ./
 RUN npm ci

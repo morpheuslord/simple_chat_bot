@@ -1,7 +1,8 @@
 # syntax=docker/dockerfile:1.7
 # Build context is the repository root:  docker build -f dashboard/Dockerfile .
 
-FROM node:22-alpine AS build
+# Static assets are the same on every architecture, so build them natively once.
+FROM --platform=$BUILDPLATFORM node:22-alpine AS build
 WORKDIR /build
 COPY dashboard/package.json dashboard/package-lock.json ./
 RUN npm ci

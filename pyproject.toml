@@ -27,6 +27,8 @@ docs = [
 ]
 
 [tool.ruff]
+# Code samples in the docs are illustrations, not part of the codebase.
+extend-exclude = ["docs", "site"]
 line-length = 100
 target-version = "py312"
 
