@@ -10,10 +10,10 @@ from scb_core.clock import FrozenClock
 from scb_core.db import Database
 from scb_core.db.enums import BanKind, BanScope, RequestKind, UsageStage
 from scb_core.db.models import Ban, RequestRecord, StageUsage
+from scb_core.knowledge.topics import TopicSummarizer
 from scb_core.redis_store import RedisStore
 from scb_worker.cli import app
 from scb_worker.ingestion.media import MediaStore
-from scb_worker.ingestion.topics import TopicSummarizer
 from scb_worker.maintenance import Heartbeat, RetentionCleaner
 from scb_worker.processing.errors import CorruptSourceError
 from sqlalchemy import select
