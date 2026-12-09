@@ -1,4 +1,4 @@
-"""Knowledge pipeline models and embeddings."""
+"""Knowledge base: models, embedding, retrieval and images."""
 
 from scb_core.knowledge.models import ChunkDraft, ConvertedSource, ImageDraft, SourceLocation
 

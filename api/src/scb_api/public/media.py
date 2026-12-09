@@ -9,13 +9,13 @@ from uuid import UUID
 
 from fastapi import APIRouter, Request
 from fastapi.responses import Response
-from pydantic import BaseModel, ConfigDict
 from scb_api.security.errors import ErrorCode, GatewayRejection
 from scb_api.security.tokens import MediaClaims
 from scb_core.abuse.events import ScoringEvent
 from scb_core.crypto import TokenAudience, TokenExpired, TokenInvalid
 from scb_core.db.enums import MediaKind
 from scb_core.db.models import Media
+from scb_core.knowledge.images import StoredImage
 from sqlalchemy import select
 
 if TYPE_CHECKING:
@@ -24,15 +24,6 @@ if TYPE_CHECKING:
     from scb_core.bots import BotRepository, BotView
     from scb_core.crypto import SignedTokenCodec
     from scb_core.db import Database
-
-
-class StoredImage(BaseModel):
-    """A file on the media volume that may be sent to a visitor."""
-
-    model_config = ConfigDict(frozen=True)
-
-    path: str
-    mime: str
 
 
 class KnowledgeImageSource(Protocol):
