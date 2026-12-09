@@ -602,6 +602,13 @@ body {
   opacity: 1;
 }
 
+/* A long placeholder stays on one line instead of growing the input. */
+.scb-input:placeholder-shown {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .scb-input:disabled {
   cursor: not-allowed;
 }
