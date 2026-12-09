@@ -167,6 +167,7 @@ nav:
       - Retention: operations/retention.md
       - Monitoring and logs: operations/monitoring.md
       - Troubleshooting: operations/troubleshooting.md
+      - Pre-release lab test: operations/pre-release-lab-test.md
   - Development:
       - development/index.md
       - Repository layout: development/repo-layout.md
