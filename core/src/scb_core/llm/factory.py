@@ -29,8 +29,9 @@ from pydantic_ai.providers.openrouter import OpenRouterProvider
 from pydantic_ai.settings import ModelSettings
 
 from scb_core.bots import ModelRef
+from scb_core.db.enums import ProviderKind
 from scb_core.llm.prices import PriceBook
-from scb_core.llm.providers import ProviderConfig, ProviderKind, ProviderSource
+from scb_core.llm.providers import ProviderConfig, ProviderSource
 
 
 class ModelUnavailable(Exception):

@@ -20,8 +20,10 @@ from pydantic_ai.exceptions import (
     UsageLimitExceeded,
 )
 from pydantic_ai.messages import ModelMessage
+
+from scb_core.db.enums import UsageStage
 from scb_core.llm.factory import BuiltModel, ModelCallLimits
-from scb_core.llm.usage import StageUsageRecord, UsageRecorder, UsageStage
+from scb_core.llm.usage import StageUsageRecord, UsageRecorder
 
 logger = logging.getLogger(__name__)
 

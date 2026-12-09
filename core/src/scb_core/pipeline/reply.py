@@ -7,9 +7,11 @@ from dataclasses import dataclass, field
 from uuid import UUID
 
 from pydantic_ai import Agent, ModelRetry, RunContext, ToolOutput
+
 from scb_core.bots import BotView
+from scb_core.db.enums import UsageStage
 from scb_core.llm.factory import BuiltModel, ModelCallLimits
-from scb_core.llm.usage import StageUsageRecord, UsageRecorder, UsageStage
+from scb_core.llm.usage import StageUsageRecord, UsageRecorder
 from scb_core.pipeline.agents import CallBudget, CallFailure, SingleCallAgent
 from scb_core.pipeline.models import Passage, Reply
 
