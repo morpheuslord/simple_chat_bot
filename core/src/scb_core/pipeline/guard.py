@@ -11,6 +11,7 @@ from enum import StrEnum
 from functools import lru_cache
 
 from pydantic import BaseModel, Field
+
 from scb_core.bots import BotView
 
 

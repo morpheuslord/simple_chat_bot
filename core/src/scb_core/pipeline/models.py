@@ -9,6 +9,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 from pydantic_ai.messages import ModelMessage
+
 from scb_core.bots import BotView, ModelRef
 from scb_core.llm._interim import ScoringEvent, ScreenResult
 from scb_core.llm.usage import StageUsageRecord

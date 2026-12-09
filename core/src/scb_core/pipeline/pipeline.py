@@ -6,6 +6,7 @@ import logging
 from dataclasses import dataclass, field
 
 from pydantic import BaseModel, ConfigDict, Field
+
 from scb_core.bots import BotView, ModelRef
 from scb_core.db.enums import UsageStage
 from scb_core.llm.factory import BuiltModel, ModelCallLimits, ModelFactory, ModelUnavailable
