@@ -1,0 +1,186 @@
+# Production stack for Komodo (or plain `docker compose`). Images only, no builds.
+#
+# Network layout
+#   edge      cloudflared + api-public. Nothing else is on it, so the tunnel
+#             can reach the public API and nothing more.
+#   frontend  dashboard + api-admin (the dashboard's published port lives here).
+#   backend   internal (no internet): postgres, redis and every app container.
+#   egress    outbound internet for the apps that call LLM providers or crawl.
+name: scb
+
+x-hardening: &hardening
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+
+x-app-env: &app-env
+  ENVIRONMENT: ${ENVIRONMENT:-production}
+  DATABASE_URL: postgresql+asyncpg://scb:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/scb
+  REDIS_URL: redis://redis:6379/0
+  APP_MASTER_KEY: ${APP_MASTER_KEY:?set APP_MASTER_KEY}
+  CHAT_DOMAIN: ${CHAT_DOMAIN:?set CHAT_DOMAIN}
+  TURNSTILE_SITE_KEY: ${TURNSTILE_SITE_KEY:?set TURNSTILE_SITE_KEY}
+  TURNSTILE_SECRET_KEY: ${TURNSTILE_SECRET_KEY:?set TURNSTILE_SECRET_KEY}
+  RETENTION_DAYS: ${RETENTION_DAYS:-30}
+  MEDIA_DIR: /data/media
+  OTEL_EXPORTER_OTLP_ENDPOINT:
+  HF_HUB_OFFLINE: "1"
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: scb
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_DB: scb
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U scb -d scb"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    security_opt:
+      - no-new-privileges:true
+    networks: [backend]
+
+  redis:
+    image: redis:8-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--save", "60", "1"]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    read_only: true
+    <<: *hardening
+    cap_add: [SETUID, SETGID, CHOWN]
+    networks: [backend]
+
+  migrate:
+    image: ghcr.io/morpheuslord/simple-chat-bot-api:${SCB_VERSION:-latest}
+    command: ["migrate"]
+    restart: "no"
+    environment: *app-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+    read_only: true
+    tmpfs: [/tmp]
+    <<: *hardening
+    networks: [backend]
+
+  api-public:
+    image: ghcr.io/morpheuslord/simple-chat-bot-api:${SCB_VERSION:-latest}
+    command: ["serve", "public", "--host", "0.0.0.0", "--port", "8080"]
+    restart: unless-stopped
+    environment: *app-env
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    volumes:
+      - media:/data/media
+    read_only: true
+    tmpfs: [/tmp]
+    <<: *hardening
+    # No published port. Only cloudflared reaches this over the edge network.
+    expose: ["8080"]
+    networks: [edge, backend, egress]
+
+  api-admin:
+    image: ghcr.io/morpheuslord/simple-chat-bot-api:${SCB_VERSION:-latest}
+    command: ["serve", "admin", "--host", "0.0.0.0", "--port", "8081"]
+    restart: unless-stopped
+    environment:
+      <<: *app-env
+      ADMIN_BOOTSTRAP_EMAIL:
+      ADMIN_BOOTSTRAP_PASSWORD:
+      CF_ACCESS_TEAM_DOMAIN:
+      CF_ACCESS_AUD:
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    volumes:
+      - media:/data/media
+    healthcheck:
+      test: ["CMD", "scb-api", "healthcheck", "--port", "8081"]
+      interval: 30s
+      timeout: 5s
+      start_period: 40s
+      retries: 3
+    read_only: true
+    tmpfs: [/tmp]
+    <<: *hardening
+    expose: ["8081"]
+    networks: [frontend, backend, egress]
+
+  worker:
+    image: ghcr.io/morpheuslord/simple-chat-bot-worker:${SCB_VERSION:-latest}
+    command: ["run"]
+    restart: unless-stopped
+    environment:
+      <<: *app-env
+      OMP_NUM_THREADS: ${WORKER_THREADS:-2}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    volumes:
+      - media:/data/media
+    read_only: true
+    tmpfs:
+      - /tmp:size=2g
+    <<: *hardening
+    deploy:
+      resources:
+        limits:
+          cpus: ${WORKER_CPUS:-2.0}
+          memory: ${WORKER_MEMORY:-4g}
+    networks: [backend, egress]
+
+  dashboard:
+    image: ghcr.io/morpheuslord/simple-chat-bot-dashboard:${SCB_VERSION:-latest}
+    restart: unless-stopped
+    depends_on:
+      - api-admin
+    ports:
+      - "${DASHBOARD_BIND:-127.0.0.1}:${DASHBOARD_PORT:-8090}:8080"
+    read_only: true
+    tmpfs:
+      - /tmp
+    <<: *hardening
+    networks: [frontend]
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    command: ["tunnel", "--no-autoupdate", "run"]
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:?set TUNNEL_TOKEN}
+    depends_on:
+      - api-public
+    read_only: true
+    <<: *hardening
+    networks: [edge]
+
+networks:
+  edge: {}
+  frontend: {}
+  backend:
+    internal: true
+  egress: {}
+
+volumes:
+  pgdata: {}
+  redisdata: {}
+  media: {}
