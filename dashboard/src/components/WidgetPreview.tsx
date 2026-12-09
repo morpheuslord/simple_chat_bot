@@ -1,7 +1,8 @@
 import type { BotConfig } from "../api/types";
 
 /** Static mock of the chat widget drawn from the bot's look settings. */
-export function WidgetPreview({ look, logoUrl, dark }: { look: BotConfig["look"]; logoUrl?: string | null; dark?: boolean }) {
+/** The bubble shows the bubble icon when set, else the default icon (like the real widget). */
+export function WidgetPreview({ look, logoUrl, bubbleIconUrl, dark }: { look: BotConfig["look"]; logoUrl?: string | null; bubbleIconUrl?: string | null; dark?: boolean }) {
   const useDark = look.theme === "dark" || (look.theme === "auto" && !!dark);
   const bg = useDark ? "#14171d" : look.colors.background;
   const text = useDark ? "#e8eaf0" : look.colors.text;
@@ -24,7 +25,7 @@ export function WidgetPreview({ look, logoUrl, dark }: { look: BotConfig["look"]
       </div>
       <div style={{ display: "flex", justifyContent: look.bubble_position === "bottom-left" ? "flex-start" : "flex-end", marginTop: 8, maxWidth: 320 }}>
         <div style={{ width: 48, height: 48, borderRadius: "50%", background: accent, display: "grid", placeItems: "center", color: "#fff" }} aria-label="Chat bubble">
-          {logoUrl ? <img src={logoUrl} alt="" width={28} height={28} style={{ borderRadius: "50%" }} /> : "\u{1F4AC}"}
+          {bubbleIconUrl ? <img src={bubbleIconUrl} alt="" width={28} height={28} style={{ borderRadius: "50%" }} /> : "\u{1F4AC}"}
         </div>
       </div>
     </div>

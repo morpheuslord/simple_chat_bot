@@ -73,6 +73,8 @@ class BotColors(ConfigModel):
 class BotLook(ConfigModel):
     title: ShortText = "Chat with us"
     logo_media_id: UUID | None = None
+    # Image on the closed chat bubble; the widget's default icon when None.
+    bubble_icon_media_id: UUID | None = None
     bubble_position: Literal["bottom-right", "bottom-left"] = "bottom-right"
     colors: BotColors = Field(default_factory=BotColors)
     greeting: MessageText = "Hi! Ask me anything about our product."

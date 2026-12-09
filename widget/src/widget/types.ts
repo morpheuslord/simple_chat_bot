@@ -8,6 +8,7 @@ export interface BotLook {
   title?: string;
   logo_media_id?: string | null;
   logo_url?: string | null;
+  bubble_icon_url?: string | null;
   bubble_position?: "left" | "right";
   colors?: { accent?: string; background?: string; text?: string };
   placeholder?: string;

@@ -112,15 +112,21 @@ export class ChatPanel {
     return candidate ? this.renderer.safeUrl(candidate) : null;
   }
 
+  // The closed bubble shows the bot's bubble icon when one is set, else the default icon.
+  private bubbleIconUrl(): string | null {
+    const icon = this.config.look?.bubble_icon_url;
+    return typeof icon === "string" && icon ? this.renderer.safeUrl(icon) : null;
+  }
+
   private buildLauncher(): HTMLButtonElement {
     const button = this.el("button", "scb-launcher");
     button.type = "button";
     button.setAttribute("aria-label", `Open chat: ${this.title()}`);
     button.setAttribute("aria-expanded", "false");
-    const logo = this.logoUrl();
-    if (logo) {
+    const icon = this.bubbleIconUrl();
+    if (icon) {
       const img = this.el("img");
-      img.src = logo;
+      img.src = icon;
       img.alt = "";
       button.appendChild(img);
     } else {
