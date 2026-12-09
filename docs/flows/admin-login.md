@@ -1,0 +1,78 @@
+# Admin login
+
+The dashboard uses local admin accounts, a password, a TOTP second factor, cookie sessions and CSRF protection. Everything is relative to `/api/v1` and goes through the dashboard's nginx, so the browser sees one origin.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor A as Admin
+    participant SPA as Dashboard SPA
+    participant N as nginx
+    participant API as api-admin
+    participant R as Redis
+    participant DB as Postgres
+    A->>SPA: Email and password
+    SPA->>N: POST /api/v1/auth/login
+    N->>API: proxy
+    API->>R: Check login limits (5 per email+IP, 20 per IP, 15 min)
+    API->>DB: Load admin, verify argon2 hash (same work if unknown)
+    alt wrong password, unknown email, or disabled
+        API-->>SPA: 401 invalid_credentials
+    else ok
+        API-->>SPA: Set __Host-scb_pending (5 min) and __Host-scb_csrf, status totp_required or totp_setup_required
+    end
+    opt first login, no TOTP yet
+        SPA->>API: POST /auth/totp/setup (X-CSRF-Token)
+        API-->>SPA: secret and otpauth URI (shown once)
+        A->>A: Scan QR in authenticator app
+    end
+    A->>SPA: 6 digit code
+    SPA->>API: POST /auth/totp/verify (pending cookie, X-CSRF-Token)
+    API->>R: Replay check for the code
+    API->>DB: Create admin_sessions row (token hash)
+    API-->>SPA: Set __Host-scb_session (12 h), rotate csrf cookie, return admin and csrf_token
+    SPA->>API: Later calls with cookie + X-CSRF-Token on every write
+```
+
+## Cookies
+
+| Cookie | Flags | Purpose |
+|---|---|---|
+| `__Host-scb_pending` | HttpOnly, SameSite=Strict, 5 min | Between the password step and TOTP |
+| `__Host-scb_session` | HttpOnly, SameSite=Strict, 12 h absolute | The signed-in session |
+| `__Host-scb_csrf` | SameSite=Strict, readable by JavaScript | CSRF token |
+
+All are `Secure` with `Path=/`. The `__Host-` prefix means the browser only accepts them from a secure origin with no `Domain`.
+
+!!! warning "Secure cookies need HTTPS or localhost"
+    Browsers do not store `Secure` cookies over plain `http://` on a LAN address. Open the dashboard through `http://127.0.0.1:8090` (treated as secure) or put HTTPS in front of it. See [Troubleshooting](../operations/troubleshooting.md#dashboard-login-fails-over-lan-http).
+
+## CSRF: double submit
+
+```mermaid
+sequenceDiagram
+    participant B as Browser
+    participant API as api-admin
+    B->>API: POST /api/v1/bots (cookie scb_csrf, header X-CSRF-Token)
+    API->>API: header equals cookie? bound to this session?
+    API->>API: Origin header, if present, matches host?
+    alt both match
+        API-->>B: 201
+    else mismatch or missing
+        API-->>B: 403 csrf_failed
+    end
+```
+
+Every `POST`, `PUT`, `PATCH` and `DELETE` must send `X-CSRF-Token` equal to the `__Host-scb_csrf` cookie, and `fetch` must use `credentials: "same-origin"`.
+
+## Guard rails
+
+- Wrong password, unknown email and disabled account all return the same `401 invalid_credentials` after the same amount of work.
+- Five wrong TOTP codes burn the pending login.
+- A TOTP code is accepted once. A replay returns `401 invalid_code`.
+- Changing a password ends the admin's other sessions.
+- With Cloudflare Access configured, the admin API also verifies `Cf-Access-Jwt-Assertion` before any of this. See [Cloudflare setup](../getting-started/cloudflare.md#optional-dashboard-behind-cloudflare-access).
+
+## First admin
+
+The first account comes from `ADMIN_BOOTSTRAP_EMAIL` and `ADMIN_BOOTSTRAP_PASSWORD` on first start. TOTP is enrolled at that account's first login. See [First admin](../getting-started/first-admin.md).

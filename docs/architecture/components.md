@@ -1,0 +1,110 @@
+# Components
+
+## Containers
+
+| Service | Image | Role | Publishes a port |
+|---|---|---|---|
+| `postgres` | `pgvector/pgvector:pg17` | Bots, knowledge, vectors, logs, bans, settings | no |
+| `redis` | `redis:8-alpine` | Sessions, challenges, counters, scores, ban mirror, job queue | no |
+| `migrate` | `simple-chat-bot-api` | Runs database migrations, then exits | no |
+| `api-public` | `simple-chat-bot-api` | Internet-facing API: loader, embed page, session, chat, media | no (edge network only) |
+| `api-admin` | `simple-chat-bot-api` | Admin API for the dashboard | no |
+| `worker` | `simple-chat-bot-worker` | Ingestion, crawls, retention, key rotation | no |
+| `dashboard` | `simple-chat-bot-dashboard` | nginx serving the React SPA, proxying `/api/` | yes, `DASHBOARD_BIND:DASHBOARD_PORT` |
+| `cloudflared` | `cloudflare/cloudflared` | Outbound tunnel connector | no |
+
+## Component view of the public API
+
+```mermaid
+flowchart TB
+    subgraph PublicApp["api-public (FastAPI)"]
+        direction TB
+        RT["Routes<br/>loader, embed, session, chat, media"]
+        SEC["Security<br/>IP trust, origin policy, tickets"]
+        GW["Gateway<br/>AbuseGuard, BanService, rate limits"]
+        PIPE["AnswerPipeline<br/>guard, retrieve, answer, check, judge"]
+        LOGR["RequestLog"]
+    end
+    subgraph Core["scb_core (shared library)"]
+        SET["Settings and Clock"]
+        CRY["Crypto<br/>KeyDerivation, SecretBox, SignedTokenCodec, SigningKeyRing"]
+        BOTS["Bots<br/>BotRepository, OriginPolicy"]
+        KNOW["Knowledge<br/>embedding, retrieval, images"]
+        LLMF["LLM<br/>ModelFactory, CostCalculator"]
+        SCR["Screening<br/>SensitivityScanner"]
+        DBL["Database, RedisStore"]
+    end
+    RT --> SEC --> GW --> PIPE
+    PIPE --> KNOW
+    PIPE --> LLMF
+    PIPE --> SCR
+    GW --> DBL
+    SEC --> CRY
+    RT --> BOTS
+    PIPE --> LOGR --> DBL
+```
+
+## Component view of the worker
+
+```mermaid
+flowchart TB
+    subgraph Worker["worker"]
+        JC["Job consumer"]
+        SCH["Scheduler"]
+        ING["Ingestion<br/>convert, OCR, chunk"]
+        CRL["Crawler<br/>robots, depth, private-address block"]
+        SCRN["Screening"]
+        EMB["Embedding"]
+        SUM["Topic summary"]
+        RET["Retention cleanup"]
+        ROT["Signing key rotation"]
+    end
+    Q[("Redis job queue")] --> JC --> ING
+    JC --> CRL --> ING
+    ING --> SCRN --> EMB --> SUM
+    SCH --> RET
+    SCH --> ROT
+    SCH --> CRL
+    EMB --> PG[("Postgres")]
+    RET --> PG
+    ROT --> PG
+```
+
+## Shared library: `scb_core`
+
+Both APIs and the worker use one Python package, so models and database code are not duplicated.
+
+| Area | Responsibility |
+|---|---|
+| `settings`, `clock` | `AppSettings` from the environment, injectable `Clock` for tests |
+| `db` | `Database`, ORM models, Alembic migrations |
+| `redis_store` | `RedisStore` with the `scb:` key prefix |
+| `crypto` | HKDF key derivation, AES-256-GCM `SecretBox`, signed tokens, signing key ring |
+| `bots` | `BotRepository`, `BotConfig` models, `OriginPolicy` |
+| `abuse` | `AbuseGuard`, `BanService`, `ExemptionList`, scoring events |
+| `knowledge` | Embedder, retrieval, images, source models |
+| `screening` | `SensitivityScanner` |
+| `llm` | `ModelFactory`, usage recording, `CostCalculator` |
+| `pipeline` | `AnswerPipeline` and its stages |
+| `request_log` | Writing `requests` rows |
+
+## What talks to what
+
+```mermaid
+flowchart LR
+    PUB["api-public"] -->|read/write| PG[("Postgres")]
+    PUB -->|read/write| RD[("Redis")]
+    PUB -->|read| MED[("media")]
+    PUB -->|chat calls| LLM["Providers"]
+    ADM["api-admin"] -->|read/write| PG
+    ADM -->|read/write| RD
+    ADM -->|write uploads| MED
+    ADM -->|playground calls| LLM
+    WRK["worker"] -->|read/write| PG
+    WRK -->|jobs| RD
+    WRK -->|write images| MED
+    WRK -->|crawl| WEB["Public web"]
+    WRK -->|screening pass, optional| LLM
+    DSH["dashboard"] -->|proxy| ADM
+    CFD["cloudflared"] --> PUB
+```
