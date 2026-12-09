@@ -2,7 +2,7 @@
 
 ## OCR
 
-OCR runs in the worker with **RapidOCR on CPU**, inside Docling. Models are baked into the image at build time (`scb-worker download-models`), so the worker runs fully offline.
+OCR runs in the worker with **RapidOCR on CPU** (ONNX Runtime), inside Docling (pinned to 2.157.0). Models are baked into the image at build time (`scb-worker download-models`), so the worker runs fully offline. Torch is the CPU-only build.
 
 | Input | OCR |
 |---|---|
@@ -18,12 +18,12 @@ OCR on a small ARM board is slow. The worker has CPU thread and memory limits (`
 
 ## Images become knowledge images
 
-Every figure in a document and every uploaded image is stored as a **knowledge image** with:
+Every figure in a document (at least 48 px on a side, up to 200 per source) and every uploaded image is stored as a **knowledge image** with:
 
 - a caption (if the document has one)
-- the OCR text
+- the OCR text (for a figure, the text Docling found inside its area. For an uploaded image, all the text in it)
 - its source, page and position
-- links to the chunks next to it
+- links to the two chunks nearest to it in reading order (on the same page when pages exist)
 
 ```mermaid
 flowchart LR
@@ -45,11 +45,11 @@ The model cannot pick an arbitrary image. The output validator rejects image IDs
 
 ## Why images start held
 
-Screenshots and diagrams often reveal things text screening cannot see: internal URLs, admin consoles, hostnames in a terminal, customer names. So images are `held` by default and a human approves them. Do not skip this.
+Screenshots and diagrams often reveal things text screening cannot see: internal URLs, admin consoles, hostnames in a terminal, customer names. So **every** image starts `held` and a human approves it. The OCR text is still screened and its reasons are shown, but a clean scan does not release an image. Do not skip this.
 
 ## What is not done in 0.1.0
 
-The platform does not generate AI descriptions of images. Searchability relies on captions, OCR text and the surrounding chunks. Write captions in your documents.
+The platform does not generate AI descriptions of images. Searchability relies on captions, OCR text and the surrounding chunks. Write captions in your documents. A figure's caption is shown with the image under the answer.
 
 ## Image checklist
 

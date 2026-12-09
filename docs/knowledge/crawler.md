@@ -22,11 +22,13 @@ flowchart TD
 
 | Option | Range | Notes |
 |---|---|---|
-| Single page | | No `crawl` options: just that URL |
-| `max_depth` | 0 to 5 | Links followed from the start page |
-| `max_pages` | 1 to 500 | Total page budget |
-| `use_sitemap` | on/off | Also read the site's sitemap |
-| `recrawl_every_hours` | number or none | Scheduled re-crawl |
+| Single page | | No `crawl` options: just that URL (it is still checked against `robots.txt`) |
+| `max_depth` | 0 to 5, default 1 | Links followed from the start page |
+| `max_pages` | 1 to 500, default 50 | Total page budget |
+| `use_sitemap` | on/off, default off | Also read the site's sitemap (up to 5 child sitemaps), queued at the deepest level |
+| `recrawl_every_hours` | 1 to 2160, or none | Scheduled re-crawl. The worker checks every 5 minutes |
+
+Fixed limits: 5 MB per page, 15 s per request, at most 5 redirects, 0.2 s pause between pages, HTML pages only (links to files such as PDF, images, scripts and archives are skipped). The crawler identifies itself as `SourceLockedBot-Crawler/1.0`.
 
 ## Safety rules
 
@@ -35,10 +37,10 @@ flowchart TD
 | `http` and `https` only | No `file:`, `ftp:` and others |
 | `robots.txt` is respected | Be a good citizen |
 | Same host as the start URL | A crawl cannot wander across the internet |
-| Private and internal addresses are blocked | Stops a crawl being used to probe your own network (server-side request forgery) |
-| Redirects are checked the same way | A public URL cannot redirect into your network |
+| Private and internal addresses are blocked | Stops a crawl being used to probe your own network (server-side request forgery). The host name is resolved first and the connection goes to the checked address, so a name cannot flip to an internal one |
+| Redirects are checked the same way, and a redirect to another host is skipped | A public URL cannot redirect into your network |
 
-If the start URL points at a private address, the source fails with a reason.
+If the start URL points at a private address, is blocked by `robots.txt`, or cannot be fetched, the source fails with a reason. A failing page later in the crawl is skipped and noted in the source's warnings.
 
 ## Good crawl hygiene
 
