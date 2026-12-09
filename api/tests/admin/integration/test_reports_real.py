@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import timedelta
 from decimal import Decimal
 from ipaddress import ip_address, ip_network
+from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
@@ -31,7 +32,7 @@ from scb_core.db.models import (
 from .conftest import RealHarness
 
 
-async def add_request(h: RealHarness, bot: BotView | None, **kw) -> int:
+async def add_request(h: RealHarness, bot: BotView | None, **kw: Any) -> int:
     defaults = dict(
         kind=RequestKind.CHAT,
         ip_hash="h1",
@@ -51,7 +52,7 @@ async def add_request(h: RealHarness, bot: BotView | None, **kw) -> int:
         return row.id
 
 
-async def add_usage(h: RealHarness, bot: BotView, request_id: int | None, **kw) -> None:
+async def add_usage(h: RealHarness, bot: BotView, request_id: int | None, **kw: Any) -> None:
     defaults = dict(
         bot_id=bot.id,
         request_id=request_id,
@@ -70,7 +71,7 @@ async def add_usage(h: RealHarness, bot: BotView, request_id: int | None, **kw) 
 
 
 class TestRequestLog:
-    async def test_filters_and_paging(self, admin: RealHarness, bot: BotView):
+    async def test_filters_and_paging(self, admin: RealHarness, bot: BotView) -> None:
         ids = [await add_request(admin, bot, message=f"message {i}") for i in range(5)]
         await add_request(
             admin, bot, label="off_topic", outcome="deflected", ip_hash="h2", country="FR"
@@ -100,13 +101,13 @@ class TestRequestLog:
         assert (await admin.get(f"/requests?bot_id={uuid4()}")).json()["items"] == []
         assert (await admin.get("/requests?cursor=abc")).status_code == 400
 
-    async def test_search_text_is_literal(self, admin: RealHarness, bot: BotView):
+    async def test_search_text_is_literal(self, admin: RealHarness, bot: BotView) -> None:
         await add_request(admin, bot, message="100% sure")
         await add_request(admin, bot, message="nothing special")
         hits = (await admin.get("/requests?q=%25")).json()["items"]
         assert [h["message"] for h in hits] == ["100% sure"]
 
-    async def test_detail_has_usage_and_totals(self, admin: RealHarness, bot: BotView):
+    async def test_detail_has_usage_and_totals(self, admin: RealHarness, bot: BotView) -> None:
         rid = await add_request(admin, bot)
         await add_usage(admin, bot, rid)
         await add_usage(
@@ -125,13 +126,15 @@ class TestRequestLog:
         assert listed["bot_name"] == bot.name and listed["ip"] == "203.0.113.9"
         assert (await admin.get("/requests/999999")).status_code == 404
 
-    async def test_audit_rows_are_searchable_by_prefix(self, admin: RealHarness):
+    async def test_audit_rows_are_searchable_by_prefix(self, admin: RealHarness) -> None:
         await admin.post("/bots", json={"name": "x"})
         rows = (await admin.get("/requests?kind=security&event_prefix=admin.")).json()["items"]
         assert {r["event"] for r in rows} >= {"admin.bot.create", "admin.auth.login"}
         assert (await admin.get("/requests?event_prefix=admin_")).json()["items"] == []
 
-    async def test_score_history_lists_scored_events(self, admin: RealHarness, bot: BotView):
+    async def test_score_history_lists_scored_events(
+        self, admin: RealHarness, bot: BotView
+    ) -> None:
         await add_request(
             admin,
             bot,
@@ -164,7 +167,7 @@ class TestRequestLog:
 
 
 class TestOverview:
-    async def test_counts_and_spend(self, admin: RealHarness, bot: BotView):
+    async def test_counts_and_spend(self, admin: RealHarness, bot: BotView) -> None:
         now = admin.clock.now()
         for label in ("answered", "answered", "off_topic", "not_in_knowledge"):
             rid = await add_request(admin, bot, label=label, at=now)
@@ -199,7 +202,7 @@ class TestOverview:
         assert week["totals"]["messages"] == 5
         assert (await admin.get(f"/overview?bot_id={uuid4()}")).json()["totals"]["messages"] == 0
 
-    async def test_pending_work(self, admin: RealHarness, bot: BotView):
+    async def test_pending_work(self, admin: RealHarness, bot: BotView) -> None:
         async with admin.database.session() as s:
             source = KnowledgeSource(
                 bot_id=bot.id, kind=SourceKind.URL, origin="https://x.test", status="failed"
@@ -225,7 +228,7 @@ class TestOverview:
         pending = (await admin.get("/overview")).json()["pending"]
         assert pending == {"held_items": 1, "permanent_review": 1, "failed_sources": 1}
 
-    async def test_todays_spend_against_the_cap(self, admin: RealHarness, bot: BotView):
+    async def test_todays_spend_against_the_cap(self, admin: RealHarness, bot: BotView) -> None:
         now = admin.clock.now()
         await add_usage(admin, bot, None, created_at=now, cost_usd=Decimal("0.5"))
         await add_usage(admin, bot, None, created_at=now, cost_usd=Decimal("9"), is_test=True)
@@ -278,7 +281,7 @@ class TestBans:
             await s.commit()
         return {k: v.id for k, v in rows.items()}
 
-    async def test_listing_by_status_and_scope(self, admin: RealHarness, bot: BotView):
+    async def test_listing_by_status_and_scope(self, admin: RealHarness, bot: BotView) -> None:
         ids = await self.seed(admin, bot)
 
         async def reasons(path: str) -> set[str]:
@@ -310,7 +313,7 @@ class TestCost:
         await add_usage(h, bot, rid, cost_usd=Decimal("5"), created_at=now, is_test=True)
         await add_usage(h, bot, None, created_at=now, model_name="mystery-model", cost_usd=0)
 
-    async def test_actual_by_every_grouping(self, admin: RealHarness, bot: BotView):
+    async def test_actual_by_every_grouping(self, admin: RealHarness, bot: BotView) -> None:
         await self.seed(admin, bot)
         base = "/cost/actual?group_by="
         by_outcome = {r["key"]: r for r in (await admin.get(base + "outcome")).json()["rows"]}
@@ -332,7 +335,9 @@ class TestCost:
         with_tests = (await admin.get(base + "bot&include_tests=true")).json()
         assert with_tests["rows"][0]["cost_usd"] == "5.042000"
 
-    async def test_summary_caps_sessions_and_unpriced(self, admin: RealHarness, bot: BotView):
+    async def test_summary_caps_sessions_and_unpriced(
+        self, admin: RealHarness, bot: BotView
+    ) -> None:
         await self.seed(admin, bot)
         async with admin.database.session() as s:
             s.add(
@@ -359,7 +364,7 @@ class TestCost:
         assert data["cap"][0]["cap_usd"] == "2.00"
         assert "from" in data and "to" in data
 
-    async def test_range_rules(self, admin: RealHarness):
+    async def test_range_rules(self, admin: RealHarness) -> None:
         assert (
             await admin.get("/cost/actual?group_by=bot&from=2020-01-01T00:00:00Z")
         ).status_code == 400
@@ -369,7 +374,7 @@ class TestCost:
             )
         ).status_code == 400
 
-    async def test_empty_data_is_fine(self, admin: RealHarness):
+    async def test_empty_data_is_fine(self, admin: RealHarness) -> None:
         data = (await admin.get("/cost/actual?group_by=outcome")).json()
         assert data["rows"] == [] and data["summary"]["total_usd"] == "0"
         assert (
@@ -377,7 +382,9 @@ class TestCost:
             and data["summary"]["refusal_share"] == 0
         )
 
-    async def test_token_averages_prefer_traffic_then_tests(self, admin: RealHarness, bot: BotView):
+    async def test_token_averages_prefer_traffic_then_tests(
+        self, admin: RealHarness, bot: BotView
+    ) -> None:
         empty = (await admin.get("/cost/token-averages")).json()["stages"]
         assert {s["stage"]: s["source"] for s in empty} == {
             "answer": "none",
@@ -396,7 +403,7 @@ class TestCost:
         assert traffic["answer"]["source"] == "traffic" and traffic["answer"]["input_tokens"] == 900
         assert traffic["answer"]["samples"] == 50 and traffic["judge"]["source"] == "none"
 
-    async def test_calculator(self, admin: RealHarness):
+    async def test_calculator(self, admin: RealHarness) -> None:
         provider = (
             await admin.post(
                 "/providers", json={"name": "p", "kind": "openai", "credentials": {"api_key": "k"}}
@@ -447,7 +454,7 @@ class TestCost:
         assert unpriced["unpriced"] == ["mystery"] and Decimal(unpriced["cost_per_day_usd"]) == 0
         assert nothing["per_stage"] == [] and nothing["conversations_per_day_at_cap"] is None
 
-    async def test_calculator_zero_traffic_and_no_cap(self, admin: RealHarness):
+    async def test_calculator_zero_traffic_and_no_cap(self, admin: RealHarness) -> None:
         body = {
             "conversations_per_day": 0,
             "messages_per_conversation": 1,

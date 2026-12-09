@@ -23,7 +23,7 @@ INT_PARAMS = {"request_id": "1", "ip_hash": "abc123"}
 
 def routes(h: Harness) -> list[tuple[str, str, Dependant]]:
     """Flatten the app's routes (FastAPI keeps included routers lazily)."""
-    found = []
+    found: list[tuple[str, str, Dependant]] = []
     for route in h.app.routes:
         if isinstance(route, APIRoute):
             items = [(route.methods, route.path, route.dependant)]
@@ -32,7 +32,7 @@ def routes(h: Harness) -> list[tuple[str, str, Dependant]]:
         else:
             continue
         for methods, path, dependant in items:
-            for method in sorted(methods - {"HEAD", "OPTIONS"}):
+            for method in sorted((methods or set()) - {"HEAD", "OPTIONS"}):
                 found.append((method, path, dependant))
     return found
 
@@ -41,14 +41,16 @@ def fill(path: str) -> str:
     return re.sub(r"\{(\w+)\}", lambda m: INT_PARAMS.get(m.group(1), str(uuid4())), path)
 
 
-async def test_the_app_has_routes_and_the_open_list_is_exactly_as_expected(harness: Harness):
+async def test_the_app_has_routes_and_the_open_list_is_exactly_as_expected(
+    harness: Harness,
+) -> None:
     found = routes(harness)
     assert len(found) >= 75
     paths = {(m, p) for m, p, _ in found}
     assert OPEN_ROUTES <= paths
 
 
-async def test_every_route_rejects_anonymous_callers(harness: Harness):
+async def test_every_route_rejects_anonymous_callers(harness: Harness) -> None:
     checked = 0
     for method, path, _ in routes(harness):
         if (method, path) in OPEN_ROUTES:
@@ -60,7 +62,7 @@ async def test_every_route_rejects_anonymous_callers(harness: Harness):
     assert checked >= 70
 
 
-async def test_open_routes_still_need_their_own_proof(harness: Harness):
+async def test_open_routes_still_need_their_own_proof(harness: Harness) -> None:
     for method, path in sorted(OPEN_ROUTES - {("POST", "/api/v1/auth/login"), ("GET", "/healthz")}):
         resp = await harness.client.request(method, path, json={"code": "123456"})  # type: ignore[union-attr]
         assert resp.status_code == 401, path
@@ -68,7 +70,7 @@ async def test_open_routes_still_need_their_own_proof(harness: Harness):
     assert login.status_code == 422
 
 
-async def test_every_protected_route_declares_the_auth_dependencies(harness: Harness):
+async def test_every_protected_route_declares_the_auth_dependencies(harness: Harness) -> None:
     for method, path, dependant in routes(harness):
         if (method, path) in OPEN_ROUTES:
             continue
@@ -76,7 +78,7 @@ async def test_every_protected_route_declares_the_auth_dependencies(harness: Har
         assert {"require_admin", "csrf_protect"} <= names, f"{method} {path}"
 
 
-async def test_every_state_changing_route_needs_a_csrf_token(signed_in: Harness):
+async def test_every_state_changing_route_needs_a_csrf_token(signed_in: Harness) -> None:
     checked = 0
     for method, path, _ in routes(signed_in):
         if method in SAFE or (method, path) in OPEN_ROUTES:
@@ -88,7 +90,7 @@ async def test_every_state_changing_route_needs_a_csrf_token(signed_in: Harness)
     assert checked >= 35
 
 
-async def test_unknown_paths_and_methods_use_the_envelope(signed_in: Harness):
+async def test_unknown_paths_and_methods_use_the_envelope(signed_in: Harness) -> None:
     r = await signed_in.get("/nothing-here")
     assert r.status_code == 404 and r.json()["error"]["code"] == "not_found"
     assert "request_id" in r.json()
@@ -97,7 +99,7 @@ async def test_unknown_paths_and_methods_use_the_envelope(signed_in: Harness):
 
 
 @pytest.mark.parametrize("env,expected", [("production", 404), ("development", 200), ("test", 200)])
-async def test_openapi_docs_only_outside_production(env: str, expected: int):
+async def test_openapi_docs_only_outside_production(env: str, expected: int) -> None:
     h = await Harness(environment=env).open()
     for path in ("/docs", "/redoc", "/openapi.json"):
         r = await h.client.get(path)  # type: ignore[union-attr]
@@ -105,12 +107,12 @@ async def test_openapi_docs_only_outside_production(env: str, expected: int):
     await h.close()
 
 
-async def test_healthz_is_open_and_minimal(harness: Harness):
+async def test_healthz_is_open_and_minimal(harness: Harness) -> None:
     r = await harness.client.get("/healthz")  # type: ignore[union-attr]
     assert r.status_code == 200 and r.json() == {"status": "ok"}
 
 
-async def test_responses_carry_security_headers(harness: Harness):
+async def test_responses_carry_security_headers(harness: Harness) -> None:
     r = await harness.client.get("/healthz")  # type: ignore[union-attr]
     assert r.headers["x-content-type-options"] == "nosniff"
     assert r.headers["x-frame-options"] == "DENY"

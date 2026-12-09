@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from decimal import Decimal
-from uuid import uuid4
+from typing import Any
+from uuid import UUID, uuid4
 
 from scb_api.admin.schemas.common import Page
 from scb_api.admin.schemas.lab import ActualSpendOut, SpendSummary
@@ -21,7 +22,7 @@ from .conftest import Harness
 NOW = datetime(2026, 12, 9, tzinfo=UTC)
 
 
-def ban(**over) -> BanOut:
+def ban(**over: Any) -> BanOut:
     base = dict(
         id=uuid4(),
         network="1.2.3.0/24",
@@ -41,7 +42,7 @@ def ban(**over) -> BanOut:
     return BanOut(**{**base, **over})
 
 
-async def test_request_filters_reach_the_service(signed_in: Harness):
+async def test_request_filters_reach_the_service(signed_in: Harness) -> None:
     svc = signed_in.stubs["request_log"]
     svc.list.return_value = Page[RequestRow](items=[])
     bot = uuid4()
@@ -56,7 +57,7 @@ async def test_request_filters_reach_the_service(signed_in: Harness):
     assert page.limit == 5
 
 
-async def test_manual_ban_records_who_did_it(signed_in: Harness):
+async def test_manual_ban_records_who_did_it(signed_in: Harness) -> None:
     svc = signed_in.stubs["bans"]
     svc.create_manual.return_value = ban()
     r = await signed_in.post("/bans", json={"network": "1.2.3.0/24", "reason": "abuse"})
@@ -66,7 +67,7 @@ async def test_manual_ban_records_who_did_it(signed_in: Harness):
     assert signed_in.audit.events[-1]["event"] == "admin.ban.create"
 
 
-async def test_ban_listing_defaults_to_active(signed_in: Harness):
+async def test_ban_listing_defaults_to_active(signed_in: Harness) -> None:
     svc = signed_in.stubs["bans"]
     svc.list_bans.return_value = Page[BanOut](items=[ban()])
     r = await signed_in.get("/bans")
@@ -74,7 +75,7 @@ async def test_ban_listing_defaults_to_active(signed_in: Harness):
     assert svc.list_bans.call_args.args[0] == "active"
 
 
-async def test_cost_actual_serialises_from_with_its_wire_name(signed_in: Harness):
+async def test_cost_actual_serialises_from_with_its_wire_name(signed_in: Harness) -> None:
     svc = signed_in.stubs["cost"]
     svc.actual.return_value = ActualSpendOut(
         group_by="day",
@@ -100,7 +101,7 @@ async def test_cost_actual_serialises_from_with_its_wire_name(signed_in: Harness
     assert svc.actual.call_args.args[0].from_ == datetime(2026, 12, 1, tzinfo=UTC)
 
 
-async def test_overview_passes_range_and_bot(signed_in: Harness):
+async def test_overview_passes_range_and_bot(signed_in: Harness) -> None:
     svc = signed_in.stubs["overview"]
     svc.overview.return_value = OverviewOut(
         range="7d",
@@ -115,14 +116,14 @@ async def test_overview_passes_range_and_bot(signed_in: Harness):
     assert svc.overview.call_args.args == ("7d", bot)
 
 
-async def test_service_errors_become_envelopes(signed_in: Harness):
+async def test_service_errors_become_envelopes(signed_in: Harness) -> None:
     r = await signed_in.get(f"/bots/{uuid4()}")
     assert r.status_code == 404
     body = r.json()
     assert set(body) == {"error", "request_id"} and body["error"]["code"] == "not_found"
 
 
-async def test_unexpected_exceptions_do_not_leak_details(signed_in: Harness):
+async def test_unexpected_exceptions_do_not_leak_details(signed_in: Harness) -> None:
     svc = signed_in.stubs["settings"]
     svc.get.side_effect = RuntimeError("password=hunter2 at /srv/secret/path")
     r = await signed_in.get("/settings")
@@ -131,8 +132,8 @@ async def test_unexpected_exceptions_do_not_leak_details(signed_in: Harness):
     assert r.json()["error"]["code"] == "internal_error"
 
 
-async def test_image_responses_are_locked_down(signed_in: Harness):
-    async def serve(media_id):
+async def test_image_responses_are_locked_down(signed_in: Harness) -> None:
+    async def serve(media_id: UUID) -> tuple[bytes, str]:
         return b"\x89PNG....", "text/html"  # a hostile mime type must not be echoed
 
     signed_in.bots.read_media = serve  # type: ignore[method-assign]
