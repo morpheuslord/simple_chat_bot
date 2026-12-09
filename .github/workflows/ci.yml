@@ -1,0 +1,108 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    name: Python (lint, types, tests)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: scb
+          POSTGRES_PASSWORD: scb
+          POSTGRES_DB: scb_test
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd "pg_isready -U scb"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+      redis:
+        image: redis:8-alpine
+        ports:
+          - 56379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      TEST_DATABASE_URL: postgresql+asyncpg://scb:scb@localhost:55432/scb_test
+      TEST_REDIS_URL: redis://localhost:56379/15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+
+      - name: Install
+        run: uv sync --all-packages --locked
+
+      - name: Lint
+        run: uv run ruff check .
+
+      - name: Format
+        run: uv run ruff format --check .
+
+      # Each package's tests live in a "tests" package, so type-check them one at a time.
+      - name: Type-check
+        run: |
+          uv run mypy core/src core/tests conftest.py
+          uv run mypy api/src api/tests
+          uv run mypy worker/src worker/tests
+
+      - name: Test
+        run: uv run pytest
+
+  node:
+    name: ${{ matrix.project }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [widget, dashboard]
+    defaults:
+      run:
+        working-directory: ${{ matrix.project }}
+    steps:
+      - uses: actions/checkout@v7
+
+      # Skips cleanly until the project exists on this branch.
+      - uses: actions/setup-node@v7
+        if: hashFiles(format('{0}/package.json', matrix.project)) != ''
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: ${{ matrix.project }}/package-lock.json
+
+      - name: Install
+        if: hashFiles(format('{0}/package.json', matrix.project)) != ''
+        run: npm ci
+
+      - name: Lint
+        if: hashFiles(format('{0}/package.json', matrix.project)) != ''
+        run: npm run lint
+
+      - name: Test
+        if: hashFiles(format('{0}/package.json', matrix.project)) != ''
+        run: npm test
+
+      - name: Build
+        if: hashFiles(format('{0}/package.json', matrix.project)) != ''
+        run: npm run build
