@@ -1,0 +1,117 @@
+# Troubleshooting
+
+Find your symptom, check the likely causes in order, apply the fix.
+
+```mermaid
+flowchart TD
+    S["Symptom"] --> A{"Visitors or dashboard?"}
+    A -->|"visitors"| V["Check tunnel, then embed, then challenge, then chat"]
+    A -->|"dashboard"| D["Check port bind, cookies, login"]
+    A -->|"background work"| W["Check worker logs"]
+```
+
+## Quick triage
+
+```bash
+docker compose -p scb ps
+docker compose -p scb logs --tail 100 migrate api-public api-admin worker
+```
+
+## The bubble does not appear
+
+| Likely cause | How to check | Fix |
+|---|---|---|
+| Script tag wrong or blocked | Browser console: 404 or CSP error for `loader.js` | Check the `src` host equals `CHAT_DOMAIN`. Allow the chat domain in your site's CSP `script-src` and `frame-src`. |
+| Tunnel down | `https://CHAT_DOMAIN/loader.js` returns 502 or Cloudflare error | Check `cloudflared` logs and `TUNNEL_TOKEN`. |
+| Hostname route wrong | Tunnel public hostname is not `http://api-public:8080` | Fix it in the Zero Trust dashboard. |
+| `data-bot` wrong | Embed page shows "chat unavailable" | Copy the snippet again from the bot page. |
+| Bot disabled | Same unavailable page | Enable the bot. |
+| Host origin not allowed | Frame refused in console: "Refused to frame" | Add the exact origin (`https://www.acme.com` is not `https://acme.com`). |
+| Ad blocker or privacy extension | Works in a private window | Some blockers hide chat widgets. Ask the visitor to allow the site, or choose a plain subdomain name. |
+
+## The bubble appears but the chat says unavailable
+
+| Likely cause | Fix |
+|---|---|
+| Embed opened outside an iframe | Expected. Use the loader or an iframe. |
+| Referer stripped by your site's `Referrer-Policy: no-referrer` | Use `strict-origin-when-cross-origin` (browser default) on the host site. |
+| Address is banned | Check **Bans**. Lift or exempt the address. |
+| Origin has a trailing path or wrong scheme | Origins are `scheme://host[:port]` only. |
+
+## "Always reverify" or Turnstile loops
+
+| Likely cause | Fix |
+|---|---|
+| Turnstile widget hostname differs from `CHAT_DOMAIN` | Make them identical in Cloudflare and the environment. |
+| Wrong Turnstile secret or site key | Re-copy both. Redeploy. |
+| Clock skew on the host | Fix NTP. Challenges and tokens are time-bound. |
+| Visitor changes network or user agent mid-session | Expected. They re-verify. |
+| Browser blocks `sessionStorage` in the iframe | Some strict settings. The widget falls back to verifying again per page. |
+| Not forwarding the real IP | `CF-Connecting-IP` missing: the tunnel is not the only path in. Check nothing else routes to `api-public`. |
+| Message budget used | Normal after 10 messages by default. Raise `messages_per_session` if too tight. |
+| Score at 20 or more | Forced re-verify. See the address in **Bans**. |
+
+## Dashboard login fails over LAN http
+
+Symptom: you set `DASHBOARD_BIND` to a LAN address, open `http://192.168.x.x:8090`, enter the right password and are sent back to the login page.
+
+Cause: the session cookies use the `__Host-` prefix and the `Secure` flag. Browsers refuse to store `Secure` cookies over plain `http://` on anything but localhost.
+
+Fixes, best first:
+
+1. Reach it through `http://127.0.0.1:8090` using an SSH tunnel: `ssh -L 8090:127.0.0.1:8090 user@host`.
+2. Put an HTTPS reverse proxy (Caddy, Traefik, nginx) in front, with a certificate, and browse to `https://`.
+3. Use a Cloudflare Tunnel route with Cloudflare Access (see [Cloudflare setup](../getting-started/cloudflare.md#optional-dashboard-behind-cloudflare-access)).
+
+Do not weaken the cookie flags.
+
+## Dashboard login: other problems
+
+| Symptom | Cause and fix |
+|---|---|
+| `invalid_credentials` for the right password | Wrong email, disabled account, or rate limit. Wait 15 minutes. |
+| `invalid_code` | Phone clock off. Sync it. Each code works once. |
+| `csrf_failed` | Cookies blocked, or a proxy strips headers. Check `X-CSRF-Token` reaches the API. |
+| `access_denied` | Cloudflare Access is configured but the JWT is missing. Reach it through Access. |
+| Lost authenticator | Another admin resets TOTP, or clear it in the database ([First admin](../getting-started/first-admin.md#lost-your-authenticator)). |
+
+## Answers are wrong or missing
+
+| Symptom | Likely cause | Fix |
+|---|---|---|
+| "I don't have that information" for something documented | Retrieval miss, or the item is `held` | Use **Test a question**. Approve held items. Add an FAQ with the visitor's wording. |
+| Answers dropped sentences or became not-in-knowledge | Grounding check flagged unsupported facts | Put the numbers and names in the text. See [Writing good knowledge](../knowledge/writing-knowledge.md). |
+| Everything is `not_in_knowledge` | Knowledge not `ready`, or all held | Check source status and the review queue. |
+| Non-English answers always slow | Always judged (the embedding model is English) | Expected in 0.1.0. |
+| Bot refuses valid questions as off topic | Persona and purpose too narrow | Broaden purpose and topics. Re-run your test set. |
+| `unavailable` replies | Provider failure, wrong key, no price and wrong model name, or cap reached | Use **Test** on the provider. Check the spend cap. |
+
+## Ingestion
+
+| Symptom | Fix |
+|---|---|
+| Source stuck in `queued` | Worker down or Redis queue lost. Check worker logs. Press **Re-ingest**. |
+| `failed` with a reason | Read the reason. Corrupt, password-protected or oversized files fail by design. |
+| Worker killed (OOM) | Raise `WORKER_MEMORY`, lower `WORKER_THREADS`, upload fewer or smaller files. |
+| OCR very slow | Expected on small ARM CPUs. Ingest scanned documents from a faster machine, or be patient. |
+| Crawl found nothing | `robots.txt` disallows, or the start URL resolves to a private address. |
+| Upload rejected `415` | Extension and file signature disagree, or the type is unsupported. Convert legacy Office files. |
+
+## Stack will not start
+
+| Symptom | Fix |
+|---|---|
+| Compose error `set X` | A required variable is empty. Fill it. |
+| `migrate` exits non-zero | Read `docker compose logs migrate`. Usually a wrong `POSTGRES_PASSWORD` against an existing volume. |
+| `api-public` unhealthy | Check `DATABASE_URL` credentials and that migrations finished. |
+| Chat works locally, not publicly | Tunnel hostname must point to `http://api-public:8080` and `CHAT_DOMAIN` must match. |
+| Everything 404 on the chat hostname | The tunnel reaches the app, and the app 404s unknown paths by design. Use `/loader.js` to test. |
+| Images fail to pull | Check `SCB_VERSION` exists on GHCR, and that the host can reach `ghcr.io`. |
+
+## Costs higher than expected
+
+See [Cost analysis](../dashboard/cost-analysis.md): look at refusal share, abuse share, judge share and unpriced models.
+
+## Still stuck
+
+Search the [Requests](../dashboard/requests.md) page for the `request_id` in the error, read the service logs around that time, and check the [flow](../flows/index.md) for the step that failed.
