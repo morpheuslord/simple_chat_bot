@@ -1,20 +1,64 @@
 name: release
 
+# Images are published in two cases:
+#   - every push to main      -> ":edge" images for testing
+#   - a GitHub Release is published (made by hand in the GitHub UI or with
+#     `gh release create vX.Y.Z`) -> ":X.Y.Z", ":X.Y" and ":latest" images,
+#     plus the deploy files attached to that release.
 on:
   push:
-    tags: ["v*.*.*"]
     branches: [main]
+  release:
+    types: [published]
+  workflow_dispatch:
 
 permissions:
   packages: write
   contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 env:
   REGISTRY: ghcr.io
   OWNER: morpheuslord
 
 jobs:
+  version-check:
+    # A release tag must match every version declared in the code, so the
+    # images never carry a different version than the one they are tagged with.
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compare release tag with code versions
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          python3 - <<'EOF'
+          import json, os, pathlib, sys, tomllib
+          tag = os.environ["TAG"]
+          if not tag.startswith("v"):
+              sys.exit(f"Release tag {tag!r} must look like vX.Y.Z")
+          wanted = tag[1:]
+          found = {}
+          for path in ["pyproject.toml", "core/pyproject.toml", "api/pyproject.toml", "worker/pyproject.toml"]:
+              found[path] = tomllib.loads(pathlib.Path(path).read_text())["project"]["version"]
+          for path in ["widget/package.json", "dashboard/package.json"]:
+              p = pathlib.Path(path)
+              if p.exists():
+                  found[path] = json.loads(p.read_text())["version"]
+          wrong = {k: v for k, v in found.items() if v != wanted}
+          for k, v in found.items():
+              print(f"{k}: {v}")
+          if wrong:
+              sys.exit(f"Version mismatch with tag {tag}: {wrong}")
+          EOF
+
   images:
+    needs: [version-check]
+    if: always() && (needs.version-check.result == 'success' || needs.version-check.result == 'skipped')
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -42,10 +86,11 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ${{ env.REGISTRY }}/${{ env.OWNER }}/${{ matrix.image }}
+          flavor: latest=false
           tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
+            type=semver,pattern={{version}},enable=${{ github.event_name == 'release' }}
+            type=semver,pattern={{major}}.{{minor}},enable=${{ github.event_name == 'release' }}
+            type=raw,value=latest,enable=${{ github.event_name == 'release' && !github.event.release.prerelease }}
             type=raw,value=edge,enable=${{ github.ref == 'refs/heads/main' }}
       - uses: docker/build-push-action@v6
         with:
@@ -58,18 +103,21 @@ jobs:
           cache-from: type=gha,scope=${{ matrix.name }}
           cache-to: type=gha,mode=max,scope=${{ matrix.name }}
 
-  release:
-    if: startsWith(github.ref, 'refs/tags/v')
+  release-assets:
+    # Attach deploy files to the release, with the compose file defaulting to
+    # this exact version so Komodo pulls matching images.
+    if: github.event_name == 'release'
     needs: images
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Create GitHub Release
+      - name: Upload deploy files
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ github.event.release.tag_name }}
         run: |
-          gh release create "$TAG" \
-            deploy/compose.yaml deploy/.env.example \
-            --title "$TAG" \
-            --generate-notes
+          VERSION="${TAG#v}"
+          mkdir -p out
+          sed "s/\${SCB_VERSION:-latest}/\${SCB_VERSION:-${VERSION}}/g" deploy/compose.yaml > out/compose.yaml
+          sed "s/^SCB_VERSION=.*/SCB_VERSION=${VERSION}/" deploy/.env.example > out/env.example
+          gh release upload "$TAG" out/compose.yaml out/env.example --clobber
