@@ -87,8 +87,9 @@ class TestSession:
 
 class TestMedia:
     async def signed_url(self, harness: Harness) -> str:
+        image_id = await harness.knowledge_image()  # replies only sign approved images
         harness.responder.queue.append(
-            ChatReply(text="see", label=ReplyLabel.ANSWERED, image_ids=[uuid.uuid4()])
+            ChatReply(text="see", label=ReplyLabel.ANSWERED, image_ids=[image_id])
         )
         key = await harness.session_key()
         return str((await harness.chat(key, 1)).json()["images"][0]["url"])
