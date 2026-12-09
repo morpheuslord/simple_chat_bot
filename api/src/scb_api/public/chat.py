@@ -83,6 +83,8 @@ class ChatController:
         bot = await self._bots.get_public(claims.bot_id)
         if bot is None or not bot.enabled:
             raise GatewayRejection(ErrorCode.UNAVAILABLE, "bot-unavailable")
+        # The first check only saw install-wide bans; now the bot is known.
+        standing = await self._gateway.admit(identity, bot)
         if len(body.message) > bot.config.limits.max_message_chars:
             raise GatewayRejection(
                 ErrorCode.BAD_REQUEST, "message-length", ScoringEvent.PROTOCOL_VIOLATION, bot=bot
