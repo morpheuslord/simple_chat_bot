@@ -1,17 +1,16 @@
-"""Approved knowledge images and the signed, session-bound links to them."""
+"""Approved knowledge images, looked up for the media endpoint and replies."""
 
 from __future__ import annotations
 
 import logging
 from collections.abc import Sequence
-from datetime import timedelta
 from pathlib import Path
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select
 
-from scb_core.crypto import SignedTokenCodec, TokenAudience, TokenError
+from scb_core.bots import BotView
 from scb_core.db import Database
 from scb_core.db.enums import ItemState, MediaKind
 from scb_core.db.models import KnowledgeImage, Media
@@ -19,110 +18,58 @@ from scb_core.db.models import KnowledgeImage, Media
 logger = logging.getLogger(__name__)
 
 
-class MediaClaims(BaseModel):
-    """What a media signature vouches for: this image, this bot, this session."""
+class StoredImage(BaseModel):
+    """A file on the media volume that may be sent to a visitor.
 
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    `path` is relative to the media directory, exactly as stored.
+    """
 
-    img: UUID
-    bot: UUID
-    sid: str = Field(min_length=1, max_length=128)
+    model_config = ConfigDict(frozen=True)
+
+    path: str
+    mime: str
 
 
 class ApprovedImage(BaseModel):
+    """An approved knowledge image of a bot, with its media file."""
+
+    model_config = ConfigDict(frozen=True)
+
     id: UUID
     bot_id: UUID
     media_id: UUID
     caption: str | None
     mime: str
     bytes: int
-    path: Path
-
-
-class ImageLink(BaseModel):
-    """What the chat reply sends to the widget for one image."""
-
-    id: UUID
-    url: str
-    caption: str | None
-
-
-class VerifiedImage(BaseModel):
-    """A valid media request. The caller still checks the session is alive."""
-
-    image: ApprovedImage
-    session_id: str
+    path: str
 
 
 class KnowledgeImageStore:
-    """Looks up approved images and issues / checks their signed URLs.
+    """Looks up approved knowledge images, for one bot at a time.
 
-    URLs are relative (`/v1/media/{id}?sig=...`) so the widget loads them
-    from the chat origin. The signature is a MEDIA-audience token bound to
-    the image, the bot and the session, and expires with the session, so
-    links can't be hot-linked or reused for other images.
+    Only images in state `approved`, of media kind `knowledge_image`, with an
+    image MIME type and a path that stays inside the media directory are
+    returned. The gateway signs and checks the session-bound media URLs; this
+    class answers "may this bot show this image, and where is the file?".
     """
 
-    def __init__(
-        self,
-        database: Database,
-        codec: SignedTokenCodec,
-        media_dir: Path,
-        url_prefix: str = "/v1/media",
-        default_ttl: timedelta = timedelta(minutes=30),
-    ) -> None:
+    def __init__(self, database: Database, media_dir: Path) -> None:
         self._database = database
-        self._codec = codec
         self._media_dir = media_dir.resolve()
-        self._url_prefix = url_prefix.rstrip("/")
-        self._default_ttl = default_ttl
+
+    async def find(self, bot: BotView, image_id: UUID) -> StoredImage | None:
+        """The media endpoint's lookup (`KnowledgeImageSource`)."""
+        image = await self.get(bot.id, image_id)
+        return StoredImage(path=image.path, mime=image.mime) if image else None
 
     async def get(self, bot_id: UUID, image_id: UUID) -> ApprovedImage | None:
-        found = await self._approved(bot_id, [image_id])
+        found = await self.approved(bot_id, [image_id])
         return found[0] if found else None
 
-    async def links(
-        self,
-        bot_id: UUID,
-        session_id: str,
-        image_ids: Sequence[UUID],
-        ttl: timedelta | None = None,
-    ) -> list[ImageLink]:
-        """Signed links for the approved images among `image_ids`, in order."""
-        unique = list(dict.fromkeys(image_ids))
-        found = {image.id: image for image in await self._approved(bot_id, unique)}
-        links = []
-        for image_id in unique:
-            image = found.get(image_id)
-            if image is None:
-                continue
-            claims = MediaClaims(img=image.id, bot=bot_id, sid=session_id)
-            token = await self._codec.issue(TokenAudience.MEDIA, claims, ttl or self._default_ttl)
-            links.append(
-                ImageLink(
-                    id=image.id,
-                    url=f"{self._url_prefix}/{image.id}?sig={token}",
-                    caption=image.caption,
-                )
-            )
-        return links
-
-    async def resolve(self, image_id: UUID, signature: str) -> VerifiedImage | None:
-        """Check a media request. None for a bad, expired or mismatched signature,
-        or an image that is no longer approved."""
-        try:
-            claims = await self._codec.verify(signature, TokenAudience.MEDIA, MediaClaims)
-        except TokenError:
-            return None
-        if claims.img != image_id:
-            return None
-        image = await self.get(claims.bot, image_id)
-        if image is None:
-            return None
-        return VerifiedImage(image=image, session_id=claims.sid)
-
-    async def _approved(self, bot_id: UUID, image_ids: Sequence[UUID]) -> list[ApprovedImage]:
-        if not image_ids:
+    async def approved(self, bot_id: UUID, image_ids: Sequence[UUID]) -> list[ApprovedImage]:
+        """The approved images among `image_ids`, in the order asked, no repeats."""
+        wanted = list(dict.fromkeys(image_ids))
+        if not wanted:
             return []
         async with self._database.session() as session:
             rows = (
@@ -130,33 +77,28 @@ class KnowledgeImageStore:
                     select(KnowledgeImage, Media)
                     .join(Media, Media.id == KnowledgeImage.media_id)
                     .where(
-                        KnowledgeImage.id.in_(list(image_ids)),
+                        KnowledgeImage.id.in_(wanted),
                         KnowledgeImage.bot_id == bot_id,
                         KnowledgeImage.state == ItemState.APPROVED,
                         Media.kind == MediaKind.KNOWLEDGE_IMAGE,
                     )
                 )
             ).all()
-        images = []
+        found: dict[UUID, ApprovedImage] = {}
         for image, media in rows:
-            path = self._safe_path(media.path)
-            if path is None or not media.mime.startswith("image/"):
+            if not self._inside_media_dir(media.path) or not media.mime.startswith("image/"):
                 logger.warning("knowledge image %s has an unusable media row", image.id)
                 continue
-            images.append(
-                ApprovedImage(
-                    id=image.id,
-                    bot_id=image.bot_id,
-                    media_id=media.id,
-                    caption=image.caption,
-                    mime=media.mime,
-                    bytes=media.bytes,
-                    path=path,
-                )
+            found[image.id] = ApprovedImage(
+                id=image.id,
+                bot_id=image.bot_id,
+                media_id=media.id,
+                caption=image.caption,
+                mime=media.mime,
+                bytes=media.bytes,
+                path=media.path,
             )
-        return images
+        return [found[i] for i in wanted if i in found]
 
-    def _safe_path(self, stored: str) -> Path | None:
-        """The file's real location, only if it sits inside the media directory."""
-        candidate = (self._media_dir / stored).resolve()
-        return candidate if candidate.is_relative_to(self._media_dir) else None
+    def _inside_media_dir(self, stored: str) -> bool:
+        return (self._media_dir / stored).resolve().is_relative_to(self._media_dir)
