@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hmac
+from ipaddress import ip_address
 from urllib.parse import urlsplit
 
 from fastapi import Request
@@ -23,11 +24,18 @@ class ClientIp:
         self._header = config.client_ip_header
 
     def of(self, request: Request) -> str | None:
+        """A valid IP address string, or None when the caller's address is unknown."""
+        candidates = []
         if self._header:
-            value = request.headers.get(self._header, "").split(",")[0].strip()
-            if value:
-                return value[:64]
-        return request.client.host if request.client else None
+            candidates.append(request.headers.get(self._header, "").split(",")[0].strip())
+        if request.client:
+            candidates.append(request.client.host)
+        for value in candidates:
+            try:
+                return str(ip_address(value))
+            except ValueError:
+                continue
+        return None
 
 
 class AuthGuard:

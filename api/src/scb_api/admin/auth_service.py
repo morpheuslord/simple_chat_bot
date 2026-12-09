@@ -101,11 +101,11 @@ class AuthService:
             secret = pending.setup_secret
         else:
             assert admin.totp_secret_sealed is not None
-            secret = self._totp.open(admin.totp_secret_sealed)
+            secret = self._totp.open(admin.id, admin.totp_secret_sealed)
         if not await self._totp.verify(admin.id, secret, code):
             raise InvalidCode()
         if enrolling:
-            await self._directory.set_totp_secret(admin.id, self._totp.seal(secret))
+            await self._directory.set_totp_secret(admin.id, self._totp.seal(admin.id, secret))
         await self._sessions.drop_pending(token)
         session_token = await self._sessions.create_session(admin.id, ip, user_agent)
         return VerifiedLogin(admin, session_token)

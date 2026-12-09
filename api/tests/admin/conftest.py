@@ -1,4 +1,3 @@
-# ruff: noqa: S105
 """Fixtures: a fully faked admin app and a small client wrapper."""
 
 from __future__ import annotations
@@ -53,7 +52,7 @@ class Harness:
                 "settings": ports.SettingsService,
                 "overview": ports.OverviewService,
                 "playground": ports.PlaygroundService,
-                "test_lab": ports.TestLabService,
+                "test_lab": ports.LabService,
                 "cost": ports.CostService,
             }.items()
         }
@@ -90,7 +89,8 @@ class Harness:
         rec = await self.directory.create(email, self.hasher.hash(password))
         if totp:
             await self.directory.set_totp_secret(
-                rec.id, self.sealer.seal(self.totp_secret.encode())
+                rec.id,
+                self.sealer.seal(self.totp_secret.encode(), b"admins.totp:" + str(rec.id).encode()),
             )
         return rec
 

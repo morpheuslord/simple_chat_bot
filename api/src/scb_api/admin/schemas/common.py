@@ -5,10 +5,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Annotated, Literal
-from uuid import UUID
 
 from fastapi import Query
 from pydantic import BaseModel, ConfigDict, Field, PlainSerializer
+from scb_core.bots import ModelRef
+
+__all__ = ["ModelRef"]
 
 
 class ApiModel(BaseModel):
@@ -55,11 +57,6 @@ ItemState = Literal["approved", "held", "excluded"]
 
 ShortText = Annotated[str, Field(min_length=1, max_length=200)]
 Network = Annotated[str, Field(min_length=3, max_length=64)]
-
-
-class ModelRef(ApiModel):
-    provider_id: UUID
-    model_name: Annotated[str, Field(min_length=1, max_length=200)]
 
 
 class Page[T](ApiModel):

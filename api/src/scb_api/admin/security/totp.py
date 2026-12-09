@@ -27,11 +27,15 @@ class TotpService:
     def uri(self, secret: str, email: str) -> str:
         return pyotp.TOTP(secret).provisioning_uri(name=email, issuer_name=ISSUER)
 
-    def seal(self, secret: str) -> bytes:
-        return self._sealer.seal(secret.encode())
+    @staticmethod
+    def _context(admin_id: UUID) -> bytes:
+        return b"admins.totp:" + str(admin_id).encode()
 
-    def open(self, sealed: bytes) -> str:
-        return self._sealer.open(sealed).decode()
+    def seal(self, admin_id: UUID, secret: str) -> bytes:
+        return self._sealer.seal(secret.encode(), self._context(admin_id))
+
+    def open(self, admin_id: UUID, sealed: bytes) -> str:
+        return self._sealer.open(sealed, self._context(admin_id)).decode()
 
     async def verify(self, admin_id: UUID, secret: str, code: str) -> bool:
         """True when the code matches now or one step either side and was not used before."""

@@ -171,5 +171,9 @@ class TestTotpService:
 
     def test_secret_round_trip_through_the_sealer(self):
         svc, _, secret = self.make()
-        assert svc.open(svc.seal(secret)) == secret
-        assert secret.encode() not in svc.seal(secret).replace(b"sealed:", b"")
+        admin = uuid4()
+        sealed = svc.seal(admin, secret)
+        assert svc.open(admin, sealed) == secret
+        assert secret.encode() not in sealed.replace(b"sealed:", b"")
+        with pytest.raises(ValueError):
+            svc.open(uuid4(), sealed)  # a sealed seed is bound to its admin

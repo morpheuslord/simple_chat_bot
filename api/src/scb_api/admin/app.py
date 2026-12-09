@@ -22,6 +22,7 @@ from .ports import (
     CostService,
     EphemeralStore,
     KnowledgeService,
+    LabService,
     OverviewService,
     PlaygroundService,
     PriceService,
@@ -30,7 +31,6 @@ from .ports import (
     Sealer,
     SessionStore,
     SettingsService,
-    TestLabService,
 )
 from .routes.auth import AuthRoutes
 from .routes.bots import BotRoutes
@@ -77,7 +77,7 @@ class AdminServices:
     settings: SettingsService
     overview: OverviewService
     playground: PlaygroundService
-    test_lab: TestLabService
+    test_lab: LabService
     cost: CostService
     password_hasher: PasswordHasher | None = None
     jwks: JwksSource | None = None

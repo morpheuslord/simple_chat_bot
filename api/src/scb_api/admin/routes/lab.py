@@ -8,7 +8,7 @@ from uuid import UUID
 
 from fastapi import Depends, Query, Request
 
-from ..ports import AdminRecord, CostService, PlaygroundService, TestLabService
+from ..ports import AdminRecord, CostService, LabService, PlaygroundService
 from ..schemas.common import Page, PageParams, page_params
 from ..schemas.lab import (
     ActualQuery,
@@ -37,7 +37,7 @@ Paging = Annotated[PageParams, Depends(page_params)]
 
 class PlaygroundRoutes(RouteGroup):
     def __init__(
-        self, audit: AuditRecorder, playground: PlaygroundService, lab: TestLabService
+        self, audit: AuditRecorder, playground: PlaygroundService, lab: LabService
     ) -> None:
         super().__init__(audit)
         self._playground = playground

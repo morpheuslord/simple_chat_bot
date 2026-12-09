@@ -1,4 +1,3 @@
-# ruff: noqa: S106, RUF001
 """Login, TOTP, sessions, CSRF and cookie behaviour."""
 
 from __future__ import annotations
