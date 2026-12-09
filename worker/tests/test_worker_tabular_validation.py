@@ -16,8 +16,7 @@ from scb_worker.processing.errors import (
     SourceTooLargeError,
     UnsupportedFormatError,
 )
-
-from .samples import SampleFiles
+from worker_samples import SampleFiles
 
 
 @pytest.fixture(scope="module")
