@@ -62,13 +62,11 @@ export class MessageRenderer {
     }
   }
 
-  // Image and logo URLs must be https or served from the chat origin itself.
+  // Image and logo URLs must be served from the chat origin itself.
   safeUrl(value: string): string | null {
     try {
       const url = new URL(value, this.pageOrigin || undefined);
-      if (url.protocol === "https:" || (this.pageOrigin !== "" && url.origin === this.pageOrigin)) {
-        return url.href;
-      }
+      if (this.pageOrigin !== "" && url.origin === this.pageOrigin) return url.href;
     } catch {
       // not a URL
     }
