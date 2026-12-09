@@ -1,5 +1,14 @@
 # Production stack for Komodo (or plain `docker compose`). Images only, no builds.
 #
+# Configuration: every ${VAR} below is read from a `.env` file in the same
+# directory as this file. Copy `.env.example` to `.env` and fill it in.
+#   - Komodo: paste the contents of your .env into the Stack's "Environment"
+#     box. Komodo writes it to `.env` next to this file and runs
+#     `docker compose --env-file .env`, so nothing else is needed.
+#   - Plain docker compose: `docker compose --env-file .env up -d`
+#     (or keep the file named `.env` beside this one).
+# Required values stop the deploy with a clear "set X" message if missing.
+#
 # Network layout
 #   edge      cloudflared + api-public. Nothing else is on it, so the tunnel
 #             can reach the public API and nothing more.
