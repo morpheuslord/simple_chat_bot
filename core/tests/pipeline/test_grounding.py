@@ -5,8 +5,8 @@ from __future__ import annotations
 from uuid import UUID
 
 import pytest
+from scb_core.abuse.events import ScoringEvent
 from scb_core.bots import BotSales, CtaLink
-from scb_core.llm._interim import ScoringEvent
 from scb_core.pipeline.grounding import FactExtractor, GroundingCheck, SentenceSplitter
 from scb_core.pipeline.guard import GuardResult, GuardVerdict, PleasantryKind
 from scb_core.pipeline.models import Passage, ReplyLabel

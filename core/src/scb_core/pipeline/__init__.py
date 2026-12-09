@@ -14,7 +14,7 @@ from scb_core.pipeline.cost import (
 )
 from scb_core.pipeline.grounding import GroundingCheck, GroundingPolicy
 from scb_core.pipeline.guard import InputGuard
-from scb_core.pipeline.history import HistoryStore
+from scb_core.pipeline.history import ConversationHistory
 from scb_core.pipeline.judge import JudgeAgent
 from scb_core.pipeline.models import (
     ChatReply,
@@ -41,12 +41,12 @@ __all__ = [
     "CallFailure",
     "ChatReply",
     "ChatTurn",
+    "ConversationHistory",
     "CostCalculator",
     "CostEstimate",
     "DailySpendLedger",
     "GroundingCheck",
     "GroundingPolicy",
-    "HistoryStore",
     "InputGuard",
     "JudgeAgent",
     "ModelSetup",

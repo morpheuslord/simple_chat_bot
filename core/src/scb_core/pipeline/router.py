@@ -7,8 +7,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
+from scb_core.abuse.events import ScoringEvent
 from scb_core.bots import BotView
-from scb_core.llm._interim import ScoringEvent
 from scb_core.pipeline.guard import GuardResult, GuardVerdict, PleasantryKind
 from scb_core.pipeline.models import ReplyLabel
 
