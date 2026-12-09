@@ -29,14 +29,22 @@ class AuditRecorder:
         admin: AdminRecord | None = None,
         **details: Any,
     ) -> None:
-        actor = admin or getattr(request.state, "admin", None)
         await self._sink.write(
             event=f"admin.{event}",
-            admin_id=actor.id if actor else None,
+            admin_id=self._actor_id(request, admin),
             ip=self._client_ip.of(request),
             bot_id=bot_id,
             details=self._scrub(details),
         )
+
+    @staticmethod
+    def _actor_id(request: Request, admin: AdminRecord | None) -> UUID | None:
+        """The signed-in admin, or the admin half-way through signing in."""
+        actor = admin or getattr(request.state, "admin", None)
+        if actor is not None:
+            return actor.id
+        pending = getattr(request.state, "pending", None)
+        return pending.admin_id if pending is not None else None
 
     @classmethod
     def _scrub(cls, details: dict[str, Any]) -> dict[str, Any]:

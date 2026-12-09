@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import httpx
@@ -180,15 +181,14 @@ class TestTotp:
         previous = pyotp.TOTP(harness.totp_secret).at(harness.clock.now().timestamp() - 30)
         assert (await harness.post("/auth/totp/verify", json={"code": previous})).status_code == 200
 
-    async def test_five_wrong_codes_burn_the_pending_login(self, harness: Harness) -> None:
+    async def test_five_wrong_codes_lock_the_pending_login(self, harness: Harness) -> None:
         await harness.add_admin()
         await self.login(harness)
         for _ in range(5):
-            await harness.post("/auth/totp/verify", json={"code": "000000"})
+            r = await harness.post("/auth/totp/verify", json={"code": "000000"})
+            assert r.status_code == 401
         r = await harness.post("/auth/totp/verify", json={"code": harness.fresh_code()})
-        assert r.status_code == 401
-        r = await harness.post("/auth/totp/verify", json={"code": harness.fresh_code()})
-        assert r.status_code == 401  # pending login is gone
+        assert r.status_code == 429  # even the right code is refused once locked
 
     async def test_pending_login_expires(self, harness: Harness) -> None:
         await harness.add_admin()
@@ -231,6 +231,167 @@ class TestTotp:
         await harness.add_admin()
         await self.login(harness)
         assert (await harness.post("/auth/totp/setup")).status_code == 409
+
+
+class TestTotpLockout:
+    """Wrong codes are counted per admin, across pending logins."""
+
+    async def login(self, h: Harness) -> httpx.Response:
+        r = await h.post("/auth/login", json={"email": EMAIL, "password": PASSWORD})
+        assert r.status_code == 200, r.text
+        h.csrf = r.json()["csrf_token"]
+        return r
+
+    async def guess(self, h: Harness, code: str = "000000") -> httpx.Response:
+        return await h.post("/auth/totp/verify", json={"code": code})
+
+    async def burn(self, h: Harness, wrong: int) -> None:
+        """Log in again before every guess, as an attacker with the password would."""
+        for _ in range(wrong):
+            await self.login(h)
+            assert (await self.guess(h)).status_code == 401
+
+    async def test_logging_in_again_does_not_reset_the_guess_budget(
+        self, harness: Harness
+    ) -> None:
+        await harness.add_admin()
+        await self.burn(harness, 5)
+        await self.login(harness)  # the password step still works...
+        locked = await self.guess(harness, harness.fresh_code())
+        assert locked.status_code == 429  # ...but the code step is locked, right code or not
+        assert locked.json()["error"]["code"] == "rate_limited"
+        assert 0 < int(locked.headers["retry-after"]) <= 900
+        assert (await harness.get("/auth/me")).status_code == 401
+
+    async def test_endless_login_and_guess_loop_stays_locked(self, harness: Harness) -> None:
+        await harness.add_admin()
+        await self.burn(harness, 5)
+        for _ in range(50):
+            await self.login(harness)
+            assert (await self.guess(harness)).status_code == 429
+
+    async def test_lock_is_per_admin_not_per_address(self, harness: Harness) -> None:
+        await harness.add_admin()
+        await self.burn(harness, 5)
+        await self.login(harness)
+        r = await harness.post(
+            "/auth/totp/verify",
+            json={"code": harness.fresh_code()},
+            headers={"X-Forwarded-For": "203.0.113.9"},  # a new address buys nothing
+        )
+        assert r.status_code == 429
+
+    async def test_lock_does_not_touch_other_admins(self, harness: Harness) -> None:
+        await harness.add_admin()
+        await harness.add_admin("second@example.com")
+        await self.burn(harness, 5)
+        r = await harness.post(
+            "/auth/login", json={"email": "second@example.com", "password": PASSWORD}
+        )
+        harness.csrf = r.json()["csrf_token"]
+        assert (await self.guess(harness, harness.fresh_code())).status_code == 200
+
+    async def test_lock_expires_then_escalates(self, harness: Harness) -> None:
+        await harness.add_admin()
+        await self.burn(harness, 5)
+        await self.login(harness)
+        assert (await self.guess(harness)).status_code == 429  # first lock: 15 minutes
+        harness.clock.advance(860)
+        await self.login(harness)
+        assert (await self.guess(harness, harness.fresh_code())).status_code == 429  # at 890s
+        harness.clock.advance(30)  # 15 min and change since the lock
+        await self.burn(harness, 5)
+        await self.login(harness)
+        second = await self.guess(harness)
+        assert second.status_code == 429
+        assert 900 < int(second.headers["retry-after"]) <= 1800  # second lock: doubled
+        harness.clock.advance(1800)
+        await self.login(harness)
+        assert (await self.guess(harness, harness.fresh_code())).status_code == 200
+
+    async def test_lock_length_has_a_ceiling(self, harness: Harness) -> None:
+        await harness.add_admin()
+        for _ in range(10):
+            await self.burn(harness, 5)
+            await self.login(harness)
+            r = await self.guess(harness)
+            assert r.status_code == 429
+            assert int(r.headers["retry-after"]) <= 24 * 3600
+            harness.clock.advance(int(r.headers["retry-after"]) + 1)
+        assert int(r.headers["retry-after"]) == 24 * 3600
+
+    async def test_success_resets_the_counter_and_the_escalation(self, harness: Harness) -> None:
+        await harness.add_admin()
+        await self.burn(harness, 5)
+        await self.login(harness)
+        assert (await self.guess(harness)).status_code == 429
+        harness.clock.advance(901)
+        await self.burn(harness, 4)
+        await self.login(harness)
+        assert (await self.guess(harness, harness.fresh_code())).status_code == 200
+        await harness.post("/auth/logout")
+        await self.burn(harness, 5)  # a full fresh budget again
+        await self.login(harness)
+        first_again = await self.guess(harness)
+        assert first_again.status_code == 429
+        assert int(first_again.headers["retry-after"]) <= 900  # back to the first step
+
+    async def test_four_failures_then_success_is_fine(self, harness: Harness) -> None:
+        await harness.add_admin()
+        await self.burn(harness, 4)
+        await self.login(harness)
+        assert (await self.guess(harness, harness.fresh_code())).status_code == 200
+
+    async def test_failures_are_forgotten_after_the_memory_window(self, harness: Harness) -> None:
+        await harness.add_admin()
+        await self.burn(harness, 4)
+        harness.clock.advance(2 * 24 * 3600 + 1)
+        await self.burn(harness, 4)
+        await self.login(harness)
+        assert (await self.guess(harness, harness.fresh_code())).status_code == 200
+
+    async def test_lockout_also_blocks_setup_and_enrolment(self, harness: Harness) -> None:
+        rec = await harness.add_admin(totp=False)
+        await self.login(harness)
+        secret = (await harness.post("/auth/totp/setup")).json()["secret"]
+        for _ in range(5):
+            assert (await self.guess(harness)).status_code == 401
+            await self.login(harness)
+            assert (await harness.post("/auth/totp/setup")).status_code == 200
+        assert (await self.guess(harness)).status_code == 429
+        await self.login(harness)
+        assert (await harness.post("/auth/totp/setup")).status_code == 429
+        assert (await self.guess(harness, harness.fresh_code(secret))).status_code == 429
+        assert rec.totp_secret_sealed is None
+
+    async def test_failures_and_lock_are_audited(self, harness: Harness) -> None:
+        rec = await harness.add_admin()
+        await self.burn(harness, 5)
+        await self.login(harness)
+        await self.guess(harness)
+        events = [(e["event"], e["admin_id"]) for e in harness.audit.events]
+        assert events.count(("admin.auth.totp_failed", rec.id)) == 5
+        assert events.count(("admin.auth.totp_locked", rec.id)) == 1
+        assert all("000000" not in str(e) for e in harness.audit.events)
+
+    async def test_locked_setup_is_audited(self, harness: Harness) -> None:
+        rec = await harness.add_admin(totp=False)
+        for _ in range(6):
+            await self.login(harness)
+            await harness.post("/auth/totp/setup")
+            await self.guess(harness)
+        await self.login(harness)
+        await harness.post("/auth/totp/setup")
+        locked = [e for e in harness.audit.events if e["event"] == "admin.auth.totp_locked"]
+        assert len(locked) == 2 and all(e["admin_id"] == rec.id for e in locked)
+
+    async def test_burst_of_parallel_guesses_is_capped(self, harness: Harness) -> None:
+        """Attempts are counted before the code is checked, so a burst cannot overshoot."""
+        await harness.add_admin()
+        await self.login(harness)
+        results = await asyncio.gather(*(self.guess(harness) for _ in range(20)))
+        codes = [r.status_code for r in results]
+        assert codes.count(401) <= 5 and codes.count(429) >= 15
 
 
 class TestSession:

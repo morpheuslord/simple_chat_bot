@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, Request, Response
 
 from ..auth_service import AuthService, admin_out
 from ..config import AdminConfig
-from ..errors import InvalidCredentials
+from ..errors import InvalidCode, InvalidCredentials, RateLimited
 from ..ports import AdminRecord
 from ..schemas.auth import (
     LoginRequest,
@@ -91,18 +91,29 @@ class AuthRoutes(RouteGroup):
 
     async def totp_setup(self, request: Request) -> TotpSetupOut:
         pending: PendingLogin = request.state.pending
-        return await self._auth.start_totp_setup(request.state.pending_token, pending)
+        try:
+            return await self._auth.start_totp_setup(request.state.pending_token, pending)
+        except RateLimited:
+            await self._audit.record(request, "auth.totp_locked")
+            raise
 
     async def totp_verify(
         self, body: TotpCodeRequest, request: Request, response: Response
     ) -> SessionOut:
-        login = await self._auth.verify_totp(
-            request.state.pending_token,
-            request.state.pending,
-            body.code,
-            self._client_ip.of(request),
-            request.headers.get("user-agent"),
-        )
+        try:
+            login = await self._auth.verify_totp(
+                request.state.pending_token,
+                request.state.pending,
+                body.code,
+                self._client_ip.of(request),
+                request.headers.get("user-agent"),
+            )
+        except InvalidCode:
+            await self._audit.record(request, "auth.totp_failed")
+            raise
+        except RateLimited:
+            await self._audit.record(request, "auth.totp_locked")
+            raise
         ttl = self._config.session_ttl_s
         self._cookies.set(response, request, "session", login.session_token, ttl)
         self._cookies.clear(response, request, "pending")
