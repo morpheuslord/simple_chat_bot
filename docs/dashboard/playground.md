@@ -10,7 +10,7 @@ sequenceDiagram
     participant P as AnswerPipeline
     A->>D: Pick bot, type question, optional overrides
     D->>API: POST /playground/run
-    API->>API: Skip gateway checks (admin signed in)
+    API->>API: Skip gateway checks (admin signed in), check the test spend cap
     API->>P: ChatTurn with test_overrides
     P-->>API: ChatReply with full trace
     API->>API: Store usage as test spend (is_test)
@@ -21,18 +21,18 @@ sequenceDiagram
 
 1. Choose a **bot**.
 2. Type a question, or build a short multi-turn conversation (up to 12 messages, the last from the user).
-3. Optionally override the **answer** model and the **judge** model for this run only. The bot's saved config is never changed.
+3. Optionally override the **answer** model and the **judge** model for this run only. The bot's saved config is never changed. Overriding the answer model also drops the bot's fallback model for that run, so it uses exactly the model you picked.
 4. Run.
 
 ## Result view
 
 | Section | Shows |
 |---|---|
-| Reply | Final text, label, language, images |
+| Reply | Final text, label, language, images (the approved images the bot would show) |
 | Searches | Every query, the passages returned, scores |
 | Citations | Which passages the model cited |
 | Checks | Grounding result (`passed`, `failed`, `skipped`), judge verdict if the judge ran |
-| Stages | Per stage: model, input, output and cache tokens, model requests, tool calls, latency, cost |
+| Stages | Per stage: model, input, output and cache tokens, model requests, tool calls, latency, cost. Stages that used no model show provider kind `none` (guard paths, pleasantries), and the query embedding shows `local` at zero cost |
 | Totals | Summed tokens, requests, latency and cost |
 
 ## Compare
@@ -50,7 +50,7 @@ flowchart LR
 
 ## Test spend
 
-Playground spend is tracked as **test spend** (`is_test = true`), with its own daily cap (`test_spend_cap_usd`). It never counts toward a bot's visitor cap. When the test cap is reached the API answers `429 test_cap_reached`.
+Playground spend is tracked as **test spend** (`is_test = true`), with its own daily cap (`test_spend_cap_usd`, 1.00 USD until you change it) that is shared by all bots and all runs. It never counts toward a bot's visitor cap. The cap is checked before each run. When it is reached the API answers `429 test_cap_reached`.
 
 ## When to use it
 
