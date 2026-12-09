@@ -1,0 +1,424 @@
+"""Knowledge sources, chunk and image browser, and the review queue."""
+
+from __future__ import annotations
+
+from typing import Any
+from uuid import UUID, uuid4
+
+from scb_core.db import Database
+from scb_core.db.enums import ItemState, SourceKind, SourceStatus
+from scb_core.db.models import (
+    Bot,
+    ChunkImage,
+    KnowledgeChunk,
+    KnowledgeImage,
+    KnowledgeSource,
+    Media,
+)
+from sqlalchemy import Select, and_, delete, func, literal, not_, select, union_all, update
+
+from ..errors import NotFound
+from ..ports import IngestionQueue, RetrievalPreview
+from ..schemas.common import Page, PageParams
+from ..schemas.knowledge import (
+    ChunkOut,
+    ImageOut,
+    PreviewOut,
+    PreviewPassage,
+    ReviewDecision,
+    ReviewItem,
+    ReviewResult,
+    SourceCounts,
+    SourceOut,
+    SourceSettings,
+    UrlSourceCreate,
+)
+from .bots import MediaFiles
+from .paging import OffsetPager
+
+_STATES = {"approve": ItemState.APPROVED, "exclude": ItemState.EXCLUDED}
+
+
+class SqlKnowledgeService:
+    """Reads and reviews what the worker ingested; hands new work to the worker."""
+
+    def __init__(
+        self,
+        database: Database,
+        files: MediaFiles,
+        queue: IngestionQueue,
+        retrieval: RetrievalPreview,
+    ) -> None:
+        self._db = database
+        self._files = files
+        self._queue = queue
+        self._retrieval = retrieval
+
+    # ---- sources ----
+
+    async def _source_out(self, s: Any, row: KnowledgeSource) -> SourceOut:
+        def count(model: Any, *where: Any) -> Select[Any]:
+            return select(func.count()).select_from(model).where(model.source_id == row.id, *where)
+
+        chunks = await s.scalar(count(KnowledgeChunk))
+        held = await s.scalar(count(KnowledgeChunk, KnowledgeChunk.state == ItemState.HELD))
+        excluded = await s.scalar(count(KnowledgeChunk, KnowledgeChunk.state == ItemState.EXCLUDED))
+        images = await s.scalar(count(KnowledgeImage))
+        held_images = await s.scalar(count(KnowledgeImage, KnowledgeImage.state == ItemState.HELD))
+        stored = {k: v for k, v in row.settings.items() if k in SourceSettings.model_fields}
+        return SourceOut(
+            id=row.id,
+            bot_id=row.bot_id,
+            kind=row.kind.value,
+            origin=row.origin,
+            filename=row.filename,
+            settings=SourceSettings(**stored),
+            status=row.status.value,
+            error=row.error,
+            last_ingested_at=row.last_ingested_at,
+            counts=SourceCounts(
+                chunks=chunks or 0,
+                held=(held or 0) + (held_images or 0),
+                excluded=excluded or 0,
+                images=images or 0,
+            ),
+            created_at=row.created_at,
+        )
+
+    async def list_sources(self, bot_id: UUID, page: PageParams) -> Page[SourceOut]:
+        query = (
+            select(KnowledgeSource)
+            .where(KnowledgeSource.bot_id == bot_id)
+            .order_by(KnowledgeSource.created_at.desc(), KnowledgeSource.id)
+            .offset(OffsetPager.start(page))
+            .limit(page.limit + 1)
+        )
+        async with self._db.session() as s:
+            rows = [await self._source_out(s, r) for r in await s.scalars(query)]
+        return OffsetPager.build(rows, page)
+
+    async def _require_bot(self, s: Any, bot_id: UUID) -> None:
+        if await s.get(Bot, bot_id) is None:
+            raise NotFound("Bot not found.")
+
+    async def add_files(self, bot_id: UUID, files: list[tuple[str, str, bytes]]) -> list[SourceOut]:
+        created: list[UUID] = []
+        async with self._db.session() as s:
+            await self._require_bot(s, bot_id)
+            for name, mime, data in files:
+                source_id = uuid4()
+                relative = f"sources/{source_id}/original"
+                await self._files.write(relative, data)
+                s.add(
+                    KnowledgeSource(
+                        id=source_id,
+                        bot_id=bot_id,
+                        kind=SourceKind.FILE,
+                        origin=f"upload:{name}",
+                        filename=name,
+                        settings={"stored_path": relative, "mime": mime, "bytes": len(data)},
+                    )
+                )
+                created.append(source_id)
+            await s.commit()
+        for source_id in created:
+            await self._queue.enqueue(source_id)
+        return [await self.get_source(i) for i in created]
+
+    async def add_url(self, bot_id: UUID, body: UrlSourceCreate) -> SourceOut:
+        settings = body.crawl.model_dump() if body.crawl else {}
+        source_id = uuid4()
+        async with self._db.session() as s:
+            await self._require_bot(s, bot_id)
+            s.add(
+                KnowledgeSource(
+                    id=source_id,
+                    bot_id=bot_id,
+                    kind=SourceKind.CRAWL if body.crawl else SourceKind.URL,
+                    origin=body.url,
+                    settings=settings,
+                )
+            )
+            await s.commit()
+        await self._queue.enqueue(source_id)
+        return await self.get_source(source_id)
+
+    async def get_source(self, source_id: UUID) -> SourceOut:
+        async with self._db.session() as s:
+            row = await s.get(KnowledgeSource, source_id)
+            if row is None:
+                raise NotFound("Source not found.")
+            return await self._source_out(s, row)
+
+    async def reingest(self, source_id: UUID) -> SourceOut:
+        async with self._db.session() as s:
+            row = await s.get(KnowledgeSource, source_id, with_for_update=True)
+            if row is None:
+                raise NotFound("Source not found.")
+            row.status = SourceStatus.QUEUED
+            row.error = None
+            await s.commit()
+        await self._queue.enqueue(source_id)
+        return await self.get_source(source_id)
+
+    async def delete_source(self, source_id: UUID) -> None:
+        async with self._db.session() as s:
+            row = await s.get(KnowledgeSource, source_id)
+            if row is None:
+                raise NotFound("Source not found.")
+            media = list(
+                await s.execute(
+                    select(Media.id, Media.path)
+                    .join(KnowledgeImage, KnowledgeImage.media_id == Media.id)
+                    .where(KnowledgeImage.source_id == source_id)
+                )
+            )
+            await s.delete(row)  # chunks and images go with it (cascade)
+            if media:
+                await s.execute(delete(Media).where(Media.id.in_([m[0] for m in media])))
+            await s.commit()
+        await self._files.remove_tree(f"sources/{source_id}")
+        for _, path in media:
+            await self._files.remove_tree(path)
+
+    # ---- chunks and images ----
+
+    async def _chunk_out(self, s: Any, rows: list[KnowledgeChunk]) -> list[ChunkOut]:
+        ids = [r.id for r in rows]
+        links: dict[UUID, list[UUID]] = {}
+        if ids:
+            for chunk_id, image_id in await s.execute(
+                select(ChunkImage.chunk_id, ChunkImage.image_id).where(ChunkImage.chunk_id.in_(ids))
+            ):
+                links.setdefault(chunk_id, []).append(image_id)
+        return [
+            ChunkOut(
+                id=r.id,
+                source_id=r.source_id,
+                ordinal=r.ordinal,
+                text=r.text,
+                headings=list(r.headings),
+                location=r.location,
+                state=r.state.value,
+                screen_reasons=list(r.screen_reasons),
+                image_ids=links.get(r.id, []),
+            )
+            for r in rows
+        ]
+
+    @staticmethod
+    def _image_out(r: KnowledgeImage) -> ImageOut:
+        return ImageOut(
+            id=r.id,
+            source_id=r.source_id,
+            url=f"/api/v1/images/{r.id}/file",
+            caption=r.caption,
+            ocr_text=r.ocr_text,
+            location=r.location,
+            state=r.state.value,
+            screen_reasons=list(r.screen_reasons),
+        )
+
+    async def list_chunks(
+        self,
+        bot_id: UUID,
+        state: str | None,
+        source_id: UUID | None,
+        q: str | None,
+        page: PageParams,
+    ) -> Page[ChunkOut]:
+        C = KnowledgeChunk
+        query: Select[Any] = select(C).where(C.bot_id == bot_id)
+        if state:
+            query = query.where(C.state == ItemState(state))
+        if source_id:
+            query = query.where(C.source_id == source_id)
+        if q:
+            query = query.where(C.text.icontains(q, autoescape=True))
+        query = (
+            query.order_by(C.source_id, C.ordinal)
+            .offset(OffsetPager.start(page))
+            .limit(page.limit + 1)
+        )
+        async with self._db.session() as s:
+            rows = list(await s.scalars(query))
+            return OffsetPager.build(await self._chunk_out(s, rows), page)
+
+    async def list_images(
+        self, bot_id: UUID, state: str | None, source_id: UUID | None, page: PageParams
+    ) -> Page[ImageOut]:
+        Img = KnowledgeImage
+        query: Select[Any] = select(Img).where(Img.bot_id == bot_id)
+        if state:
+            query = query.where(Img.state == ItemState(state))
+        if source_id:
+            query = query.where(Img.source_id == source_id)
+        query = (
+            query.order_by(Img.created_at, Img.id)
+            .offset(OffsetPager.start(page))
+            .limit(page.limit + 1)
+        )
+        async with self._db.session() as s:
+            rows = [self._image_out(r) for r in await s.scalars(query)]
+        return OffsetPager.build(rows, page)
+
+    async def image_file(self, image_id: UUID) -> tuple[bytes, str]:
+        async with self._db.session() as s:
+            media = await s.scalar(
+                select(Media)
+                .join(KnowledgeImage, KnowledgeImage.media_id == Media.id)
+                .where(KnowledgeImage.id == image_id)
+            )
+        if media is None:
+            raise NotFound("Image not found.")
+        return await self._files.read(media.path), media.mime
+
+    # ---- review ----
+
+    async def review_queue(
+        self, bot_id: UUID, item_type: str | None, page: PageParams
+    ) -> Page[ReviewItem]:
+        C, Img = KnowledgeChunk, KnowledgeImage
+        parts = []
+        if item_type in (None, "chunk"):
+            parts.append(
+                select(literal("chunk").label("t"), C.id, C.created_at).where(
+                    C.bot_id == bot_id, C.state == ItemState.HELD
+                )
+            )
+        if item_type in (None, "image"):
+            parts.append(
+                select(literal("image").label("t"), Img.id, Img.created_at).where(
+                    Img.bot_id == bot_id, Img.state == ItemState.HELD
+                )
+            )
+        union = union_all(*parts).subquery()
+        query = (
+            select(union.c.t, union.c.id)
+            .order_by(union.c.created_at, union.c.id)
+            .offset(OffsetPager.start(page))
+            .limit(page.limit + 1)
+        )
+        async with self._db.session() as s:
+            order = [(t, i) for t, i in (await s.execute(query)).all()]
+            chunk_rows = {
+                r.id: r
+                for r in await s.scalars(
+                    select(C).where(C.id.in_([i for t, i in order if t == "chunk"]))
+                )
+            }
+            image_rows = {
+                r.id: r
+                for r in await s.scalars(
+                    select(Img).where(Img.id.in_([i for t, i in order if t == "image"]))
+                )
+            }
+            chunk_out = {c.id: c for c in await self._chunk_out(s, list(chunk_rows.values()))}
+        items = [
+            ReviewItem(type="chunk", item=chunk_out[i])
+            if t == "chunk"
+            else ReviewItem(type="image", item=self._image_out(image_rows[i]))
+            for t, i in order
+        ]
+        return OffsetPager.build(items, page)
+
+    async def decide(self, bot_id: UUID, body: ReviewDecision) -> ReviewResult:
+        state = _STATES[body.action]
+        updated = 0
+        missing: list[UUID] = []
+        async with self._db.session() as s:
+            for model, kind in ((KnowledgeChunk, "chunk"), (KnowledgeImage, "image")):
+                ids = [r.id for r in body.items if r.type == kind]
+                if not ids:
+                    continue
+                done = set(
+                    await s.scalars(
+                        update(model)
+                        .where(model.id.in_(ids), model.bot_id == bot_id)
+                        .values(state=state)
+                        .returning(model.id)
+                    )
+                )
+                updated += len(done)
+                missing += [i for i in ids if i not in done]
+            await self._settle_sources(s, bot_id)
+            await s.commit()
+        return ReviewResult(updated=updated, missing=missing)
+
+    @staticmethod
+    async def _settle_sources(s: Any, bot_id: UUID) -> None:
+        """A source waiting for review becomes ready once nothing of it is held."""
+        C, Img, S = KnowledgeChunk, KnowledgeImage, KnowledgeSource
+
+        def has_held(model: Any) -> Any:
+            return (
+                select(1)
+                .where(and_(model.source_id == S.id, model.state == ItemState.HELD))
+                .exists()
+            )
+
+        await s.execute(
+            update(S)
+            .where(
+                S.bot_id == bot_id,
+                S.status == SourceStatus.NEEDS_REVIEW,
+                not_(has_held(C)),
+                not_(has_held(Img)),
+            )
+            .values(status=SourceStatus.READY)
+        )
+
+    async def _set_state(self, model: Any, item_id: UUID, state: str) -> Any:
+        async with self._db.session() as s:
+            row = await s.get(model, item_id, with_for_update=True)
+            if row is None:
+                raise NotFound("Item not found.")
+            row.state = ItemState(state)
+            await self._settle_sources(s, row.bot_id)
+            await s.commit()
+            await s.refresh(row)
+            return row
+
+    async def set_chunk_state(self, chunk_id: UUID, state: str) -> ChunkOut:
+        row = await self._set_state(KnowledgeChunk, chunk_id, state)
+        async with self._db.session() as s:
+            return (await self._chunk_out(s, [row]))[0]
+
+    async def set_image_state(self, image_id: UUID, state: str) -> ImageOut:
+        return self._image_out(await self._set_state(KnowledgeImage, image_id, state))
+
+    async def preview(self, bot_id: UUID, question: str, top_k: int) -> PreviewOut:
+        async with self._db.session() as s:
+            await self._require_bot(s, bot_id)
+        passages, image_ids = await self._retrieval.search(bot_id, question, top_k)
+        async with self._db.session() as s:
+            chunks = {
+                c.id: c
+                for c in await s.scalars(
+                    select(KnowledgeChunk).where(
+                        KnowledgeChunk.id.in_([p.chunk_id for p in passages]),
+                        KnowledgeChunk.bot_id == bot_id,
+                    )
+                )
+            }
+            outs = {c.id: c for c in await self._chunk_out(s, list(chunks.values()))}
+            images = list(
+                await s.scalars(
+                    select(KnowledgeImage).where(
+                        KnowledgeImage.id.in_(image_ids), KnowledgeImage.bot_id == bot_id
+                    )
+                )
+            )
+        return PreviewOut(
+            passages=[
+                PreviewPassage(
+                    chunk=outs[p.chunk_id],
+                    score=p.score,
+                    rank_vector=p.rank_vector,
+                    rank_text=p.rank_text,
+                )
+                for p in passages
+                if p.chunk_id in outs
+            ],
+            images=[self._image_out(i) for i in images],
+        )
