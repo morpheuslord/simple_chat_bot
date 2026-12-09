@@ -11,19 +11,27 @@ Binding names come from the build contract; this file is the contract for the UI
 `POST /auth/login`, the two TOTP steps (they need the short-lived pending cookie from
 login), and `GET /healthz` (container healthcheck, returns `{"status":"ok"}`).
 
-**Cookies** (all `Secure; Path=/`, names use the `__Host-` prefix):
+**Cookies.** Secure transport (request is https per `X-Forwarded-Proto`, or arrives via
+Cloudflare Access, or the host is `localhost`/`127.0.0.1`/`[::1]`): names carry the
+`__Host-` prefix and the cookies are `Secure; Path=/`. Plain http on another host (a LAN
+bind): the prefix and `Secure` are dropped, because browsers would reject them, and the
+server logs a warning once. Every login and `/auth/me` response has
+`insecure_transport: boolean`; show a banner when it is `true`.
 
-| Cookie | Flags | Purpose |
+| Cookie (secure / plain-http name) | Flags | Purpose |
 |---|---|---|
-| `__Host-scb_pending` | HttpOnly, SameSite=Strict, 5 min | after password step, before TOTP |
-| `__Host-scb_session` | HttpOnly, SameSite=Strict, 12 h absolute | the signed-in session |
-| `__Host-scb_csrf` | SameSite=Strict, readable by JS | CSRF token (also returned in JSON) |
+| `__Host-scb_pending` / `scb_pending` | HttpOnly, SameSite=Strict, 5 min | after password step, before TOTP |
+| `__Host-scb_session` / `scb_session` | HttpOnly, SameSite=Strict, 12 h absolute | the signed-in session |
+| `__Host-scb_csrf` / `scb_csrf` | SameSite=Strict, readable by JS | CSRF token (also returned in JSON) |
+
+The UI should not hard-code the names: read the CSRF token from the JSON
+(`csrf_token` in `/auth/me` and the TOTP response) and send it as the header.
 
 **CSRF (double submit).** Every `POST`, `PUT`, `PATCH`, `DELETE` must send header
 `X-CSRF-Token: <value of the __Host-scb_csrf cookie>`. The server checks the header
 equals the cookie and is the token bound to the session. If an `Origin` header is
 present it must match the request host. Missing or wrong token: `403 csrf_failed`.
-The TOTP calls need the header too (the login response sets the cookie).
+`POST /auth/login` is the only exempt call (no session exists yet; SameSite=Strict covers it). The TOTP calls need the header (the login response carries the token).
 Use `credentials: "same-origin"` on every `fetch`.
 
 **Error envelope** (every non-2xx):
@@ -95,10 +103,11 @@ type Admin = { id: UUID; email: string; is_active: boolean; totp_enrolled: boole
 Body `{ email: string; password: string }`. Rate limited (5 failures per email+IP and 20
 per IP, per 15 min; then `429` with `Retry-After`). Wrong password, unknown email and
 disabled account all return the same `401 invalid_credentials` after the same work.
-Success sets `__Host-scb_pending` and `__Host-scb_csrf`:
+Success sets the pending and CSRF cookies:
 
 ```ts
-type LoginResponse = { status: "totp_required" | "totp_setup_required" };
+type LoginResponse = { status: "totp_required" | "totp_setup_required";
+                       csrf_token: string; insecure_transport: boolean };
 ```
 
 ### `POST /auth/totp/verify`
@@ -106,11 +115,11 @@ Needs the pending cookie. Body `{ code: string }` (6 digits). If the admin has a
 secret, the code is checked against it (window of one step either side; a code is
 accepted once, a replay gives `401 invalid_code`). If not (`totp_setup_required`), the
 code is checked against the secret from `/auth/totp/setup` and, if right, stored sealed.
-Five wrong codes burn the pending login. Success sets `__Host-scb_session`, rotates the
+Five wrong codes burn the pending login. Success sets the session cookie, rotates the
 CSRF cookie, clears pending:
 
 ```ts
-type SessionResponse = { admin: Admin; csrf_token: string };
+type SessionResponse = { admin: Admin; csrf_token: string; insecure_transport: boolean };
 ```
 
 ### `POST /auth/totp/setup`
