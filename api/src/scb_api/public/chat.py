@@ -17,7 +17,7 @@ from scb_core.abuse.events import ScoringEvent
 from scb_core.abuse.policy import ScoreState
 from scb_core.bots import OriginPolicy
 from scb_core.crypto import TokenAudience, TokenExpired, TokenInvalid
-from scb_core.pipeline import ConversationHistory
+from scb_core.pipeline import ConversationHistory, InputGuard
 
 if TYPE_CHECKING:
     from scb_api.public.gateway import PublicGateway
@@ -34,8 +34,18 @@ logger = logging.getLogger(__name__)
 
 
 class ChatController:
-    """Runs every check in spec 7.6, then hands the message to the responder."""
+    """Runs every check in spec 7.6, then hands the message to the responder.
 
+    Only turns the pipeline actually answered go back into the history, and
+    only as the guard's cleaned text. A refused message (injection, abuse,
+    off topic, ...) is stored as a neutral placeholder, so it can never reach
+    the model through the next, harmless-looking message.
+    """
+
+    _REMEMBERED = frozenset(
+        {ReplyLabel.PLEASANTRY, ReplyLabel.ANSWERED, ReplyLabel.NOT_IN_KNOWLEDGE}
+    )
+    _WITHHELD = "(earlier message withheld)"
     _SEQ = re.compile(r"^[1-9][0-9]{0,8}$")
     _BEARER = re.compile(r"^Bearer ([A-Za-z0-9._~+/=-]{1,2048})$")
 
@@ -48,6 +58,7 @@ class ChatController:
         responder: Responder,
         allow_http_localhost: bool = False,
         usage: StageUsageWriter | None = None,
+        input_guard: InputGuard | None = None,
     ) -> None:
         self._gateway = gateway
         self._bots = bots
@@ -56,6 +67,7 @@ class ChatController:
         self._responder = responder
         self._allow_http_localhost = allow_http_localhost
         self._usage = usage
+        self._input_guard = input_guard or InputGuard()
         self.router = APIRouter()
         self.router.add_api_route("/v1/chat", self.chat, methods=["POST"])
 
@@ -103,7 +115,7 @@ class ChatController:
         remaining = max(0, policy.session_absolute_ttl_s - int(self._age(progress.created_at)))
         await self._sessions.remember(
             claims.sid,
-            HistoryTurn(user=body.message, bot=reply.text),
+            self._history_turn(bot, body.message, reply),
             bot.config.limits.history_turns,
             remaining,
         )
@@ -192,6 +204,12 @@ class ChatController:
         except Exception:
             logger.exception("responder failed")
             return ChatReply(text=bot.config.messages.unavailable, label=ReplyLabel.UNAVAILABLE)
+
+    def _history_turn(self, bot: BotView, message: str, reply: ChatReply) -> HistoryTurn:
+        """What this turn leaves behind for the next one's prompt."""
+        if reply.label not in self._REMEMBERED:
+            return HistoryTurn(user=self._WITHHELD, bot=reply.text)
+        return HistoryTurn(user=self._input_guard.inspect(message, bot).text, bot=reply.text)
 
     async def _images(
         self, reply: ChatReply, bot: BotView, sid: str, ttl_s: int
