@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Chat lab host page</title>
+  <style>
+    body { font: 16px/1.5 system-ui, sans-serif; max-width: 46rem; margin: 2rem auto; padding: 0 1rem; color: #1b1f24; }
+    code { background: #eef0f3; padding: 0 .25em; border-radius: 3px; }
+    fieldset { border: 1px solid #c9ced6; border-radius: 6px; margin: 1.5rem 0; }
+    label { display: block; margin: .4rem 0; }
+    input[type=text] { width: 100%; max-width: 30rem; padding: .3rem; }
+    #status { font-weight: 600; }
+    .ok { color: #11743a; } .bad { color: #b3261e; }
+    iframe { width: 100%; max-width: 26rem; height: 34rem; border: 1px solid #c9ced6; border-radius: 8px; }
+    nav a { margin-right: 1rem; }
+  </style>
+</head>
+<body>
+  <h1>Chat lab host page</h1>
+  <p>
+    A bare page that plays the part of your real website. It loads the chat the
+    same way a customer's page would. Pick the values below (or open the page
+    with <code>?chat=https://chat.example.com&amp;bot=b_xxxx</code>), then press
+    <strong>Load</strong>.
+  </p>
+
+  <nav aria-label="Session test pages">
+    <a href="#top">Home</a>
+    <a href="#page-2" data-page>Page two</a>
+    <a href="#page-3" data-page>Page three</a>
+    <span id="where">You are on: home</span>
+  </nav>
+
+  <fieldset>
+    <legend>Settings</legend>
+    <label>Chat URL (the tunnel hostname, no trailing slash)
+      <input type="text" id="chat" placeholder="https://chat.example.com">
+    </label>
+    <label>Bot id (public id, shown in the dashboard)
+      <input type="text" id="bot" placeholder="b_xxxx">
+    </label>
+    <button id="load" type="button">Load bubble and panel</button>
+    <p id="status" role="status">Nothing loaded yet.</p>
+  </fieldset>
+
+  <h2>1. The bubble (loader script)</h2>
+  <p>
+    The tag the loader adds is exactly what you would give a customer:
+    <code>&lt;script src="CHAT_URL/loader.js" data-bot="BOT_ID" async&gt;&lt;/script&gt;</code>.
+    A round button should appear in a corner of this page.
+    Use the page links above to confirm the chat session survives moving around.
+  </p>
+
+  <h2>2. The fixed panel (iframe fallback)</h2>
+  <p>
+    The same chat as a plain iframe, for sites that cannot run scripts.
+    It has no <code>mode</code> parameter, so the chat fills the frame.
+  </p>
+  <div id="panel"></div>
+
+  <h2>Before you test</h2>
+  <ol>
+    <li>
+      This page's <strong>origin</strong> (scheme, host and port, no path) must be in
+      the bot's <em>allowed origins</em> in the dashboard. Origin now:
+      <code id="origin"></code>
+    </li>
+    <li>
+      With <code>ENVIRONMENT=production</code> the API rejects <code>localhost</code>
+      and <code>http://</code> origins, so opening this file from disk or from
+      <code>http://localhost</code> will show "Chat is unavailable". Options:
+      <ul>
+        <li>Serve this file from a second Cloudflare tunnel hostname, for example
+          <code>https://host-test.example.com</code> (a separate tunnel or route to a small
+          static server such as <code>python3 -m http.server</code>). Add that origin to the bot.</li>
+        <li>Put the file on a real HTTPS preview, such as a Vercel preview URL, and add that origin.</li>
+      </ul>
+      Do not set <code>ENVIRONMENT=development</code> on the lab stack just for this:
+      you would be testing a different configuration from the one you will ship.
+    </li>
+    <li>Cloudflare Turnstile must allow the chat hostname (test keys always pass).</li>
+  </ol>
+
+  <script>
+    (function () {
+      var params = new URLSearchParams(location.search);
+      var chat = document.getElementById("chat");
+      var bot = document.getElementById("bot");
+      var status = document.getElementById("status");
+      var panel = document.getElementById("panel");
+      var loaded = false;
+
+      // Edit these two lines instead of using the query string if you prefer.
+      var CHAT_URL = "";
+      var BOT_ID = "";
+
+      chat.value = params.get("chat") || CHAT_URL;
+      bot.value = params.get("bot") || BOT_ID;
+      document.getElementById("origin").textContent = location.origin;
+
+      function say(text, good) {
+        status.textContent = text;
+        status.className = good ? "ok" : "bad";
+      }
+
+      function load() {
+        var base = chat.value.trim().replace(/\/+$/, "");
+        var id = bot.value.trim();
+        if (!/^https:\/\/[^/\s]+$/.test(base)) {
+          return say("Chat URL must look like https://chat.example.com", false);
+        }
+        if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) {
+          return say("Bot id may only use letters, digits, - and _", false);
+        }
+        if (loaded) {
+          return say("Already loaded. Reload the page to change the values.", false);
+        }
+        loaded = true;
+
+        var script = document.createElement("script");
+        script.src = base + "/loader.js";
+        script.async = true;
+        script.dataset.bot = id;
+        script.onerror = function () { say("loader.js did not load. Check the chat URL and the tunnel.", false); };
+        script.onload = function () { say("Loader loaded. Look for the bubble in the corner.", true); };
+        document.body.appendChild(script);
+
+        var frame = document.createElement("iframe");
+        frame.title = "Chat panel";
+        frame.src = base + "/embed/" + encodeURIComponent(id);
+        panel.replaceChildren(frame);
+      }
+
+      document.getElementById("load").addEventListener("click", load);
+
+      // Fake page navigation without reloading, plus real reload on the links.
+      document.querySelectorAll("a[data-page]").forEach(function (a) {
+        a.addEventListener("click", function () {
+          document.getElementById("where").textContent = "You are on: " + a.textContent.toLowerCase();
+        });
+      });
+
+      if (chat.value && bot.value) load();
+    })();
+  </script>
+</body>
+</html>
