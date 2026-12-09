@@ -6,10 +6,10 @@ repo_name: morpheuslord/simple_chat_bot
 edit_uri: edit/main/docs/
 copyright: Simple Chat Bot 0.1.0
 
-# Material for MkDocs is in maintenance mode (its authors now work on a
-# successor called Zensical). It still builds and gets security fixes. The
-# docs dependency group pins mkdocs below 2 on purpose, because 2.x drops the
-# plugin system this site relies on.
+# Material for MkDocs is in maintenance mode (critical fixes until 2027-05-05).
+# Its authors now build a successor called Zensical. Material still builds this
+# site. The docs dependency group pins mkdocs below 2 on purpose, because 2.x
+# drops the plugin system this site relies on.
 theme:
   name: material
   language: en

@@ -24,7 +24,7 @@ sequenceDiagram
 
 ## Steps
 
-1. Read the [changelog](changelog.md) for the target version.
+1. Read the [changelog](../changelog.md) for the target version.
 2. [Back up](backup-restore.md) Postgres and the media volume.
 3. Change `SCB_VERSION` in the stack environment, for example `0.1.0` to `0.2.0`.
 4. Redeploy. Images are pulled, `migrate` runs first, then services restart.
