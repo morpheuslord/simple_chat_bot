@@ -8,7 +8,7 @@ Every version lives in `pyproject.toml` (root, `core`, `api`, `worker`) and in
 `widget/package.json` and `dashboard/package.json`. The release workflow
 refuses a release whose tag does not match all of them.
 
-## [0.1.0] - unreleased
+## [0.1.0] - 2026-12-09
 
 First release.
 
@@ -27,3 +27,9 @@ First release.
 - Private admin dashboard: bots, knowledge, requests, bans, model playground,
   test sets, cost analysis and calculator.
 - Komodo-ready compose stack, multi-arch GHCR images, Cloudflare tunnel guide.
+- Restyled chat widget: readable auto-contrast colours, transparent bubble frame,
+  avatar header, typing indicator, image cards, auto-growing composer, and a
+  local design preview (`npm run preview` in `widget/`).
+- Pre-release lab test kit: build-from-source compose override, smoke test
+  script, host test page, and a runbook; a public bubble test page at `/demo/`.
+- Release images build natively per architecture and only after CI passes.
