@@ -118,7 +118,12 @@ export class ChatController {
       if (!(error instanceof ApiError) || error.code !== "reverify") throw error;
       this.session.clear();
       await this.ensureSession();
-      return this.sendOnce(text);
+      try {
+        return await this.sendOnce(text);
+      } catch (again) {
+        if (again instanceof ApiError && again.code === "reverify") this.session.clear();
+        throw again;
+      }
     }
   }
 
