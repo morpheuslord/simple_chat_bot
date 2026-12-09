@@ -1,0 +1,36 @@
+"""Settings the admin app needs, kept apart from the shared AppSettings."""
+
+from __future__ import annotations
+
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
+
+
+class AdminConfig(BaseModel):
+    """Everything the admin app reads from the environment."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    environment: str = "production"
+    csrf_key: bytes = Field(min_length=32, repr=False)
+    media_dir: str = "/data/media"
+    bootstrap_email: str | None = None
+    bootstrap_password: SecretStr | None = None
+    cf_access_team_domain: str | None = None
+    cf_access_aud: str | None = None
+    # Header that carries the real client IP behind the tunnel, if any.
+    client_ip_header: str | None = None
+
+    session_ttl_s: int = 12 * 3600
+    pending_ttl_s: int = 300
+    login_window_s: int = 900
+    login_max_failures_per_account: int = 5
+    login_max_failures_per_ip: int = 20
+    totp_max_attempts: int = 5
+
+    @property
+    def docs_enabled(self) -> bool:
+        return self.environment != "production"
+
+    @property
+    def cloudflare_access_enabled(self) -> bool:
+        return bool(self.cf_access_team_domain and self.cf_access_aud)

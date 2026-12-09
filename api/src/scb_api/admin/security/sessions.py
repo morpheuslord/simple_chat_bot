@@ -1,0 +1,129 @@
+"""Pending logins, sessions and the CSRF token derived from them."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import secrets
+from dataclasses import dataclass
+from datetime import timedelta
+from uuid import UUID
+
+from ..config import AdminConfig
+from ..errors import InvalidCode, SessionExpired, Unauthenticated
+from ..ports import (
+    AdminDirectory,
+    AdminRecord,
+    Clock,
+    EphemeralStore,
+    Sealer,
+    SessionStore,
+)
+
+
+@dataclass
+class PendingLogin:
+    admin_id: UUID
+    setup_secret: str | None
+
+
+class SessionManager:
+    """Owns the lifecycle of the two cookie tokens. Tokens are stored only as hashes."""
+
+    def __init__(
+        self,
+        config: AdminConfig,
+        clock: Clock,
+        directory: AdminDirectory,
+        sessions: SessionStore,
+        ephemeral: EphemeralStore,
+        sealer: Sealer,
+    ) -> None:
+        self._config = config
+        self._clock = clock
+        self._directory = directory
+        self._sessions = sessions
+        self._ephemeral = ephemeral
+        self._sealer = sealer
+
+    @staticmethod
+    def hash_token(token: str) -> str:
+        return hashlib.sha256(token.encode()).hexdigest()
+
+    def csrf_for(self, token: str, purpose: str) -> str:
+        """The CSRF token bound to a cookie token; cannot be forged without the key."""
+        mac = hmac.new(self._config.csrf_key, f"{purpose}:{token}".encode(), hashlib.sha256)
+        return base64.urlsafe_b64encode(mac.digest()).decode().rstrip("=")
+
+    # ---- pending (password ok, TOTP not yet) ----
+
+    def _pending_key(self, token: str) -> str:
+        return f"admin:pending:{self.hash_token(token)}"
+
+    async def begin_pending(self, admin_id: UUID, setup_secret: str | None = None) -> str:
+        token = secrets.token_urlsafe(32)
+        await self.store_pending(token, PendingLogin(admin_id, setup_secret))
+        return token
+
+    async def store_pending(self, token: str, pending: PendingLogin) -> None:
+        sealed = (
+            base64.b64encode(self._sealer.seal(pending.setup_secret.encode())).decode()
+            if pending.setup_secret
+            else None
+        )
+        payload = json.dumps({"admin_id": str(pending.admin_id), "setup_secret": sealed})
+        await self._ephemeral.put(self._pending_key(token), payload, self._config.pending_ttl_s)
+
+    async def load_pending(self, token: str) -> PendingLogin | None:
+        raw = await self._ephemeral.get(self._pending_key(token))
+        if raw is None:
+            return None
+        data = json.loads(raw)
+        secret = data["setup_secret"]
+        opened = self._sealer.open(base64.b64decode(secret)).decode() if secret else None
+        return PendingLogin(UUID(data["admin_id"]), opened)
+
+    async def count_attempt(self, token: str) -> None:
+        """Burn the pending login after too many wrong codes."""
+        key = f"admin:pending-attempts:{self.hash_token(token)}"
+        n = await self._ephemeral.increment(key, self._config.pending_ttl_s)
+        if n > self._config.totp_max_attempts:
+            await self.drop_pending(token)
+            raise InvalidCode()
+
+    async def drop_pending(self, token: str) -> None:
+        await self._ephemeral.delete(self._pending_key(token))
+        await self._ephemeral.delete(f"admin:pending-attempts:{self.hash_token(token)}")
+
+    # ---- sessions ----
+
+    async def create_session(self, admin_id: UUID, ip: str | None, user_agent: str | None) -> str:
+        token = secrets.token_urlsafe(32)
+        expires = self._clock.now() + timedelta(seconds=self._config.session_ttl_s)
+        await self._sessions.create(
+            admin_id, self.hash_token(token), expires, ip, (user_agent or "")[:300] or None
+        )
+        return token
+
+    async def resolve(self, token: str) -> AdminRecord:
+        token_hash = self.hash_token(token)
+        record = await self._sessions.get(token_hash)
+        if record is None:
+            raise Unauthenticated()
+        if record.expires_at <= self._clock.now():
+            await self._sessions.delete(token_hash)
+            raise SessionExpired()
+        admin = await self._directory.get(record.admin_id)
+        if admin is None or not admin.is_active:
+            await self._sessions.delete(token_hash)
+            raise Unauthenticated()
+        return admin
+
+    async def revoke(self, token: str) -> None:
+        await self._sessions.delete(self.hash_token(token))
+
+    async def revoke_all(self, admin_id: UUID, keep_token: str | None = None) -> None:
+        keep = self.hash_token(keep_token) if keep_token else None
+        await self._sessions.delete_for_admin(admin_id, keep)

@@ -1,0 +1,48 @@
+"""TOTP second factor."""
+
+from __future__ import annotations
+
+import hmac
+from uuid import UUID
+
+import pyotp
+
+from ..ports import Clock, EphemeralStore, Sealer
+
+STEP_SECONDS = 30
+ISSUER = "Source-Locked Chatbot"
+
+
+class TotpService:
+    """Creates secrets and checks codes, accepting each code only once."""
+
+    def __init__(self, clock: Clock, sealer: Sealer, ephemeral: EphemeralStore) -> None:
+        self._clock = clock
+        self._sealer = sealer
+        self._ephemeral = ephemeral
+
+    def new_secret(self) -> str:
+        return pyotp.random_base32()
+
+    def uri(self, secret: str, email: str) -> str:
+        return pyotp.TOTP(secret).provisioning_uri(name=email, issuer_name=ISSUER)
+
+    def seal(self, secret: str) -> bytes:
+        return self._sealer.seal(secret.encode())
+
+    def open(self, sealed: bytes) -> str:
+        return self._sealer.open(sealed).decode()
+
+    async def verify(self, admin_id: UUID, secret: str, code: str) -> bool:
+        """True when the code matches now or one step either side and was not used before."""
+        step = int(self._clock.now().timestamp()) // STEP_SECONDS
+        totp = pyotp.TOTP(secret, interval=STEP_SECONDS)
+        matched: int | None = None
+        for candidate in (step - 1, step, step + 1):
+            expected = totp.at(candidate * STEP_SECONDS)
+            if hmac.compare_digest(expected.encode(), code.encode()):
+                matched = candidate
+        if matched is None:
+            return False
+        key = f"admin:totp:used:{admin_id}:{matched}"
+        return await self._ephemeral.put_if_absent(key, "1", STEP_SECONDS * 4)
