@@ -19,7 +19,7 @@ flowchart TD
 3. **ModelFactory.** Extend the `match` in `ModelFactory.native_model` (do not write a second factory). Return the **native** Pydantic AI model class if one exists. Use `OpenAIChatModel` with a custom endpoint only when there is no native class.
 4. **Thinking off.** `ModelFactory.call_settings` already sends `thinking=False` for every kind. Add a provider-specific "off" switch there only if the unified setting is not enough (as Anthropic and Gemini do), and teach `can_disable_thinking` which models cannot be made non-reasoning, so they are refused in single-pass mode.
 5. **Prices.** Add the kind to `PriceBook._CATALOG_IDS` with its `genai-prices` provider id, or `None` if there is no public price list, in which case rows are manual.
-6. **Tests.** Cover: factory returns the right model class, credentials are opened from `SecretBox` and never logged, thinking-off is applied, a non-capable model is refused in single-pass mode, a failing provider yields the `unavailable` reply, fallback works. Use `TestModel` and `FunctionModel`. Real model calls are blocked.
+6. **Tests.** Cover: factory returns the right model class, credentials are opened from `SecretBox` and never logged, thinking-off is applied, a non-capable model is refused in single-pass mode (also when a bot is saved), a failing provider yields the `unavailable` reply, fallback works. Use `TestModel` and `FunctionModel`. Real model calls are blocked.
 7. **Docs.** Add a row to [Provider reference](../providers/reference.md) and [Thinking off](../providers/thinking-off.md).
 
 ## Checklist
@@ -28,5 +28,5 @@ flowchart TD
 - [ ] Provider test button works with a tiny call
 - [ ] Credentials remain write-only in the admin API
 - [ ] `egress` network is enough for the provider's host
-- [ ] A refused (always-thinking) model gives the `unavailable` reply
+- [ ] A refused (always-thinking) model is rejected when a bot is saved, and gives the `unavailable` reply if it ever reaches the pipeline
 - [ ] Docs updated

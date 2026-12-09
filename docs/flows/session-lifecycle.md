@@ -12,9 +12,9 @@ stateDiagram-v2
     Active --> Expired: 10 min idle
     Active --> Expired: 30 min absolute
     Active --> BudgetSpent: message budget used (default 10)
-    Active --> Throttled: score reaches 20
+    Active --> Throttled: score reaches the throttle threshold (20)
     Throttled --> Challenging: forced re-verify
-    Active --> Revoked: address banned
+    Active --> Revoked: address banned (requests answer 403 blocked)
     BudgetSpent --> Challenging: widget re-verifies
     Expired --> Challenging: widget re-verifies on next message
     Revoked --> [*]
@@ -58,7 +58,7 @@ sequenceDiagram
 | Message budget | 10 | Messages before a re-verify is forced |
 | Challenge | 120 seconds | Time to solve Turnstile |
 | Embed ticket | 10 minutes | Time between page load and starting a challenge |
-| Signing key | rotates every 24 hours | Previous key valid for 24 h plus 1 h after retirement |
+| Signing key | rotates every 24 hours | A retired key still verifies for 25 hours (24 h plus 1 h grace) |
 
 ## Where the key lives
 
@@ -70,8 +70,8 @@ In the iframe's own `sessionStorage`, not in a cookie. Browsers partition it per
 
 ## Binding
 
-A session key is valid only with the same **IP hash** and **UA hash** it was issued for, and only for its own bot. Moving a key to another machine, another network or another bot fails with `401 reverify` and adds a tampering score.
+A session key is valid only with the same **IP hash** and **UA hash** it was issued for, and only for its own bot. Moving a key to another network fails with `401 reverify`. A different user agent fails the same way and adds a header-mismatch score. A key replayed against another bot or session record adds a tampering score.
 
 ## What is kept per session in Redis
 
-`session:{sid}` (the record), `session:{sid}:seq` (last sequence) and `session:{sid}:hist` (last K turns). All share the session TTL. See [Redis keyspace](../architecture/redis-keyspace.md).
+`session:{sid}` (one hash: bot, IP hash, UA hash, parent origin, created and last-seen times, last sequence number and messages left) and `session:{sid}:hist` (last K turns). Both share the session TTL. See [Redis keyspace](../architecture/redis-keyspace.md).

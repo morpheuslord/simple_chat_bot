@@ -39,7 +39,7 @@ If none of these knows the model, the stage costs **0** and its row is marked as
 
 ## Defaults and overrides
 
-**Import defaults** is meant to copy catalog prices into the table as `default` rows, and never touches `manual` rows. In this build the data source behind the button is not wired, so the request returns `503 unavailable` ("Built-in prices are not available in this build"). Add or edit rows by hand. Catalog-priced models are still costed correctly at run time without a row. Prices move, so compare numbers with the provider's price page.
+**Import defaults** copies every catalog price (`genai-prices`, for each supported provider kind) into the table as `default` rows. It adds new models, refreshes existing `default` rows and **never touches `manual` rows**. The result says how many rows were added, updated and kept. A catalog entry with no cache price is stored with 0, which means "not set". Catalog-priced models are costed correctly at run time even without a row. Prices move, so compare numbers with the provider's price page.
 
 ## Unpriced models
 
