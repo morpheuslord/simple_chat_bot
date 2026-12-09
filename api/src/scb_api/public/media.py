@@ -133,7 +133,10 @@ class MediaController:
         if not await self._sessions.exists(claims.sid):
             raise GatewayRejection(ErrorCode.BAD_REQUEST, "media-session-ended")
         bot = await self._bots.get_public(claims.bot_id)
-        if bot is None or not bot.enabled or self._images is None:
+        if bot is None or not bot.enabled:
+            return Response(status_code=404)
+        await self._gateway.admit(identity, bot)
+        if self._images is None:
             return Response(status_code=404)
         image = await self._images.find(bot, claims.image_id)
         return self._files.response(image, cache_seconds=300)

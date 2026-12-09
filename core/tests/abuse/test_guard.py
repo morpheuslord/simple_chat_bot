@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import asyncio
+from datetime import timedelta
+
 import pytest
 from scb_core.abuse import (
     AbuseGuard,
@@ -16,9 +19,11 @@ from scb_core.abuse import (
 from scb_core.bots import BotConfig
 from scb_core.clock import FrozenClock
 from scb_core.db import Database
+from scb_core.db.models import Ban
 from scb_core.redis_store import RedisStore
 from scb_core.request_log import RequestLog
 from scb_core.testing import BotFactory
+from sqlalchemy import select
 
 RESOLVER = IdentityResolver(b"x" * 32)
 
@@ -151,3 +156,64 @@ async def test_networks_are_scored_separately(
         await guard.record(ScoringEvent.TAMPERING, identity, None)
     assert (await guard.standing(other, None)).score == 0
     assert not (await guard.standing(other, None)).banned
+
+
+async def ban_rows(database: Database) -> list[Ban]:
+    async with database.session() as session:
+        return list(await session.scalars(select(Ban).order_by(Ban.starts_at)))
+
+
+async def test_parallel_threshold_crossings_impose_one_ban(
+    parts: tuple[AbuseGuard, BanService, ExemptionList],
+    identity: ClientIdentity,
+    database: Database,
+    clock: FrozenClock,
+) -> None:
+    guard, _, _ = parts
+    for _ in range(3):
+        await guard.record(ScoringEvent.TAMPERING, identity, None)
+    burst = await asyncio.gather(
+        *(guard.record(ScoringEvent.TAMPERING, identity, None) for _ in range(12))
+    )
+    assert all(o.ban is not None for o in burst)
+    assert len({o.ban.id for o in burst if o.ban}) == 1
+    rows = await ban_rows(database)
+    assert len(rows) == 1
+    assert rows[0].ends_at == clock.now() + timedelta(hours=1)
+    assert not rows[0].flagged_for_permanent
+
+
+async def test_parallel_burst_after_an_expired_ban_escalates_once(
+    parts: tuple[AbuseGuard, BanService, ExemptionList],
+    identity: ClientIdentity,
+    database: Database,
+    clock: FrozenClock,
+) -> None:
+    guard, _, _ = parts
+    for _ in range(4):
+        await guard.record(ScoringEvent.TAMPERING, identity, None)
+    clock.advance(3601)
+    burst = await asyncio.gather(
+        *(guard.record(ScoringEvent.TAMPERING, identity, None) for _ in range(12))
+    )
+    assert len({o.ban.id for o in burst if o.ban}) == 1
+    rows = await ban_rows(database)
+    assert len(rows) == 2
+    assert rows[1].ends_at == clock.now() + timedelta(hours=24)
+    assert not rows[1].flagged_for_permanent
+
+
+async def test_parallel_bursts_from_different_networks_ban_each_once(
+    parts: tuple[AbuseGuard, BanService, ExemptionList], database: Database
+) -> None:
+    guard, _, _ = parts
+    visitors = [RESOLVER.resolve([f"198.51.100.{n}"], "ua") for n in range(1, 4)]
+    await asyncio.gather(
+        *(
+            guard.record(ScoringEvent.TAMPERING, visitor, None)
+            for visitor in visitors
+            for _ in range(8)
+        )
+    )
+    rows = await ban_rows(database)
+    assert sorted(str(r.network) for r in rows) == [f"198.51.100.{n}/32" for n in range(1, 4)]

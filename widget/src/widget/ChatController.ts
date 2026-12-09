@@ -21,15 +21,29 @@ const MESSAGES = {
   verifyFailed: "We could not confirm you are human. Please try again.",
   reload: "This chat session has expired. Please reload the page.",
   verifying: "Checking that you are human…",
+  reconnecting: "Reconnecting…",
 };
 
 // The chat logic: verification, sending, retries and error handling.
+//
+// The page ticket that verification needs only lives so long. When it has
+// run out, the widget reloads its own page in place to get a fresh one; the
+// transcript and an unsent message carry over through sessionStorage. A page
+// that came up from such a reload never reloads again before it has verified,
+// so a ticket that is refused right away ends in the "please reload" message
+// instead of a loop.
 export class ChatController {
   private panel: ChatPanel | null = null;
   private transcript: TranscriptEntry[] = [];
   private verification: Promise<void> | null = null;
   private sending = false;
   private cooldown = false;
+  // The message being sent right now, if any.
+  private pending: string | null = null;
+  // This page came up from a self-reload and has not verified since.
+  private resumed = false;
+  // A self-reload has been asked for; the page is about to go away.
+  private reconnecting = false;
 
   constructor(
     private readonly config: ScbConfig,
@@ -38,6 +52,7 @@ export class ChatController {
     private readonly gate: TurnstileGate,
     private readonly bridge: HostBridge,
     private readonly timers: Timers = { set: (fn, ms) => setTimeout(fn, ms) },
+    private readonly reload: () => void = () => window.location.reload(),
   ) {}
 
   bind(panel: ChatPanel): void {
@@ -50,12 +65,18 @@ export class ChatController {
   }
 
   // Shows the greeting and earlier messages; verifies at once if already open.
+  // After a self-reload it reopens the chat and sends the message that was
+  // waiting when the old page went away.
   start(): void {
     const greeting = this.config.messages.greeting;
     if (greeting) this.view.addMessage("bot", greeting);
-    this.transcript = this.session.current() ? this.session.loadTranscript() : [];
+    const note = this.session.takeReconnect();
+    this.resumed = note !== null;
+    this.transcript = this.session.current() || this.resumed ? this.session.loadTranscript() : [];
     for (const entry of this.transcript) this.view.addMessage(entry.role, entry.text, entry.images);
-    if (this.view.isOpen()) void this.verifyQuietly();
+    if (this.resumed) this.view.open();
+    if (note?.pending) void this.handleSend(note.pending);
+    else if (this.view.isOpen()) void this.verifyQuietly();
   }
 
   handleOpen(): void {
@@ -90,6 +111,7 @@ export class ChatController {
     this.record({ role: "user", text });
     this.view.addMessage("user", text);
     this.sending = true;
+    this.pending = text;
     this.refreshBusy();
     this.view.showTyping(true);
     try {
@@ -99,6 +121,7 @@ export class ChatController {
       this.report(error);
     } finally {
       this.sending = false;
+      this.pending = null;
       this.view.showTyping(false);
       this.refreshBusy();
       this.view.focusInput();
@@ -132,7 +155,7 @@ export class ChatController {
     if (!state) throw new ApiError("reverify", 401);
     const seq = this.session.nextSeq();
     const reply = await this.api.chat(state.session_key, seq, text);
-    this.session.setMessagesLeft(reply.messages_left);
+    this.session.recordReply(reply.messages_left);
     return reply;
   }
 
@@ -154,7 +177,7 @@ export class ChatController {
     if (!this.verification) {
       this.verification = this.verify().finally(() => {
         this.verification = null;
-        this.view.setStatus(null);
+        this.view.setStatus(this.reconnecting ? MESSAGES.reconnecting : null);
         this.view.turnstileContainer().replaceChildren();
         this.refreshBusy();
       });
@@ -170,13 +193,33 @@ export class ChatController {
       const challenge = await this.api.challenge(this.config.ticket);
       const token = await this.gate.solve(this.view.turnstileContainer(), challenge.nonce);
       this.session.start(await this.api.verify(challenge.challenge_id, token));
+      this.resumed = false;
     } catch (error) {
       if (error instanceof ApiError && error.code === "reverify") {
         // The page ticket is stale, only a reload can fix it.
+        if (this.reconnect()) throw error;
         throw new ApiError("unavailable", error.status, null, MESSAGES.reload);
       }
       throw error;
     }
+  }
+
+  // Reloads this page in place for a fresh ticket. The unsent message is
+  // taken off the transcript and handed to the next page, which sends it.
+  // Returns false when that cannot be done safely.
+  private reconnect(): boolean {
+    if (this.resumed || this.reconnecting) return this.reconnecting;
+    if (!this.session.markReconnect(this.pending)) return false;
+    const last = this.transcript.at(-1);
+    if (this.pending !== null && last?.role === "user" && last.text === this.pending) {
+      this.transcript.pop();
+      this.session.saveTranscript(this.transcript);
+    }
+    this.reconnecting = true;
+    this.view.setStatus(MESSAGES.reconnecting);
+    this.refreshBusy();
+    this.reload();
+    return true;
   }
 
   private async verifyQuietly(): Promise<void> {
@@ -189,10 +232,12 @@ export class ChatController {
   }
 
   private refreshBusy(): void {
-    this.view.setBusy(this.sending || this.cooldown || this.verification !== null);
+    this.view.setBusy(this.sending || this.cooldown || this.reconnecting || this.verification !== null);
   }
 
   private report(error: unknown): void {
+    // The page is reloading; anything said now would only flash by.
+    if (this.reconnecting) return;
     if (!(error instanceof ApiError)) {
       this.view.addMessage("system", MESSAGES.verifyFailed);
       return;
