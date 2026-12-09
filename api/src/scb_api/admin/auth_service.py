@@ -85,6 +85,7 @@ class AuthService:
         admin = await self._active_admin(pending.admin_id)
         if admin.totp_secret_sealed is not None:
             raise Conflict("Two-factor sign-in is already set up.")
+        await self._throttle.check_totp(admin.id)
         secret = self._totp.new_secret()
         await self._sessions.store_pending(token, PendingLogin(admin.id, secret))
         return TotpSetupOut(secret=secret, otpauth_uri=self._totp.uri(secret, admin.email))
@@ -93,7 +94,7 @@ class AuthService:
         self, token: str, pending: PendingLogin, code: str, ip: str | None, user_agent: str | None
     ) -> VerifiedLogin:
         admin = await self._active_admin(pending.admin_id)
-        await self._sessions.count_attempt(token)
+        await self._throttle.check_totp(admin.id)
         enrolling = admin.totp_secret_sealed is None
         if enrolling:
             if pending.setup_secret is None:
@@ -102,8 +103,12 @@ class AuthService:
         else:
             assert admin.totp_secret_sealed is not None
             secret = self._totp.open(admin.id, admin.totp_secret_sealed)
+        # Per admin first: a fresh pending login must not reset the guess budget.
+        await self._throttle.count_totp_attempt(admin.id)
+        await self._sessions.count_attempt(token)
         if not await self._totp.verify(admin.id, secret, code):
             raise InvalidCode()
+        await self._throttle.clear_totp(admin.id)
         if enrolling:
             await self._directory.set_totp_secret(admin.id, self._totp.seal(admin.id, secret))
         await self._sessions.drop_pending(token)

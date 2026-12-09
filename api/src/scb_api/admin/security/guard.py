@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import hmac
-from ipaddress import ip_address
+from ipaddress import IPv4Address, IPv6Address, ip_address
+from typing import ClassVar
 from urllib.parse import urlsplit
 
 from fastapi import Request
@@ -18,24 +19,47 @@ SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 
 
 class ClientIp:
-    """Finds the caller's address, using a trusted proxy header when configured."""
+    """Finds the caller's address for throttling and the audit trail.
+
+    The direct peer is normally the dashboard's nginx, so every admin would
+    share one address. When (and only when) the peer is a trusted proxy, the
+    address it reports is used instead: `Cf-Connecting-IP` first if Cloudflare
+    Access is on, then `client_ip_header` (X-Forwarded-For). From any other
+    peer those headers are ignored, because anyone can send them.
+    """
+
+    MAX_HEADER_LENGTH = 256
 
     def __init__(self, config: AdminConfig) -> None:
-        self._header = config.client_ip_header
+        headers = ["cf-connecting-ip"] if config.cloudflare_access_enabled else []
+        if config.client_ip_header:
+            headers.append(config.client_ip_header.lower())
+        self._headers = tuple(headers)
+        self._trusted = config.trusted_proxies
 
     def of(self, request: Request) -> str | None:
         """A valid IP address string, or None when the caller's address is unknown."""
-        candidates = []
-        if self._header:
-            candidates.append(request.headers.get(self._header, "").split(",")[0].strip())
-        if request.client:
-            candidates.append(request.client.host)
-        for value in candidates:
-            try:
-                return str(ip_address(value))
-            except ValueError:
-                continue
-        return None
+        peer = self._parse(request.client.host if request.client else None)
+        if peer is None or not any(peer in net for net in self._trusted):
+            return str(peer) if peer else None
+        for header in self._headers:
+            # The trusted proxy sets this header; its value is the last entry.
+            reported = self._parse(request.headers.get(header, "").split(",")[-1])
+            if reported is not None:
+                return str(reported)
+        return str(peer)
+
+    @classmethod
+    def _parse(cls, value: str | None) -> IPv4Address | IPv6Address | None:
+        if not value or len(value) > cls.MAX_HEADER_LENGTH:
+            return None
+        try:
+            address = ip_address(value.strip())
+        except ValueError:
+            return None
+        if isinstance(address, IPv6Address) and address.ipv4_mapped is not None:
+            return address.ipv4_mapped
+        return address
 
 
 class AuthGuard:
@@ -83,14 +107,42 @@ class AuthGuard:
         if not (hmac.compare_digest(header, cookie) and hmac.compare_digest(header, expected)):
             raise CsrfFailed()
 
-    @staticmethod
-    def _check_origin(request: Request) -> None:
-        origin = request.headers.get("origin")
-        if origin is None:
-            return
-        allowed = {
-            request.headers.get("host", ""),
-            request.headers.get("x-forwarded-host", ""),
-        } - {""}
-        if urlsplit(origin).netloc not in allowed:
+    _DEFAULT_PORTS: ClassVar[dict[str, int]] = {"http": 80, "https": 443}
+    _ALLOWED_FETCH_SITES: ClassVar[frozenset[str]] = frozenset({"same-origin", "none"})
+
+    @classmethod
+    def _check_origin(cls, request: Request) -> None:
+        """Refuse a request whose browser says it came from another site.
+
+        `Origin: null` or no Origin at all proves nothing either way (browsers
+        send `null` for same-origin posts under a strict referrer policy), so
+        those fall through to the CSRF token check. An Origin that is present
+        must name the host the request was sent to, port included.
+        """
+        site = request.headers.get("sec-fetch-site")
+        if site is not None and site.lower() not in cls._ALLOWED_FETCH_SITES:
             raise CsrfFailed()
+        origin = request.headers.get("origin")
+        if origin is None or origin.strip().lower() == "null":
+            return
+        scheme, _, netloc = origin.strip().partition("://")
+        default_port = cls._DEFAULT_PORTS.get(scheme.lower())
+        claimed = cls._host_and_port(netloc, default_port)
+        if default_port is None or claimed[0] is None:
+            raise CsrfFailed()
+        for header in ("host", "x-forwarded-host"):
+            host = request.headers.get(header, "").split(",")[0].strip()
+            if host and cls._host_and_port(host, default_port) == claimed:
+                return
+        raise CsrfFailed()
+
+    @staticmethod
+    def _host_and_port(netloc: str, default_port: int | None) -> tuple[str | None, int | None]:
+        """Split `host[:port]`; a missing port means the default port of the Origin's scheme."""
+        try:
+            parts = urlsplit(f"//{netloc}")
+            if parts.path or parts.query or parts.fragment or parts.username is not None:
+                return None, None
+            return parts.hostname, parts.port or default_port
+        except ValueError:
+            return None, None
