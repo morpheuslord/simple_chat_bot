@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import json
 import secrets
+from collections.abc import AsyncIterator
 from datetime import timedelta
 from typing import TYPE_CHECKING
 
@@ -13,7 +14,7 @@ from scb_core.crypto import TokenAudience
 from scb_core.crypto.tokens import Base64Url
 
 if TYPE_CHECKING:
-    from conftest import Harness
+    from tests.public.conftest import Harness
 
 
 def error_of(response: object) -> str:
@@ -334,7 +335,7 @@ class TestHostileRequests:
         assert await harness.score() == 5
 
     async def test_chunked_oversized_body(self, harness: Harness) -> None:
-        async def chunks():  # type: ignore[no-untyped-def]
+        async def chunks() -> AsyncIterator[bytes]:
             for _ in range(10):
                 yield b"a" * 500
 

@@ -68,9 +68,13 @@ async def new_session(service: SessionService, budget: int = 3) -> str:
 
 
 async def advance(
-    service: SessionService, sid: str, seq: int, reverify_after: float | None = None, **over: str
+    service: SessionService,
+    sid: str,
+    seq: int,
+    reverify_after: float | None = None,
+    over: dict[str, str] | None = None,
 ) -> AdvanceStatus:
-    args = {"bot_id": "b_1", "ip_hash": "iph", "ua_hash": "uah"} | over
+    args = {"bot_id": "b_1", "ip_hash": "iph", "ua_hash": "uah"} | (over or {})
     result = await service.advance(
         sid,
         seq,
@@ -162,7 +166,7 @@ class TestSessions:
     ) -> None:
         service = SessionService(redis_store, clock)
         sid = await new_session(service)
-        assert await advance(service, sid, 1, **over) is AdvanceStatus.MISMATCH
+        assert await advance(service, sid, 1, over=over) is AdvanceStatus.MISMATCH
 
     async def test_forced_reverify_ends_older_sessions_only(
         self, redis_store: RedisStore, clock: FrozenClock

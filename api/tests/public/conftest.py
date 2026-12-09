@@ -153,6 +153,11 @@ class Harness:
     def headers(self, **extra: str) -> dict[str, str]:
         return {"cf-connecting-ip": self.ip, "user-agent": self.ua} | extra
 
+    @staticmethod
+    def raw_headers(headers: dict[str, str], name: str, value: bytes) -> list[tuple[bytes, bytes]]:
+        """Headers as raw bytes plus one extra header whose value may be any bytes."""
+        return [(k.encode(), v.encode()) for k, v in headers.items()] + [(name.encode(), value)]
+
     def api_headers(self, **extra: str) -> dict[str, str]:
         return self.headers(origin=self.chat_origin, **{"sec-fetch-site": "same-origin"}, **extra)
 

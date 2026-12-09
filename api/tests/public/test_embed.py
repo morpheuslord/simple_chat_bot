@@ -9,7 +9,7 @@ from scb_core.bots import BotConfig
 from scb_core.crypto import TokenAudience
 
 if TYPE_CHECKING:
-    from conftest import Harness
+    from tests.public.conftest import Harness
 
 UNAVAILABLE = "Chat is unavailable right now."
 
@@ -172,7 +172,7 @@ class TestUnavailable:
         headers = harness.headers(**{"sec-fetch-dest": "iframe"})
         response = await harness.client.get(
             f"/embed/{harness.bot.public_id}",
-            headers=[*headers.items(), ("referer", referer.encode())],
+            headers=harness.raw_headers(headers, "referer", referer.encode()),
         )
         assert UNAVAILABLE in response.text
         rows = await harness.security_rows()
