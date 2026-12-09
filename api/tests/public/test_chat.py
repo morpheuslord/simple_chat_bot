@@ -13,7 +13,7 @@ from scb_core.crypto import TokenAudience
 if TYPE_CHECKING:
     import httpx
 
-    from conftest import Harness
+    from tests.public.conftest import Harness
 
 
 def error_of(response: httpx.Response) -> str:
@@ -203,7 +203,7 @@ class TestTampering:
         response = await harness.client.post(
             "/v1/chat",
             content=b'{"message":"hi"}',
-            headers=[*headers.items(), ("x-seq", seq.encode())],
+            headers=harness.raw_headers(headers, "x-seq", seq.encode()),
         )
         assert error_of(response) in ("reverify", "bad_request")
         assert await harness.score() == 10
@@ -240,7 +240,7 @@ class TestTampering:
         response = await harness.client.post(
             "/v1/chat",
             content=b'{"message":"hi"}',
-            headers=[*headers.items(), ("authorization", auth.encode())],
+            headers=harness.raw_headers(headers, "authorization", auth.encode()),
         )
         assert error_of(response) == "reverify"
         assert await harness.score() == 10
