@@ -1,6 +1,6 @@
 # Data model
 
-All tables are created by the first Alembic migration. Primary keys are UUIDs (`uuid4`) unless noted. Every table has `created_at` and `updated_at` (timestamptz).
+The schema is built by the Alembic migrations in `core/src/scb_core/db/migrations/versions/` (`0001` creates every table, `0002` adds the `source_file` media kind). Primary keys are UUIDs (`uuid4`) unless noted (`requests` and `stage_usage` use a `bigint` counter, `settings` its text key, `signing_keys` the `kid`). Every table has `created_at` and `updated_at` (timestamptz).
 
 ## Entity relationships
 
@@ -42,7 +42,7 @@ erDiagram
         uuid admin_id FK
         text token_hash UK
         timestamptz expires_at
-        text ip
+        inet ip
         text user_agent
     }
 ```
@@ -255,20 +255,20 @@ erDiagram
 | `providers` | Configured LLM providers | `kind` is one of `openai`, `anthropic`, `google`, `groq`, `mistral`, `openrouter`, `bedrock`, `ollama`, `openai_compatible`. `credentials` is sealed (AES-256-GCM). |
 | `model_prices` | Price per million tokens | `numeric(12,6)`. Unique on `(provider_kind, model_name)`. `source` is `default` or `manual`. |
 | `bots` | Bot identity and configuration | `public_id` unique. `allowed_origins` is `text[]`. `config` is `jsonb` (look, limits, sales, models, messages, scoring). |
-| `media` | Uploaded images | `kind` is `logo`, `bubble_icon` or `knowledge_image`. File lives on the media volume at `path`. |
-| `knowledge_sources` | Files, URLs and crawls | `status`: `queued`, `converting`, `ocr`, `screening`, `embedding`, `ready`, `needs_review`, `failed`. |
+| `media` | Stored files | `kind` is `logo`, `bubble_icon`, `knowledge_image` or `source_file` (an uploaded knowledge file before conversion, added by migration `0002`). File lives on the media volume at `path`. |
+| `knowledge_sources` | Files, URLs and crawls | `status`: `queued`, `converting`, `ocr`, `screening`, `embedding`, `ready`, `needs_review`, `failed`. For a file, `settings.media_id` names its `source_file` media row. For a URL or crawl, `settings` holds `max_depth`, `max_pages`, `use_sitemap` and `recrawl_every_hours`. |
 | `knowledge_chunks` | Searchable passages | `state`: `approved`, `held`, `excluded`. `tsv` is generated from `text`. `embedding` is `vector(384)`. HNSW index (cosine) on `embedding`, GIN on `tsv`. |
 | `knowledge_images` | Figures and uploaded images | Linked to a `media` file, with caption, OCR text and a state. |
 | `chunk_images` | Which images belong to which chunks | Composite primary key `(chunk_id, image_id)`. |
-| `bot_topic_summaries` | Short topic summary per bot | One row per bot. |
+| `bot_topic_summaries` | Short topic summary per bot | One row per bot. Extractive (headings and frequent terms, no model call), rebuilt after ingestion and after review decisions. |
 | `requests` | One row per chat message and per security event | `kind` is `chat` or `security`. Deleted after `RETENTION_DAYS`. |
-| `stage_usage` | One row per model stage | `stage` is `answer`, `judge` or `embed_query`. `is_test` separates playground spend. |
+| `stage_usage` | One row per pipeline stage | `stage` is `answer`, `judge` or `embed_query`. `provider_kind` is a provider kind, `none` (the stage ended without a model) or `local` (the on-box embedding model). `is_test` separates playground and test-run spend. |
 | `test_sets`, `test_cases` | Saved evaluation questions | `expected_label`, `must_mention`, `must_not_mention`. |
 | `test_runs`, `test_run_results` | Evaluation runs and per-case results | `overrides` records which model setup was used. |
 | `bans` | Active and past bans | `scope` is `install` or `bot`. `kind` is `temporary`, `manual` or `permanent`. `evidence_request_ids` links to `requests`. |
 | `ip_exemptions` | Never scored, never banned | `network` unique. |
-| `settings` | Install-wide key/value | `gateway_policy`, `answer_mode`, `test_spend_cap_usd` and defaults. |
-| `signing_keys` | Keys for session, embed and media tokens | `secret` is sealed. Rotated lazily every 24 hours under a Postgres advisory lock. |
+| `settings` | Install-wide key/value | Keys `gateway_policy` (stored in seconds, with the gateway's own field names), `answer_mode`, `test_spend_cap_usd` and `defaults`. |
+| `signing_keys` | Keys for session, embed and media tokens | `secret` is sealed. Rotated lazily every 24 hours under a Postgres advisory lock, by whichever API process first needs a key. A retired key still verifies for 25 hours. |
 
 ## Secrets in the database
 
