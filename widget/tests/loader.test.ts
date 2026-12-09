@@ -94,7 +94,7 @@ describe("Loader frame", () => {
     loader = Loader.fromScript(script({ src: `${CHAT}/loader.js`, "data-bot": "b_1" }));
     const frame = frameOf(loader!);
     post(frame, { type: "scb:open" });
-    expect(frame.style.width).toBe("392px");
+    expect(frame.style.width).toBe("404px");
     expect(frame.style.height).toBe("680px");
     post(frame, { type: "scb:resize", height: 400 });
     expect(frame.style.height).toBe("400px");

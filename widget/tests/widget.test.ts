@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { HostBridge } from "../src/widget/HostBridge";
+import { Color } from "../src/widget/Palette";
 import { Widget } from "../src/widget/Widget";
 import { FakeServer, installTurnstile, makeConfig, settle } from "./support";
 
@@ -85,13 +86,30 @@ describe("Widget look and config", () => {
     return document.querySelector<HTMLElement>(".scb-root")!;
   };
 
-  it("applies valid colours, theme and text", () => {
+  const token = (root: HTMLElement, name: string): Color => Color.parse(root.style.getPropertyValue(name))!;
+
+  it("applies valid colours, theme and text, fixing unreadable text", () => {
     const root = open({ title: "Acme", theme: "dark", placeholder: "Ask", colors: { accent: "#aabbcc", background: "rgb(1, 2, 3)", text: "hsl(10 20% 30%)" } });
     expect(root.style.getPropertyValue("--scb-accent")).toBe("#aabbcc");
-    expect(root.style.getPropertyValue("--scb-bg")).toBe("rgb(1, 2, 3)");
-    expect(root.style.getPropertyValue("--scb-text")).toBe("hsl(10 20% 30%)");
+    expect(root.style.getPropertyValue("--scb-bg")).toBe("#010203");
+    // Dark brown text on a near-black background is swapped for readable text.
+    expect(token(root, "--scb-text").contrast(token(root, "--scb-bg"))).toBeGreaterThanOrEqual(4.5);
+    expect(token(root, "--scb-on-accent").contrast(token(root, "--scb-accent"))).toBeGreaterThanOrEqual(4.5);
     expect(root.dataset.theme).toBe("dark");
+    expect(root.dataset.scheme).toBe("dark");
     expect(root.querySelector("textarea")?.placeholder).toBe("Ask");
+  });
+
+  it("keeps the owner's colours when they already read well", () => {
+    const root = open({ theme: "light", colors: { accent: "#0b5cad", background: "#fdfdfb", text: "#1d2430" } });
+    expect(root.style.getPropertyValue("--scb-bg")).toBe("#fdfdfb");
+    expect(root.style.getPropertyValue("--scb-text")).toBe("#1d2430");
+    expect(root.style.getPropertyValue("--scb-on-accent")).toBe("#ffffff");
+  });
+
+  it("resolves named colours through the browser", () => {
+    const root = open({ theme: "light", colors: { accent: "rebeccapurple" } });
+    expect(root.style.getPropertyValue("--scb-accent")).toBe("#663399");
   });
 
   it("rejects css injection in colours", () => {
@@ -102,10 +120,12 @@ describe("Widget look and config", () => {
         text: "expression(alert(1))",
       },
     });
-    expect(root.style.getPropertyValue("--scb-accent")).toBe("");
-    expect(root.style.getPropertyValue("--scb-bg")).toBe("");
-    expect(root.style.getPropertyValue("--scb-text")).toBe("");
+    // Rejected values fall back to the defaults.
+    expect(root.style.getPropertyValue("--scb-accent")).toBe("#2563eb");
+    expect(root.style.getPropertyValue("--scb-bg")).toBe("#ffffff");
+    expect(root.style.getPropertyValue("--scb-text")).toBe("#111827");
     expect(root.getAttribute("style") ?? "").not.toContain("evil");
+    expect(root.getAttribute("style") ?? "").not.toContain("url(");
   });
 
   it("treats title, placeholder, greeting and privacy text as text only", () => {
@@ -136,16 +156,24 @@ describe("Widget look and config", () => {
     };
     const withIcon = launcher({ bubble_icon_url: "/media/b_test/bubble-icon", logo_media_id: "m1" });
     expect(withIcon.querySelector("img")?.getAttribute("src")).toContain("/media/b_test/bubble-icon");
-    expect(withIcon.querySelector("svg")).toBeNull();
+    expect(withIcon.querySelector("svg.scb-launcher-open")).toBeNull();
+    // The close icon is always there for the open state.
+    expect(withIcon.querySelector("svg.scb-launcher-close")).not.toBeNull();
     // A logo alone does not replace the default bubble icon.
     const logoOnly = launcher({ logo_media_id: "m1" });
     expect(logoOnly.querySelector("img")).toBeNull();
-    expect(logoOnly.querySelector("svg")).not.toBeNull();
+    expect(logoOnly.querySelector("svg.scb-launcher-open")).not.toBeNull();
     for (const bad of ["javascript:alert(1)", "https://evil.example/i.png", "", 42, null, { url: "/x" }]) {
       const fallback = launcher({ bubble_icon_url: bad });
       expect(fallback.querySelector("img")).toBeNull();
-      expect(fallback.querySelector("svg")).not.toBeNull();
+      expect(fallback.querySelector("svg.scb-launcher-open")).not.toBeNull();
     }
+  });
+
+  it("puts the launcher on the configured side", () => {
+    expect(open({ bubble_position: "left" }, {}, "?mode=bubble").dataset.side).toBe("left");
+    document.body.replaceChildren();
+    expect(open({ bubble_position: "<x>" }, {}, "?mode=bubble").dataset.side).toBe("right");
   });
 
   it("uses panel mode by default and bubble mode on request", () => {
