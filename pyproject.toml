@@ -13,6 +13,11 @@ members = ["core", "api", "worker"]
 [tool.uv.sources]
 scb-core = { workspace = true }
 
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
 [dependency-groups]
 dev = [
     "pytest>=8",
