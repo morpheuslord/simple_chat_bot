@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import AsyncIterator, Callable
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from pathlib import Path
 
+import httpx
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
@@ -12,7 +16,11 @@ from scb_api.public.chat import ChatController
 from scb_api.public.embed import EmbedController
 from scb_api.public.gateway import PublicGateway
 from scb_api.public.health import HealthController
+from scb_api.public.media import KnowledgeImageSource, MediaController, MediaFiles
+from scb_api.public.pages import PageRenderer
+from scb_api.public.responder import PlaceholderResponder, Responder
 from scb_api.public.session import SessionController
+from scb_api.security.challenges import ChallengeService
 from scb_api.security.errors import ErrorCode, GatewayRejection
 from scb_api.security.headers import ContentSecurityPolicy
 from scb_api.security.middleware import (
@@ -20,9 +28,31 @@ from scb_api.security.middleware import (
     RequestIdMiddleware,
     SecurityHeadersMiddleware,
 )
+from scb_api.security.sessions import SessionService
+from scb_api.security.turnstile import TurnstileVerifier
+from scb_core.abuse import (
+    AbuseGuard,
+    BanService,
+    ExemptionList,
+    GatewayPolicy,
+    GatewayPolicyStore,
+    IdentityResolver,
+    RateLimiter,
+    ScoreKeeper,
+)
+from scb_core.bots import BotRepository
+from scb_core.clock import Clock
+from scb_core.crypto import KeyDerivation, SecretBox, SignedTokenCodec, SigningKeyRing
+from scb_core.db import Database
+from scb_core.redis_store import RedisStore
+from scb_core.request_log import RequestLog
+from scb_core.settings import AppSettings, get_settings
+from sqlalchemy import text
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 logger = logging.getLogger(__name__)
+
+type Lifespan = Callable[[FastAPI], AbstractAsyncContextManager[None]]
 
 
 class PublicApp:
@@ -39,21 +69,25 @@ class PublicApp:
         embed: EmbedController,
         session: SessionController,
         chat: ChatController,
+        media: MediaController,
         assets: StaticAssetController,
         health: HealthController,
         max_body_bytes: int,
-        extra_routers: tuple[object, ...] = (),
     ) -> None:
         self._gateway = gateway
-        self._controllers = (embed, session, chat, assets, health, *extra_routers)
+        self._routers = [c.router for c in (embed, session, chat, media, assets, health)]
         self._max_body = max_body_bytes
 
-    def build(self, app: FastAPI | None = None) -> FastAPI:
-        app = app or FastAPI(
-            docs_url=None, redoc_url=None, openapi_url=None, swagger_ui_oauth2_redirect_url=None
+    def build(self, lifespan: Lifespan | None = None) -> FastAPI:
+        app = FastAPI(
+            docs_url=None,
+            redoc_url=None,
+            openapi_url=None,
+            swagger_ui_oauth2_redirect_url=None,
+            lifespan=lifespan,
         )
-        for controller in self._controllers:
-            app.include_router(controller.router)  # type: ignore[attr-defined]
+        for router in self._routers:
+            app.include_router(router)
         app.add_exception_handler(GatewayRejection, self._on_rejection)  # type: ignore[arg-type]
         app.add_exception_handler(StarletteHTTPException, self._on_http_error)  # type: ignore[arg-type]
         app.add_exception_handler(RequestValidationError, self._on_validation_error)  # type: ignore[arg-type]
@@ -78,3 +112,115 @@ class PublicApp:
     async def _on_crash(self, request: Request, exc: Exception) -> JSONResponse:
         logger.error("unhandled error on %s", request.url.path, exc_info=exc)
         return self._gateway.error_response(request, ErrorCode.UNAVAILABLE)
+
+
+class PublicAppFactory:
+    """Wires the real services from settings into a PublicApp.
+
+    The responder (answer pipeline) and the knowledge image source are
+    injected; without them the bot answers with its "unavailable" message
+    and knowledge images return 404.
+    """
+
+    IP_HASH_LABEL = "scb/ip-hash/v1"
+    STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
+
+    def __init__(
+        self,
+        settings: AppSettings,
+        *,
+        responder: Responder | None = None,
+        images: KnowledgeImageSource | None = None,
+        clock: Clock | None = None,
+        http: httpx.AsyncClient | None = None,
+        static_dir: Path | None = None,
+    ) -> None:
+        self._settings = settings
+        self._responder = responder or PlaceholderResponder()
+        self._images = images
+        self._clock = clock or Clock()
+        self._own_http = http is None
+        self._http = http or httpx.AsyncClient()
+        self._static_dir = static_dir or self.STATIC_DIR
+        self.database = Database(settings.database_url)
+        self.store = RedisStore(settings.redis_url)
+        policies = GatewayPolicyStore(self.database, self._clock)
+        self._log = RequestLog(self.database, self._clock)
+        self._policies = policies
+        self.bans = BanService(self.database, self.store, self._clock, policies, self._log)
+        self.exemptions = ExemptionList(self.database, self.store)
+
+    def create(self) -> FastAPI:
+        settings, clock, database, store = self._settings, self._clock, self.database, self.store
+        keys = KeyDerivation.from_settings(settings)
+        codec = SignedTokenCodec(
+            SigningKeyRing(database, SecretBox.from_key_derivation(keys), clock), clock
+        )
+        defaults = GatewayPolicy()
+        guard = AbuseGuard(
+            ScoreKeeper(store, clock), self.bans, self.exemptions, self._policies, store, clock
+        )
+        origins = {f"https://{settings.chat_domain}"}
+        if not settings.is_production:
+            origins.add(f"http://{settings.chat_domain}")
+        gateway = PublicGateway(
+            IdentityResolver(keys.derive(self.IP_HASH_LABEL)),
+            guard,
+            RateLimiter(store, clock),
+            self._log,
+            self._policies,
+            clock,
+            frozenset(origins),
+        )
+        local = not settings.is_production
+        bots = BotRepository(database)
+        sessions = SessionService(store, clock)
+        assets = StaticAssetController(self._static_dir)
+        turnstile = TurnstileVerifier(
+            self._http,
+            settings.turnstile_secret_key,
+            settings.chat_domain,
+            defaults.turnstile_timeout_s,
+        )
+        media = MediaFiles(database, settings.media_dir)
+        public = PublicApp(
+            gateway,
+            EmbedController(
+                gateway,
+                bots,
+                codec,
+                PageRenderer(ContentSecurityPolicy(), assets.version()),
+                settings.turnstile_site_key or "",
+                local,
+            ),
+            SessionController(
+                gateway, bots, codec, ChallengeService(store, clock), sessions, turnstile, local
+            ),
+            ChatController(gateway, bots, codec, sessions, self._responder, local),
+            MediaController(gateway, bots, codec, sessions, media, self._images),
+            assets,
+            HealthController([store.ping, self._database_ok]),
+            defaults.max_body_bytes,
+        )
+        return public.build(lifespan=self._lifespan)
+
+    @asynccontextmanager
+    async def _lifespan(self, app: FastAPI) -> AsyncIterator[None]:
+        await self.bans.rebuild_mirror()
+        await self.exemptions.rebuild_mirror()
+        try:
+            yield
+        finally:
+            if self._own_http:
+                await self._http.aclose()
+            await self.store.close()
+            await self.database.dispose()
+
+    async def _database_ok(self) -> bool:
+        async with self.database.session() as session:
+            return bool(await session.scalar(text("SELECT 1")))
+
+
+def create_public_app(settings: AppSettings | None = None) -> FastAPI:
+    """The internet-facing app, configured from the environment."""
+    return PublicAppFactory(settings or get_settings()).create()

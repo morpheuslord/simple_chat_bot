@@ -49,7 +49,7 @@ class TurnstileVerifier:
     def __init__(
         self,
         http: httpx.AsyncClient,
-        secret: SecretStr,
+        secret: SecretStr | None,
         expected_hostname: str,
         timeout_s: float = 5.0,
     ) -> None:
@@ -62,9 +62,12 @@ class TurnstileVerifier:
         self, token: str, remote_ip: str, expected_action: str, expected_cdata: str
     ) -> TurnstileVerdict:
         """Check a token. Raises TurnstileUnavailable when Turnstile can't answer."""
+        secret = self._secret
+        if secret is None:
+            raise TurnstileUnavailable("no Turnstile secret is configured")
         if not token or len(token) > self.MAX_TOKEN_LENGTH:
             return TurnstileVerdict(passed=False, reasons=("token-shape",))
-        answer = await self._siteverify(token, remote_ip)
+        answer = await self._siteverify(secret, token, remote_ip)
         if set(answer.error_codes) & self._OUR_FAULT:
             raise TurnstileUnavailable("turnstile reported a server-side problem")
         reasons: list[str] = []
@@ -78,10 +81,12 @@ class TurnstileVerifier:
             reasons.append("cdata")
         return TurnstileVerdict(passed=not reasons, reasons=tuple(reasons))
 
-    async def _siteverify(self, token: str, remote_ip: str) -> _SiteverifyResponse:
+    async def _siteverify(
+        self, secret: SecretStr, token: str, remote_ip: str
+    ) -> _SiteverifyResponse:
         # The idempotency key lets the one retry re-check the same token safely.
         form = {
-            "secret": self._secret.get_secret_value(),
+            "secret": secret.get_secret_value(),
             "response": token,
             "remoteip": remote_ip,
             "idempotency_key": str(uuid.UUID(bytes=secrets.token_bytes(16), version=4)),
