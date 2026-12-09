@@ -4,19 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from decimal import Decimal
-from enum import StrEnum
 
 from pydantic import BaseModel, Field
 from pydantic_ai.messages import ModelMessage, ModelResponse
 
+from scb_core.db.enums import UsageStage
 from scb_core.llm.factory import BuiltModel
 from scb_core.llm.prices import PriceBook, TokenCounts
-
-
-class UsageStage(StrEnum):
-    ANSWER = "answer"
-    JUDGE = "judge"
-    EMBED_QUERY = "embed_query"
 
 
 class StageUsageRecord(BaseModel):
