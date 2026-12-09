@@ -18,7 +18,7 @@ Each scoring event adds points to the address's score. Defaults are below. They 
 | `TAMPERING` | `tampering` | 10 | Replay, bad sequence, tampered session key or media signature |
 
 !!! note "Key names"
-    The dashboard shows human labels. The keys in `score_weights` are the lower-case event names above.
+    The dashboard shows human labels. The keys in `score_weights` are the lower-case event names above. Each weight is a whole number from 0 to 1000. Unknown keys and non-integer values are ignored when points are added, and a missing key falls back to the default in the table.
 
 ## Reading the weights
 
