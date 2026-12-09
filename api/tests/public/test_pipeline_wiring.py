@@ -104,7 +104,10 @@ async def test_real_pipeline_pleasantry_and_injection_never_call_a_model(
     # The gateway kept the turns and passed them on as Pydantic AI messages.
     assert len(harness.responder.turns[-1].history) == 2
     rows = await _usage_rows(harness.database)
-    assert [(r.provider_kind, r.cost_usd) for r in rows] == [("none", 0), ("none", 0)]
+    assert [(r.provider_kind, r.cost_usd) for r in rows] == [
+        ("none", Decimal(0)),
+        ("none", Decimal(0)),
+    ]
 
 
 async def test_spend_cap_reached_is_unavailable_without_score(harness: Harness) -> None:

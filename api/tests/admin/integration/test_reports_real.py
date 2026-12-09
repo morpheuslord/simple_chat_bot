@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import timedelta
 from decimal import Decimal
 from ipaddress import ip_address, ip_network
+from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
@@ -31,7 +32,7 @@ from scb_core.db.models import (
 from .conftest import RealHarness
 
 
-async def add_request(h: RealHarness, bot: BotView | None, **kw) -> int:
+async def add_request(h: RealHarness, bot: BotView | None, **kw: Any) -> int:
     defaults = dict(
         kind=RequestKind.CHAT,
         ip_hash="h1",
@@ -51,7 +52,7 @@ async def add_request(h: RealHarness, bot: BotView | None, **kw) -> int:
         return row.id
 
 
-async def add_usage(h: RealHarness, bot: BotView, request_id: int | None, **kw) -> None:
+async def add_usage(h: RealHarness, bot: BotView, request_id: int | None, **kw: Any) -> None:
     defaults = dict(
         bot_id=bot.id,
         request_id=request_id,

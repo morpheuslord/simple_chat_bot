@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from typing import Any
 from uuid import uuid4
 
 import pytest
@@ -16,11 +17,12 @@ PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
 API_KEY = "sk-live-REAL-STACK-SECRET-42"
 
 
-async def make_provider(h: RealHarness, **over) -> dict:
+async def make_provider(h: RealHarness, **over: Any) -> dict[str, Any]:
     body = {"name": "OpenAI", "kind": "openai", "credentials": {"api_key": API_KEY}, **over}
     r = await h.post("/providers", json=body)
     assert r.status_code == 201, r.text
-    return r.json()
+    created: dict[str, Any] = r.json()
+    return created
 
 
 class TestBots:
@@ -75,7 +77,9 @@ class TestBots:
             {"look": {"colors": {"accent": "blue"}}},
         ],
     )
-    async def test_core_validation_surfaces_as_422(self, admin: RealHarness, config) -> None:
+    async def test_core_validation_surfaces_as_422(
+        self, admin: RealHarness, config: dict[str, Any]
+    ) -> None:
         bot = (await admin.post("/bots", json={"name": "x"})).json()
         r = await admin.patch(f"/bots/{bot['id']}", json={"config": config})
         assert r.status_code == 422, r.text
@@ -174,9 +178,9 @@ class TestProviders:
             row = (await s.scalars(select(Provider))).one()
         assert API_KEY.encode() not in row.credentials
         box = admin.sealer
-        assert API_KEY.encode() in box.open(row.credentials, b"providers:" + str(row.id).encode())  # type: ignore[union-attr]
+        assert API_KEY.encode() in box.open(row.credentials, b"providers:" + str(row.id).encode())
         with pytest.raises(DecryptionError):
-            box.open(row.credentials, b"providers:" + str(uuid4()).encode())  # type: ignore[union-attr]
+            box.open(row.credentials, b"providers:" + str(uuid4()).encode())
 
     async def test_api_never_returns_the_key(self, admin: RealHarness) -> None:
         provider = await make_provider(admin)
@@ -189,7 +193,7 @@ class TestProviders:
         assert upd.status_code == 200 and "sk-new-ONE" not in upd.text
         async with admin.database.session() as s:
             row = (await s.scalars(select(Provider))).one()
-        opened = admin.sealer.open(row.credentials, b"providers:" + str(row.id).encode())  # type: ignore[union-attr]
+        opened = admin.sealer.open(row.credentials, b"providers:" + str(row.id).encode())
         assert b"sk-new-ONE" in opened and API_KEY.encode() not in opened
 
     async def test_update_without_credentials_keeps_them(self, admin: RealHarness) -> None:

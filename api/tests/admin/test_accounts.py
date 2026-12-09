@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Any
 from uuid import uuid4
 
 import pyotp
@@ -40,7 +41,7 @@ class TestAdmins:
             {"email": "a@b.co", "password": "x" * 300},
         ],
     )
-    async def test_bad_create_bodies(self, signed_in: Harness, body) -> None:
+    async def test_bad_create_bodies(self, signed_in: Harness, body: Any) -> None:
         assert (await signed_in.post("/admins", json=body)).status_code == 422
 
     async def test_cannot_deactivate_or_delete_yourself(self, signed_in: Harness) -> None:
