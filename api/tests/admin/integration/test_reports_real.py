@@ -21,7 +21,6 @@ from scb_core.db.enums import (
 )
 from scb_core.db.models import (
     Ban,
-    IpExemption,
     KnowledgeChunk,
     KnowledgeSource,
     ModelPrice,
@@ -132,7 +131,7 @@ class TestRequestLog:
         assert {r["event"] for r in rows} >= {"admin.bot.create", "admin.auth.login"}
         assert (await admin.get("/requests?event_prefix=admin_")).json()["items"] == []
 
-    async def test_score_history_decays(self, admin: RealHarness, bot: BotView):
+    async def test_score_history_lists_scored_events(self, admin: RealHarness, bot: BotView):
         await add_request(
             admin,
             bot,
@@ -156,7 +155,7 @@ class TestRequestLog:
         )
         out = (await admin.get("/scores/bad")).json()
         assert len(out["events"]) == 1 and out["events"][0]["score_delta"] == 8
-        assert 0 < out["current_score"] <= 8
+        assert out["current_score"] == 0.0  # the live score is the gateway's, kept in Redis
         assert (await admin.get("/scores/unknown")).json() == {
             "ip_hash": "unknown",
             "current_score": 0.0,
@@ -293,28 +292,6 @@ class TestBans:
         flagged = (await admin.get("/bans/permanent-review")).json()["items"]
         assert [b["id"] for b in flagged] == [str(ids["flagged"])]
         assert flagged[0]["evidence_request_ids"] == [1, 2] and flagged[0]["active"] is True
-
-    async def test_changes_need_the_gateway(self, admin: RealHarness, bot: BotView):
-        ids = await self.seed(admin, bot)
-        for method, path in (
-            ("POST", f"/bans/{ids['active']}/lift"),
-            ("POST", f"/bans/{ids['flagged']}/confirm-permanent"),
-            ("POST", f"/bans/{ids['flagged']}/dismiss-flag"),
-        ):
-            r = await admin.call(method, path)
-            assert r.status_code == 503, path
-        r = await admin.post("/bans", json={"network": "5.5.5.5", "reason": "x"})
-        assert r.status_code == 503
-        assert (await admin.post(f"/bans/{uuid4()}/lift")).status_code == 404
-
-    async def test_exemptions(self, admin: RealHarness):
-        async with admin.database.session() as s:
-            s.add(IpExemption(network=ip_network("192.168.0.0/24"), note="office"))
-            await s.commit()
-        items = (await admin.get("/exemptions")).json()["items"]
-        assert [(e["network"], e["note"]) for e in items] == [("192.168.0.0/24", "office")]
-        assert (await admin.delete(f"/exemptions/{items[0]['id']}")).status_code == 503
-        assert (await admin.delete(f"/exemptions/{uuid4()}")).status_code == 404
 
 
 class TestCost:

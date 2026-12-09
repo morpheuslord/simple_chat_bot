@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import secrets
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
@@ -100,7 +100,13 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
 class AdminAppFactory:
     """Wires services, guards and route groups into one FastAPI app."""
 
-    def __init__(self, config: AdminConfig, services: AdminServices) -> None:
+    def __init__(
+        self,
+        config: AdminConfig,
+        services: AdminServices,
+        closers: Sequence[Callable[[], Awaitable[None]]] = (),
+    ) -> None:
+        self._closers = closers
         self._config = config
         self._s = services
         hasher = services.password_hasher or PasswordHasher()
@@ -192,13 +198,12 @@ class AdminAppFactory:
     @asynccontextmanager
     async def _lifespan(self, _app: FastAPI) -> AsyncIterator[None]:
         await self._bootstrap.ensure_first_admin()
-        yield
+        try:
+            yield
+        finally:
+            for close in self._closers:
+                await close()
 
     @staticmethod
     async def _healthz() -> dict[str, str]:
         return {"status": "ok"}
-
-
-def create_admin_app(config: AdminConfig, services: AdminServices) -> FastAPI:
-    """Entry point used by `scb-api serve admin`."""
-    return AdminAppFactory(config, services).build()
