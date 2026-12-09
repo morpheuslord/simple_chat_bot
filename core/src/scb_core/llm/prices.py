@@ -5,21 +5,18 @@ from __future__ import annotations
 from collections.abc import Iterable
 from datetime import UTC, datetime
 from decimal import Decimal
-from enum import StrEnum
 from typing import ClassVar
 
 from genai_prices.data_snapshot import get_snapshot
 from genai_prices.types import TieredPrices
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select
 
-from scb_core.llm.providers import ProviderKind
+from scb_core.db import Database
+from scb_core.db.enums import PriceSource, ProviderKind
+from scb_core.db.models import ModelPrice
 
 MILLION = Decimal(1_000_000)
-
-
-class PriceSource(StrEnum):
-    DEFAULT = "default"
-    MANUAL = "manual"
 
 
 class TokenCounts(BaseModel):
@@ -153,3 +150,34 @@ class PriceBook:
         if isinstance(value, Decimal):
             return value
         return None
+
+
+class PriceTable:
+    """Loads the dashboard's `model_prices` table into a PriceBook.
+
+    Table rows win over genai-prices. A cache price of 0 in the table means
+    "not set" (the column defaults to 0), so cached tokens are then charged
+    at the input price rather than for free.
+    """
+
+    def __init__(self, database: Database) -> None:
+        self._database = database
+
+    async def load(self, use_defaults: bool = True) -> PriceBook:
+        async with self._database.session() as session:
+            rows = (await session.scalars(select(ModelPrice))).all()
+        entries = [
+            ModelPriceEntry(
+                provider_kind=ProviderKind(row.provider_kind),
+                model_name=row.model_name,
+                price=TokenPrice(
+                    input_per_mtok=row.input_per_mtok,
+                    output_per_mtok=row.output_per_mtok,
+                    cache_read_per_mtok=row.cache_read_per_mtok or None,
+                    cache_write_per_mtok=row.cache_write_per_mtok or None,
+                    source=PriceSource(row.source),
+                ),
+            )
+            for row in rows
+        ]
+        return PriceBook(entries, use_defaults=use_defaults)

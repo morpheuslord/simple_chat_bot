@@ -28,7 +28,8 @@ from pydantic_ai.providers.openai_compatible import OpenAICompatibleProvider
 from pydantic_ai.providers.openrouter import OpenRouterProvider
 from pydantic_ai.settings import ModelSettings
 
-from scb_core.llm._interim import ModelRef
+from scb_core.bots import ModelRef
+from scb_core.llm.prices import PriceBook
 from scb_core.llm.providers import ProviderConfig, ProviderKind, ProviderSource
 
 
@@ -51,11 +52,16 @@ class ModelCallLimits(BaseModel):
 
 @dataclass(frozen=True)
 class ModelChoice:
-    """One concrete provider + model, and whether it can run with thinking off."""
+    """One concrete provider + model, and whether it can run with thinking off.
+
+    `catalog_priced` says whether Pydantic AI can price it (genai-prices),
+    which is what a run's `cost_limit` needs to be enforceable.
+    """
 
     provider_kind: ProviderKind
     model_name: str
     single_pass_capable: bool
+    catalog_priced: bool = False
 
 
 @dataclass(frozen=True)
@@ -68,6 +74,10 @@ class BuiltModel:
     @property
     def primary(self) -> ModelChoice:
         return self.choices[0]
+
+    @property
+    def cost_limit_enforceable(self) -> bool:
+        return all(c.catalog_priced for c in self.choices)
 
     def choice_for(self, response_model_name: str | None) -> ModelChoice:
         """Which configured model produced a response, so it is priced right.
@@ -91,8 +101,11 @@ class ModelFactory:
     each one owns an HTTP connection pool.
     """
 
-    def __init__(self, providers: ProviderSource, cache_size: int = 64) -> None:
+    def __init__(
+        self, providers: ProviderSource, prices: PriceBook | None = None, cache_size: int = 64
+    ) -> None:
         self._providers = providers
+        self._prices = prices or PriceBook()
         self._cache_size = cache_size
         self._cache: OrderedDict[tuple[Any, ...], BuiltModel] = OrderedDict()
 
@@ -298,4 +311,5 @@ class ModelFactory:
             raise
         except Exception as exc:  # SDK constructors raise many types on bad config
             raise ModelUnavailable(f"cannot build {config.kind} model") from exc
-        return model, ModelChoice(config.kind, model_name, capable)
+        priced = self._prices.default_price(config.kind, model_name) is not None
+        return model, ModelChoice(config.kind, model_name, capable, priced)
