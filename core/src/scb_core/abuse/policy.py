@@ -1,0 +1,78 @@
+"""Install-wide gateway policy: thresholds, ban escalation, TTLs and limits."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from enum import StrEnum
+from typing import ClassVar, Self
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+
+class ScoreState(StrEnum):
+    """How an abuse score is treated."""
+
+    CLEAR = "clear"
+    WARNING = "warning"
+    THROTTLED = "throttled"
+    BAN = "ban"
+
+
+class GatewayPolicy(BaseModel):
+    """Every tunable number the public gateway uses (spec sections 7 and 9).
+
+    Stored as JSON under the ``gateway_policy`` key of the ``settings`` table;
+    anything missing falls back to these defaults.
+    """
+
+    model_config = ConfigDict(extra="ignore", frozen=True)
+
+    SETTINGS_KEY: ClassVar[str] = "gateway_policy"
+
+    warn_threshold: int = Field(default=10, ge=1)
+    throttle_threshold: int = Field(default=20, ge=1)
+    ban_threshold: int = Field(default=35, ge=1)
+    score_half_life_s: int = Field(default=3600, ge=60)
+
+    ban_durations_s: tuple[int, ...] = Field(default=(3600, 86400, 604800), min_length=1)
+    permanent_flag_bans: int = Field(default=3, ge=1)
+    permanent_flag_window_days: int = Field(default=30, ge=1)
+
+    embed_ticket_ttl_s: int = Field(default=600, ge=30)
+    challenge_ttl_s: int = Field(default=120, ge=10)
+    session_idle_ttl_s: int = Field(default=600, ge=30)
+    session_absolute_ttl_s: int = Field(default=1800, ge=60)
+
+    challenges_per_window: int = Field(default=5, ge=1)
+    challenge_window_s: int = Field(default=600, ge=1)
+    messages_per_window: int = Field(default=20, ge=1)
+    message_window_s: int = Field(default=600, ge=1)
+    throttled_message_interval_s: int = Field(default=30, ge=1)
+    exempt_rate_multiplier: int = Field(default=5, ge=1)
+
+    max_body_bytes: int = Field(default=2048, ge=64, le=65536)
+    turnstile_timeout_s: float = Field(default=5.0, gt=0, le=30)
+
+    @model_validator(mode="after")
+    def _check_order(self) -> Self:
+        if not self.warn_threshold <= self.throttle_threshold <= self.ban_threshold:
+            raise ValueError("thresholds must satisfy warn <= throttle <= ban")
+        if self.session_idle_ttl_s > self.session_absolute_ttl_s:
+            raise ValueError("idle session TTL cannot exceed the absolute TTL")
+        if any(seconds <= 0 for seconds in self.ban_durations_s):
+            raise ValueError("ban durations must be positive")
+        return self
+
+    def state_for(self, score: float) -> ScoreState:
+        if score >= self.ban_threshold:
+            return ScoreState.BAN
+        if score >= self.throttle_threshold:
+            return ScoreState.THROTTLED
+        if score >= self.warn_threshold:
+            return ScoreState.WARNING
+        return ScoreState.CLEAR
+
+    def ban_duration(self, prior_bans: int) -> timedelta:
+        """Length of the next temporary ban, given how many came before it."""
+        index = min(max(prior_bans, 0), len(self.ban_durations_s) - 1)
+        return timedelta(seconds=self.ban_durations_s[index])
