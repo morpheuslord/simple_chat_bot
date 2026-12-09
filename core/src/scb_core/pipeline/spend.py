@@ -28,6 +28,8 @@ class DailySpendLedger:
 
     MICRO: ClassVar[Decimal] = Decimal(1_000_000)
     TEST_CAP_SETTING: ClassVar[str] = "test_spend_cap_usd"
+    # Used until an admin saves a test cap; the dashboard shows the same value.
+    DEFAULT_TEST_CAP_USD: ClassVar[Decimal] = Decimal("1.00")
     KEY_TTL: ClassVar[timedelta] = timedelta(days=2)
 
     def __init__(
@@ -35,7 +37,7 @@ class DailySpendLedger:
         redis: RedisStore,
         database: Database,
         clock: Clock,
-        default_test_cap_usd: Decimal = Decimal("5.00"),
+        default_test_cap_usd: Decimal = DEFAULT_TEST_CAP_USD,
     ) -> None:
         self._redis = redis
         self._database = database
@@ -43,7 +45,7 @@ class DailySpendLedger:
         self._default_test_cap = default_test_cap_usd
 
     async def over_cap(self, bot: BotView, is_test: bool) -> bool:
-        cap = await self._test_cap() if is_test else bot.config.limits.daily_spend_cap_usd
+        cap = await self.test_cap() if is_test else bot.config.limits.daily_spend_cap_usd
         return await self.spent_today(bot, is_test) >= cap
 
     async def add(self, bot: BotView, cost_usd: Decimal, is_test: bool) -> None:
@@ -79,7 +81,8 @@ class DailySpendLedger:
         await self._redis.client.set(key, micro, ex=int(self.KEY_TTL.total_seconds()), nx=True)
         return key
 
-    async def _test_cap(self) -> Decimal:
+    async def test_cap(self) -> Decimal:
+        """Today's cap on test spend (all bots together)."""
         async with self._database.session() as session:
             value = await session.scalar(
                 select(SettingEntry.value).where(SettingEntry.key == self.TEST_CAP_SETTING)

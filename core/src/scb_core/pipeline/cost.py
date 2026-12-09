@@ -25,7 +25,11 @@ class AverageSource(StrEnum):
 
 
 class CallAverages(BaseModel):
-    """Average tokens of one model call at a stage."""
+    """Average tokens of one model request at a stage, and requests per stage run.
+
+    A stage run is one answer call or one judge review; with output retries
+    it can make more than one model request.
+    """
 
     model_config = ConfigDict(frozen=True)
 
@@ -33,6 +37,7 @@ class CallAverages(BaseModel):
     output_tokens: Decimal = TokenAverage
     cache_read_tokens: Decimal = Field(default=Decimal(0), ge=0, le=10**9, allow_inf_nan=False)
     cache_write_tokens: Decimal = Field(default=Decimal(0), ge=0, le=10**9, allow_inf_nan=False)
+    model_requests: Decimal = Field(default=Decimal(1), ge=0, le=100, allow_inf_nan=False)
 
 
 class StageAverages(BaseModel):
@@ -86,21 +91,25 @@ class PricedModel(BaseModel):
 
 
 class ModelSetup(BaseModel):
-    """One candidate pair of models to price."""
+    """One candidate pair of models to price. A stage left as None is not used."""
 
     model_config = ConfigDict(frozen=True)
 
     name: str = Field(min_length=1, max_length=100)
-    answer: PricedModel
-    judge: PricedModel
+    answer: PricedModel | None
+    judge: PricedModel | None
 
 
 class StageCost(BaseModel):
+    """One stage of a setup. `share` is its part of the cost per message (0-1)."""
+
     stage: UsageStage
     model: str
+    model_name: str
     per_call: Decimal
     per_message: Decimal
     per_day: Decimal
+    share: Decimal = Decimal(0)
 
 
 class CostEstimate(BaseModel):
@@ -122,10 +131,14 @@ class CostEstimate(BaseModel):
 class CostCalculator:
     """Estimates cost per message, conversation, day and month for model setups.
 
-    Token averages come from real traffic when there is enough of it, else
-    from playground and test-set runs, else from typed-in values. Models with
-    no price count as free and are listed in `missing_prices`. Results are
-    rounded to 6 decimal places, like the `numeric(12,6)` columns.
+    Answered and refused messages make the answer call; the judge runs only
+    on answered ones, `judge_rate` of the time. Pleasantries and blocked
+    messages never reach a model. Token averages come from real traffic when
+    there is enough of it, else from playground and test-set runs, else from
+    typed-in values. Models with no price count as free and are listed in
+    `missing_prices`. Results are rounded to 6 decimal places, like the
+    `numeric(12,6)` columns. This is the only cost estimator: the dashboard's
+    calculator route uses it too.
     """
 
     PLACES: ClassVar[Decimal] = Decimal("0.000001")
@@ -154,7 +167,7 @@ class CostCalculator:
     def averages_from_usage(
         records: Sequence[StageUsageRecord], answered_messages: int, source: AverageSource
     ) -> StageAverages:
-        """Per-call averages from stored usage rows. Rows without a model
+        """Per-request averages from stored usage rows. Rows without a model
         request (guard paths, embeddings) are ignored."""
         answer = [r for r in records if r.stage == UsageStage.ANSWER and r.model_requests > 0]
         judge = [r for r in records if r.stage == UsageStage.JUDGE and r.model_requests > 0]
@@ -188,13 +201,19 @@ class CostCalculator:
         if daily_cap_usd is not None and (not daily_cap_usd.is_finite() or daily_cap_usd < 0):
             raise ValueError("the daily cap must be a non-negative number")
         missing: list[str] = []
-        answer_call = self._call_cost(setup.answer, averages.answer, missing)
-        judge_call = self._call_cost(setup.judge, averages.judge, missing)
         mix = profile.mix
-        answer_per_message = (mix.answered + mix.refused) * answer_call
-        judge_per_message = mix.answered * averages.judge_rate * judge_call
-        per_message = answer_per_message + judge_per_message
+        # How often each stage runs per visitor message.
+        runs = {
+            UsageStage.ANSWER: (setup.answer, averages.answer, mix.answered + mix.refused),
+            UsageStage.JUDGE: (setup.judge, averages.judge, mix.answered * averages.judge_rate),
+        }
         messages_per_day = profile.conversations_per_day * profile.messages_per_conversation
+        parts: list[tuple[UsageStage, PricedModel, Decimal, Decimal]] = []
+        for stage, (model, avg, rate) in runs.items():
+            if model is not None:
+                call = self._call_cost(model, avg, missing)
+                parts.append((stage, model, call, rate * call))
+        per_message = sum((p[3] for p in parts), Decimal(0))
         per_conversation = per_message * profile.messages_per_conversation
         per_day = per_message * messages_per_day
 
@@ -204,19 +223,17 @@ class CostCalculator:
 
         stages = [
             StageCost(
-                stage=UsageStage.ANSWER,
-                model=self._label(setup.answer),
-                per_call=self._round(answer_call),
-                per_message=self._round(answer_per_message),
-                per_day=self._round(answer_per_message * messages_per_day),
-            ),
-            StageCost(
-                stage=UsageStage.JUDGE,
-                model=self._label(setup.judge),
-                per_call=self._round(judge_call),
-                per_message=self._round(judge_per_message),
-                per_day=self._round(judge_per_message * messages_per_day),
-            ),
+                stage=stage,
+                model=self._label(model),
+                model_name=model.model_name,
+                per_call=self._round(call),
+                per_message=self._round(stage_per_message),
+                per_day=self._round(stage_per_message * messages_per_day),
+                share=(stage_per_message / per_message).quantize(Decimal("0.0001"))
+                if per_message > 0
+                else Decimal(0),
+            )
+            for stage, model, call, stage_per_message in parts
         ]
         return CostEstimate(
             setup=setup.name,
@@ -246,15 +263,17 @@ class CostCalculator:
         if price is None:
             missing.append(self._label(model))
             return Decimal(0)
-        return price.rate(
+        per_request = price.rate(
             avg.input_tokens, avg.output_tokens, avg.cache_read_tokens, avg.cache_write_tokens
         )
+        return per_request * avg.model_requests
 
     @staticmethod
     def _mean(rows: Sequence[StageUsageRecord]) -> CallAverages:
         if not rows:
             return CallAverages(input_tokens=Decimal(0), output_tokens=Decimal(0))
-        count = Decimal(len(rows))
+        requests = Decimal(sum(row.model_requests for row in rows))
+        count = requests or Decimal(len(rows))
         totals = TokenCounts()
         for row in rows:
             totals = totals + TokenCounts(
@@ -268,6 +287,7 @@ class CostCalculator:
             output_tokens=Decimal(totals.output_tokens) / count,
             cache_read_tokens=Decimal(totals.cache_read_tokens) / count,
             cache_write_tokens=Decimal(totals.cache_write_tokens) / count,
+            model_requests=min(requests / Decimal(len(rows)), Decimal(100)),
         )
 
     @classmethod
