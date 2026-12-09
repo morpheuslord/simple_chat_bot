@@ -22,9 +22,10 @@ from pydantic import SecretStr
 _FAKES = Path(__file__).parents[3] / "core" / "tests" / "abuse" / "w1_fakes.py"
 _spec = importlib.util.spec_from_file_location("w1_fakes", _FAKES)
 assert _spec and _spec.loader
-_fakes = sys.modules.setdefault("w1_fakes", importlib.util.module_from_spec(_spec))
-_spec.loader.exec_module(_fakes)
-_fakes.install()
+if "w1_fakes" not in sys.modules:
+    sys.modules["w1_fakes"] = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(sys.modules["w1_fakes"])
+sys.modules["w1_fakes"].install()
 
 from scb_api.public.app import PublicApp  # noqa: E402
 from scb_api.public.assets import StaticAssetController  # noqa: E402

@@ -14,9 +14,10 @@ import pytest_asyncio
 _FAKES = Path(__file__).parents[3] / "core" / "tests" / "abuse" / "w1_fakes.py"
 _spec = importlib.util.spec_from_file_location("w1_fakes", _FAKES)
 assert _spec and _spec.loader
-_fakes = sys.modules.setdefault("w1_fakes", importlib.util.module_from_spec(_spec))
-_spec.loader.exec_module(_fakes)
-_fakes.install()
+if "w1_fakes" not in sys.modules:
+    sys.modules["w1_fakes"] = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(sys.modules["w1_fakes"])
+sys.modules["w1_fakes"].install()
 
 from scb_core.clock import FrozenClock  # noqa: E402
 from scb_core.redis_store import RedisStore  # noqa: E402
