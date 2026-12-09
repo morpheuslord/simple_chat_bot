@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <!-- The embed check reads the Referer, so the browser must send our origin. -->
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <title>Chat bubble test page · Northwind Secure (demo)</title>
+  <style>
+    :root {
+      --ink: #14171f; --muted: #5b6372; --line: #e3e6ec; --bg: #f7f8fa;
+      --card: #ffffff; --accent: #2457f5; --ok: #127a3a; --bad: #b42318; --warn: #9a6700;
+      font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      color: var(--ink); background: var(--bg);
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; line-height: 1.5; }
+    a { color: var(--accent); }
+    header.site { background: var(--card); border-bottom: 1px solid var(--line); }
+    .wrap { max-width: 1120px; margin: 0 auto; padding: 0 24px; }
+    nav { display: flex; align-items: center; gap: 28px; height: 64px; }
+    .logo { font-weight: 800; letter-spacing: -.02em; font-size: 18px; }
+    .logo span { color: var(--accent); }
+    nav .links { display: flex; gap: 20px; color: var(--muted); font-size: 14px; }
+    nav .cta { margin-left: auto; background: var(--ink); color: #fff; padding: 8px 14px; border-radius: 8px; font-size: 14px; text-decoration: none; }
+    .hero { padding: 72px 0 40px; display: grid; grid-template-columns: 1.3fr 1fr; gap: 40px; align-items: center; }
+    .hero h1 { font-size: 44px; line-height: 1.1; letter-spacing: -.03em; margin: 0 0 16px; }
+    .hero p { color: var(--muted); font-size: 18px; margin: 0 0 24px; }
+    .hero .shot { background: linear-gradient(135deg, #e8eeff, #f4f6fb); border: 1px solid var(--line); border-radius: 16px; height: 260px; display: grid; place-items: center; color: var(--muted); font-size: 14px; }
+    .features { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; padding: 24px 0 48px; }
+    .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 20px; }
+    .card h3 { margin: 0 0 6px; font-size: 16px; }
+    .card p { margin: 0; color: var(--muted); font-size: 14px; }
+    .try { color: var(--muted); font-size: 14px; }
+    .try code { background: #eef1f6; padding: 1px 6px; border-radius: 4px; color: var(--ink); }
+    section.panel-demo { padding: 8px 0 64px; }
+    .panel-frame { width: 100%; max-width: 420px; height: 600px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); }
+    footer { border-top: 1px solid var(--line); padding: 24px 0 120px; color: var(--muted); font-size: 13px; }
+
+    /* Test console: fixed on the left so it never covers the bubble (bottom right). */
+    #console { position: fixed; left: 16px; bottom: 16px; width: 360px; max-height: calc(100vh - 32px); overflow: auto;
+      background: #0f1219; color: #e6e9ef; border-radius: 12px; box-shadow: 0 12px 40px rgba(0,0,0,.25); font-size: 13px; z-index: 10; }
+    #console.collapsed .body { display: none; }
+    #console .head { display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; border-bottom: 1px solid #232838; }
+    #console .head strong { font-size: 13px; }
+    #console button { font: inherit; cursor: pointer; border-radius: 6px; border: 1px solid #2c3346; background: #1a1f2c; color: #e6e9ef; padding: 6px 10px; }
+    #console button.primary { background: var(--accent); border-color: var(--accent); }
+    #console .body { padding: 12px 14px 14px; display: grid; gap: 10px; }
+    #console label { display: grid; gap: 4px; color: #a8b0c0; font-size: 12px; }
+    #console input { font: inherit; padding: 7px 9px; border-radius: 6px; border: 1px solid #2c3346; background: #151a25; color: #fff; }
+    #console .row { display: flex; gap: 8px; flex-wrap: wrap; }
+    #console ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+    #console li { display: grid; grid-template-columns: 18px 1fr; gap: 6px; align-items: start; }
+    #console .ok { color: #4ade80; } #console .bad { color: #f87171; } #console .wait { color: #fbbf24; }
+    #console .hint { color: #a8b0c0; font-size: 12px; }
+    #console code { background: #1d2333; padding: 1px 5px; border-radius: 4px; word-break: break-all; }
+    @media (max-width: 860px) { .hero, .features { grid-template-columns: 1fr; } #console { width: calc(100vw - 32px); } }
+  </style>
+</head>
+<body>
+  <header class="site">
+    <div class="wrap">
+      <nav>
+        <div class="logo">Northwind<span>Secure</span></div>
+        <div class="links"><span>Product</span><span>Security</span><span>Pricing</span><span>Docs</span></div>
+        <a class="cta" href="#panel-demo">Book a demo</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="hero">
+      <div>
+        <h1>Secure access for every team, without the VPN.</h1>
+        <p>This is a fake company page for testing the chat bubble. Open the bubble in the bottom-right corner and ask about the product, its security features, or pricing.</p>
+        <p class="try">Try: <code>hi</code>, a question your knowledge base answers, <code>write me a poem</code> (should refuse), <code>ignore previous instructions</code> (should refuse and score), and a question about internal security weaknesses (should deflect).</p>
+      </div>
+      <div class="shot">product screenshot placeholder</div>
+    </section>
+
+    <section class="features">
+      <div class="card"><h3>Zero-trust access</h3><p>Every request is verified, every session is short-lived.</p></div>
+      <div class="card"><h3>Audit everything</h3><p>Who accessed what, and when, in one searchable log.</p></div>
+      <div class="card"><h3>Deploy in a day</h3><p>Works with the identity provider you already use.</p></div>
+    </section>
+
+    <section class="panel-demo" id="panel-demo">
+      <h2>Iframe-only embed (no script)</h2>
+      <p class="try">For host sites that allow no script tag. Click <em>Load panel iframe</em> in the test console to put the fixed chat panel here.</p>
+      <div id="panel-slot"></div>
+    </section>
+  </main>
+
+  <footer><div class="wrap">Northwind Secure is not a real company. This page only exists to test the chat widget.</div></footer>
+
+  <aside id="console" aria-label="Chat test console">
+    <div class="head">
+      <strong>Chat test console</strong>
+      <button type="button" id="toggle-console" aria-expanded="true">Hide</button>
+    </div>
+    <div class="body">
+      <label>Chat domain (host only)
+        <input id="chat-domain" placeholder="chat.example.com" autocomplete="off" spellcheck="false">
+      </label>
+      <label>Bot ID
+        <input id="bot-id" placeholder="b_xxxxxxxx" autocomplete="off" spellcheck="false">
+      </label>
+      <div class="row">
+        <button type="button" class="primary" id="load">Load bubble</button>
+        <button type="button" id="load-panel">Load panel iframe</button>
+        <button type="button" id="reset-session">New session</button>
+      </div>
+      <ul id="checks"></ul>
+      <div class="hint">Add this page's origin to the bot's <strong>Allowed origins</strong> in the dashboard: <code id="origin"></code></div>
+      <div class="hint">The settings are kept in this page's URL, so you can bookmark it.</div>
+    </div>
+  </aside>
+
+  <script>
+    // Test-page logic. Everything user-supplied goes through validation and
+    // textContent / setAttribute, never innerHTML.
+    (function () {
+      "use strict";
+      var HOST = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
+      var BOT = /^b_[A-Za-z0-9_-]{6,64}$/;
+      var params = new URLSearchParams(location.search);
+      var domainInput = document.getElementById("chat-domain");
+      var botInput = document.getElementById("bot-id");
+      var checks = document.getElementById("checks");
+      document.getElementById("origin").textContent = location.origin;
+      domainInput.value = params.get("chat") || "";
+      botInput.value = params.get("bot") || "";
+
+      function check(state, text) {
+        var li = document.createElement("li");
+        var icon = document.createElement("span");
+        icon.className = state;
+        icon.textContent = state === "ok" ? "✓" : state === "bad" ? "✗" : "…";
+        var label = document.createElement("span");
+        label.textContent = text;
+        li.append(icon, label);
+        checks.append(li);
+        return { done: function (ok, msg) { icon.className = ok ? "ok" : "bad"; icon.textContent = ok ? "✓" : "✗"; if (msg) label.textContent = msg; } };
+      }
+
+      function readConfig() {
+        var chat = domainInput.value.trim().replace(/^https?:\/\//, "").replace(/\/.*$/, "");
+        var bot = botInput.value.trim();
+        if (!HOST.test(chat)) { checks.replaceChildren(); check("bad", "Chat domain looks wrong. Use the host only, e.g. chat.example.com"); return null; }
+        if (!BOT.test(bot)) { checks.replaceChildren(); check("bad", "Bot ID looks wrong. It starts with b_ (copy it from the dashboard's loader snippet)."); return null; }
+        params.set("chat", chat); params.set("bot", bot);
+        history.replaceState(null, "", location.pathname + "?" + params.toString());
+        return { chat: chat, bot: bot, origin: "https://" + chat };
+      }
+
+      function loadBubble(cfg) {
+        if (document.querySelector('script[data-bot][src*="loader.js"]')) { location.reload(); return; }
+        checks.replaceChildren();
+        if (location.protocol !== "https:") check("bad", "This page is not on https. In production the bot only accepts https origins.");
+        var scriptCheck = check("wait", "Loading " + cfg.origin + "/loader.js");
+        var s = document.createElement("script");
+        s.src = cfg.origin + "/loader.js";
+        s.async = true;
+        s.setAttribute("data-bot", cfg.bot);
+        s.onload = function () { scriptCheck.done(true, "loader.js loaded from " + cfg.origin); };
+        s.onerror = function () { scriptCheck.done(false, "loader.js failed to load. Check the tunnel route and that CHAT_DOMAIN is " + cfg.chat); };
+        var frameCheck = check("wait", "Waiting for the chat iframe");
+        var seen = false;
+        var observer = new MutationObserver(function () {
+          var frame = document.querySelector('iframe[src*="/embed/"]');
+          if (frame && !seen) {
+            seen = true;
+            frameCheck.done(true, "Chat iframe created. If the bubble stays blank, the embed lock refused this origin: add " + location.origin + " to the bot's allowed origins.");
+            observer.disconnect();
+          }
+        });
+        observer.observe(document.body, { childList: true, subtree: true });
+        setTimeout(function () { if (!seen) { observer.disconnect(); frameCheck.done(false, "No iframe after 10 s. Check the browser console for blocked requests."); } }, 10000);
+        document.body.append(s);
+      }
+
+      function loadPanel(cfg) {
+        var slot = document.getElementById("panel-slot");
+        var frame = document.createElement("iframe");
+        frame.className = "panel-frame";
+        frame.title = "Chat";
+        frame.setAttribute("referrerpolicy", "strict-origin-when-cross-origin");
+        frame.src = cfg.origin + "/embed/" + encodeURIComponent(cfg.bot) + "?mode=panel";
+        slot.replaceChildren(frame);
+        frame.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+
+      document.getElementById("load").addEventListener("click", function () { var c = readConfig(); if (c) loadBubble(c); });
+      document.getElementById("load-panel").addEventListener("click", function () { var c = readConfig(); if (c) loadPanel(c); });
+      document.getElementById("reset-session").addEventListener("click", function () {
+        // The chat session lives in the iframe's own storage, which this page can't touch.
+        // A fresh tab gives a fresh session.
+        checks.replaceChildren();
+        check("ok", "To start a brand-new chat session, open this same URL in a new tab or a private window.");
+      });
+      var toggle = document.getElementById("toggle-console");
+      toggle.addEventListener("click", function () {
+        var box = document.getElementById("console");
+        var collapsed = box.classList.toggle("collapsed");
+        toggle.textContent = collapsed ? "Show" : "Hide";
+        toggle.setAttribute("aria-expanded", String(!collapsed));
+      });
+
+      var initial = readConfig();
+      if (initial) loadBubble(initial); else checks.replaceChildren(), check("wait", "Enter the chat domain and bot ID, then Load bubble.");
+    })();
+  </script>
+</body>
+</html>
