@@ -16,9 +16,8 @@ from scb_worker.processing.errors import (
     ProtectedSourceError,
     SourceTooLargeError,
 )
-
-from .samples import SampleFiles
-from .test_crawler import FakeResolver, Site, page
+from test_worker_crawler import FakeResolver, Site, page
+from worker_samples import SampleFiles
 
 pytestmark = pytest.mark.slow
 
