@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr
+from pydantic import BaseModel, ConfigDict, Field, IPvAnyNetwork, SecretStr
+from scb_core.settings import DEFAULT_TRUSTED_PROXIES
 
 
 class AdminConfig(BaseModel):
@@ -17,8 +18,10 @@ class AdminConfig(BaseModel):
     bootstrap_password: SecretStr | None = None
     cf_access_team_domain: str | None = None
     cf_access_aud: str | None = None
-    # Header that carries the real client IP behind the tunnel, if any.
-    client_ip_header: str | None = None
+    # Header the dashboard's nginx sets to the caller's address. It is read only
+    # when the request comes straight from one of `trusted_proxies`.
+    client_ip_header: str | None = "x-forwarded-for"
+    trusted_proxies: tuple[IPvAnyNetwork, ...] = DEFAULT_TRUSTED_PROXIES
 
     session_ttl_s: int = 12 * 3600
     pending_ttl_s: int = 300
