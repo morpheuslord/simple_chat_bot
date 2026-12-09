@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 from enum import StrEnum
-from typing import ClassVar, Self
+from typing import ClassVar, Protocol, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -76,3 +76,19 @@ class GatewayPolicy(BaseModel):
         """Length of the next temporary ban, given how many came before it."""
         index = min(max(prior_bans, 0), len(self.ban_durations_s) - 1)
         return timedelta(seconds=self.ban_durations_s[index])
+
+
+class PolicySource(Protocol):
+    """Anything that can hand out the current gateway policy."""
+
+    async def current(self) -> GatewayPolicy: ...
+
+
+class StaticPolicySource:
+    """A fixed policy; used by tests and as the fallback before settings load."""
+
+    def __init__(self, policy: GatewayPolicy | None = None) -> None:
+        self._policy = policy or GatewayPolicy()
+
+    async def current(self) -> GatewayPolicy:
+        return self._policy
