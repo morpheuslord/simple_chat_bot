@@ -12,6 +12,7 @@ export default tseslint.config(
     files: ["**/*.{ts,tsx}"],
     languageOptions: { globals: { ...globals.browser } },
     rules: {
+      "@typescript-eslint/no-unused-vars": ["error", { argsIgnorePattern: "^_" }],
       // Server text is always rendered as text, never as HTML.
       "no-restricted-syntax": [
         "error",

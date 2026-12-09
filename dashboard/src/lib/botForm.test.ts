@@ -1,29 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { Bot } from "../api/types";
+import { sampleBot } from "../test/fixtures";
 import { BotForm } from "./botForm";
-
-export const sampleBot: Bot = {
-  id: "11111111-1111-1111-1111-111111111111",
-  public_id: "b_abc",
-  name: "Sales bot",
-  enabled: true,
-  allowed_origins: ["https://www.example.com", "https://*.example.org"],
-  config: {
-    persona: "friendly", purpose: "sell", instructions: "",
-    restricted_topics: ["pricing"], restricted_patterns: ["secret\\d+"],
-    look: {
-      title: "Hi", logo_media_id: null, bubble_position: "bottom-right",
-      colors: { accent: "#112233", background: "#ffffff", text: "#000000" },
-      greeting: "Hello", placeholder: "Ask", privacy_notice: "We log chats", theme: "auto",
-    },
-    limits: { max_message_chars: 500, messages_per_session: 10, bot_messages_per_minute: 60, daily_spend_cap_usd: "2.00", history_turns: 4, max_output_tokens: 400, answer_timeout_s: 15 },
-    sales: { cta_links: [{ label: "Demo", url: "https://example.com/demo" }], contact: "sales@example.com" },
-    models: { answer: { provider_id: "p1", model_name: "gpt-x" }, judge: { provider_id: "p1", model_name: "gpt-mini" }, fallback: null },
-    messages: { greeting: "Hello", refusal: "No", deflection: "Ask our team", not_in_knowledge: "Unknown", unavailable: "Down", pleasantry_replies: { hello: "Hi!" } },
-    score_weights: { off_topic: 2 },
-    extra_injection_patterns: [],
-  },
-};
 
 describe("BotForm", () => {
   it("round-trips a valid bot", () => {
