@@ -104,7 +104,7 @@ class RealHarness(Harness):
         password: str = "correct horse battery staple",
         *,
         totp: bool = True,
-    ) -> Any:  # type: ignore[override]
+    ) -> Any:
         rec = await self.directory.create(email, self.hasher.hash(password))
         if totp:
             sealed = self.sealer.seal(

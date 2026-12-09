@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from collections.abc import AsyncIterator, Callable
 from typing import Any
 
 import httpx
@@ -32,13 +33,21 @@ class StaticJwks:
         return self.keys.get(kid)
 
 
-def make_token(key=KEY, *, kid="kid1", aud=AUD, iss=ISSUER, exp_in=300, alg="RS256") -> str:
+def make_token(
+    key: Any = KEY,
+    *,
+    kid: str = "kid1",
+    aud: str = AUD,
+    iss: str = ISSUER,
+    exp_in: int = 300,
+    alg: str = "RS256",
+) -> str:
     claims = {"aud": aud, "iss": iss, "exp": int(time.time()) + exp_in, "sub": "someone"}
     return jwt.encode(claims, key, algorithm=alg, headers={"kid": kid})
 
 
 @pytest.fixture
-async def cf() -> Harness:
+async def cf() -> AsyncIterator[Harness]:
     h = Harness(cf_access_team_domain=TEAM, cf_access_aud=AUD)
     h.services.jwks = StaticJwks()
     # Rebuild the app so it uses the fake key source.
@@ -94,7 +103,7 @@ class TestMiddleware:
     async def test_alg_none_is_refused(self, cf: Harness) -> None:
         token = jwt.encode(
             {"aud": AUD, "iss": ISSUER, "exp": int(time.time()) + 99},
-            None,
+            None,  # type: ignore[arg-type]
             algorithm="none",
             headers={"kid": "kid1"},
         )
@@ -141,7 +150,9 @@ def _hs256(claims: dict[str, Any], secret: bytes) -> str:
 
 
 class TestJwksSource:
-    def make(self, handler) -> tuple[HttpJwksSource, FakeClock, list[int]]:
+    def make(
+        self, handler: Callable[[httpx.Request], httpx.Response]
+    ) -> tuple[HttpJwksSource, FakeClock, list[int]]:
         calls: list[int] = []
 
         def wrapped(request: httpx.Request) -> httpx.Response:

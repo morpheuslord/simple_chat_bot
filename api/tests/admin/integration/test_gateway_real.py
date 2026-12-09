@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from datetime import timedelta
 from ipaddress import ip_network
+from typing import Any
 from uuid import uuid4
 
 import pytest
 from scb_api.admin.runtime import AdminRuntime
 from scb_core.abuse import (
     BanService,
+    ClientIdentity,
     ExemptionList,
     GatewayPolicyStore,
     IdentityResolver,
@@ -17,10 +19,13 @@ from scb_core.abuse import (
     StaticPolicySource,
 )
 from scb_core.bots import BotView
+from scb_core.db import Database
 from scb_core.db.enums import BanKind, BanScope, RequestKind
 from scb_core.db.models import Ban, RequestRecord, SettingEntry
 from scb_core.redis_store import RedisStore
 from scb_core.request_log import RequestLog
+from scb_core.settings import AppSettings
+from scb_core.testing import BotFactory
 from sqlalchemy import select
 
 from .conftest import RealHarness
@@ -37,7 +42,7 @@ class Gateway:
         self.exempt = ExemptionList(h.database, redis)
         self.scores = ScoreKeeper(redis, h.clock)
 
-    def visitor(self, ip: str):
+    def visitor(self, ip: str) -> ClientIdentity:
         return self.resolver.resolve([ip])
 
 
@@ -68,7 +73,7 @@ class TestManualBans:
         assert abs((found.ends_at - admin.clock.now()) - timedelta(hours=2)) < timedelta(seconds=5)
 
     async def test_open_ended_cidr_and_bot_scope(
-        self, admin: RealHarness, gateway: Gateway, bot: BotView, bot_factory
+        self, admin: RealHarness, gateway: Gateway, bot: BotView, bot_factory: BotFactory
     ) -> None:
         other = await bot_factory()
         await admin.post("/bans", json={"network": "203.0.113.0/24", "reason": "net"})
@@ -94,7 +99,7 @@ class TestManualBans:
         ],
     )
     async def test_unsafe_bans_are_refused(
-        self, admin: RealHarness, gateway: Gateway, body
+        self, admin: RealHarness, gateway: Gateway, body: Any
     ) -> None:
         r = await admin.post("/bans", json=body)
         assert r.status_code == 422, r.text
@@ -277,7 +282,7 @@ class TestScoresAndPolicy:
 
 
 async def test_create_admin_app_builds_from_settings_and_cleans_up(
-    settings, database, redis_store
+    settings: AppSettings, database: Database, redis_store: RedisStore
 ) -> None:
     from scb_api.admin import create_admin_app
 

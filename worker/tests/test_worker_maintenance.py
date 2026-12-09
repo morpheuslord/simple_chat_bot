@@ -12,6 +12,8 @@ from scb_core.db.enums import BanKind, BanScope, RequestKind, UsageStage
 from scb_core.db.models import Ban, RequestRecord, StageUsage
 from scb_core.knowledge.topics import TopicSummarizer
 from scb_core.redis_store import RedisStore
+from scb_core.settings import AppSettings
+from scb_core.testing import BotFactory
 from scb_worker.cli import app
 from scb_worker.ingestion.media import MediaStore
 from scb_worker.maintenance import Heartbeat, RetentionCleaner
@@ -52,7 +54,7 @@ class RetentionFixture:
 
     async def ban(
         self, evidence: list[int], lifted: bool = False, ends_in_days: float | None = None
-    ):
+    ) -> None:
         async with self.database.session() as session:
             session.add(
                 Ban(
@@ -88,7 +90,11 @@ def retention(database: Database, clock: FrozenClock) -> RetentionFixture:
 
 class TestRetention:
     async def test_old_requests_and_usage_are_deleted_new_ones_kept(
-        self, retention: RetentionFixture, database: Database, clock: FrozenClock, bot_factory
+        self,
+        retention: RetentionFixture,
+        database: Database,
+        clock: FrozenClock,
+        bot_factory: BotFactory,
     ) -> None:
         bot = await bot_factory()
         old = await retention.request(31, bot.id)
@@ -141,7 +147,11 @@ class TestRetention:
         assert await cleaner.run() == 1
 
     async def test_many_rows_are_deleted_in_batches(
-        self, retention: RetentionFixture, database: Database, clock: FrozenClock, monkeypatch
+        self,
+        retention: RetentionFixture,
+        database: Database,
+        clock: FrozenClock,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         monkeypatch.setattr(RetentionCleaner, "BATCH", 7)
         for _ in range(20):
@@ -218,7 +228,7 @@ class TestMediaStore:
 
 
 class TestHealthCheck:
-    def _env(self, monkeypatch: pytest.MonkeyPatch, settings) -> None:
+    def _env(self, monkeypatch: pytest.MonkeyPatch, settings: AppSettings) -> None:
         from scb_core.settings import get_settings
 
         monkeypatch.setenv("DATABASE_URL", settings.database_url)
@@ -228,7 +238,11 @@ class TestHealthCheck:
         get_settings.cache_clear()
 
     async def test_fails_without_heartbeat_and_passes_with_one(
-        self, redis_store: RedisStore, clock: FrozenClock, settings, monkeypatch
+        self,
+        redis_store: RedisStore,
+        clock: FrozenClock,
+        settings: AppSettings,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         self._env(monkeypatch, settings)
         runner = CliRunner()
@@ -240,7 +254,9 @@ class TestHealthCheck:
         up = await asyncio.to_thread(runner.invoke, app, ["healthcheck"])
         assert up.exit_code == 0
 
-    async def test_fails_when_redis_is_unreachable(self, settings, monkeypatch) -> None:
+    async def test_fails_when_redis_is_unreachable(
+        self, settings: AppSettings, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         self._env(monkeypatch, settings)
         monkeypatch.setenv("REDIS_URL", "redis://127.0.0.1:1/0")
         from scb_core.settings import get_settings
