@@ -15,13 +15,13 @@ flowchart LR
 
 | Command | What it does |
 |---|---|
-| `scb-api serve public --host 0.0.0.0 --port 8080` | Internet-facing FastAPI app |
-| `scb-api serve admin --host 0.0.0.0 --port 8081` | Dashboard's FastAPI app |
+| `scb-api serve public` or `serve admin` `[--host H] [--port P]` | Run one app (defaults `127.0.0.1:8080`). Access logs are off, so media signatures in query strings are never logged. Compose uses `--host 0.0.0.0` with port 8080 for `public` and 8081 for `admin` |
 | `scb-api migrate` | Alembic upgrade to head, then exit |
-| `scb-api healthcheck --port <p>` | Exit 0 if healthy, 1 if not (used by Docker) |
-| `scb-api bots create --name ... --origin ...` | Create a bot from the CLI and print its public ID |
-| `scb-worker run` | Job consumer and scheduler |
-| `scb-worker download-models` | Build time only: fetch Docling, OCR and embedding models into the image so runtime is offline |
+| `scb-api healthcheck [--host H] [--port P]` | `GET /healthz` on the local app (defaults `127.0.0.1:8080`). Exit 0 on `200`, 1 otherwise (used by Docker) |
+| `scb-api bots create --name ... --origin ... [--origin ...]` | Create a bot (with default config) from the CLI and print its public ID. `--origin` is required and repeatable |
+| `scb-worker run` | Job consumer, scheduler and heartbeat |
+| `scb-worker download-models [--target DIR]` | Build time only: fetch Docling, OCR and embedding models into `DIR` (default `/opt/models`, or `SCB_MODELS_DIR`) so runtime is offline |
+| `scb-worker healthcheck` | Exit 0 when the worker's heartbeat is fresh, 1 otherwise (used by Docker) |
 
 ## `public`
 
@@ -37,6 +37,7 @@ flowchart LR
 - Never routed by the tunnel by default.
 - With `CF_ACCESS_TEAM_DOMAIN` and `CF_ACCESS_AUD` set, it also verifies the `Cf-Access-Jwt-Assertion` header.
 - `/docs`, `/redoc` and `/openapi.json` exist only when `ENVIRONMENT` is not `production`.
+- `GET /healthz` (outside `/api/v1`) is the container health check and needs no login.
 
 ## `migrate`
 
@@ -46,12 +47,15 @@ A one-shot service. The compose file makes `api-public`, `api-admin` and `worker
 
 A separate image because it needs Docling, OCR and their models (several GB). Keeping it separate means the internet-facing API image stays small and has fewer dependencies to attack.
 
-The worker runs two things in one process:
+The worker runs three things in one process:
 
 - a **job consumer** pulling ingestion and crawl jobs from the Redis queue
-- a **scheduler** for periodic jobs: re-crawls, daily retention cleanup, daily signing-key rotation
+- a **scheduler** for periodic jobs: a re-crawl check (every 5 minutes, queues URL and crawl sources whose `recrawl_every_hours` has passed) and the retention cleanup (every hour)
+- a **heartbeat** that refreshes a Redis key every 15 seconds, which the container health check reads
 
-It has CPU-thread (`WORKER_THREADS`) and memory (`WORKER_MEMORY`) limits so large scanned PDFs cannot starve the rest of the stack.
+Signing keys are not rotated here. The API processes rotate them lazily (see [Key rotation](../operations/key-rotation.md)).
+
+It has CPU (`WORKER_CPUS`), thread (`WORKER_THREADS`) and memory (`WORKER_MEMORY`) limits so large scanned PDFs cannot starve the rest of the stack. The job loop is tuned with `WORKER_CONCURRENCY` and `WORKER_JOB_TIMEOUT_S` (see [Environment variables](../configuration/environment.md#worker-tunables)). `SIGTERM` stops claiming new jobs and gives running ones 25 seconds to finish.
 
 ## Health checks
 
@@ -59,6 +63,7 @@ It has CPU-thread (`WORKER_THREADS`) and memory (`WORKER_MEMORY`) limits so larg
 |---|---|
 | `postgres` | `pg_isready -U scb -d scb` every 5 s |
 | `redis` | `redis-cli ping` every 5 s |
-| `api-public` | image `HEALTHCHECK` calling `scb-api healthcheck --port 8080` |
+| `api-public` | image `HEALTHCHECK` calling `scb-api healthcheck --port 8080` every 30 s (the public `/healthz` only answers callers inside the stack) |
 | `api-admin` | `scb-api healthcheck --port 8081` every 30 s |
-| `dashboard` | `GET /healthz` returns `ok` |
+| `dashboard` | image `HEALTHCHECK` fetches nginx's own `GET /healthz`, which returns `ok` |
+| `worker` | image `HEALTHCHECK` calling `scb-worker healthcheck`, which exits 1 when the Redis heartbeat is older than 60 s |

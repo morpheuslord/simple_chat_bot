@@ -59,7 +59,7 @@ Note that `api-public`, `api-admin` and `worker` each appear on several networks
 | `edge` | `cloudflared` reaches `api-public` | Only these two are on it. The tunnel cannot see the dashboard, admin API, database or Redis |
 | `frontend` | `dashboard` reaches `api-admin` | The dashboard's host port lives here |
 | `backend` | App containers reach Postgres and Redis | Declared `internal: true`: no route to the internet |
-| `egress` | Outbound HTTPS | For LLM providers, Turnstile siteverify, and crawling |
+| `egress` | Outbound HTTPS | For LLM providers and Turnstile siteverify (`api-public`, `api-admin`), and for crawling (`worker`). The worker calls no model provider. |
 
 ## Why this matters
 
@@ -82,11 +82,11 @@ Note that `api-public`, `api-admin` and `worker` each appear on several networks
 
 | Setting | Applied to |
 |---|---|
-| `read_only: true` root filesystem | everything except Postgres |
+| `read_only: true` root filesystem | everything except Postgres (Redis, the API containers, the worker, the dashboard and `cloudflared`) |
 | `tmpfs: /tmp` | API containers, worker (2 GB), dashboard |
-| `cap_drop: ALL` | app containers (Redis adds back SETUID, SETGID, CHOWN) |
+| `cap_drop: ALL` | every service except Postgres (Redis adds back SETUID, SETGID, CHOWN) |
 | `no-new-privileges` | all |
-| Non-root user | API image runs as `app` |
+| Non-root user | API image runs as `app` (uid 10001), the worker as uid 10001, the dashboard as the unprivileged nginx user |
 | Worker `cpus` and `memory` limits | `WORKER_CPUS`, `WORKER_MEMORY` |
 
 ## Exposing the dashboard
