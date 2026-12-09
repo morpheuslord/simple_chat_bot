@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 from datetime import datetime
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, ClassVar, Protocol
 from uuid import UUID, uuid4
 
@@ -275,13 +275,18 @@ class SqlPriceService:
     def _upsert_body(entry: ModelPriceEntry) -> PriceUpsert:
         """A catalog price as a table row; an unknown cache price is stored as 0 (unset)."""
         price = entry.price
+
+        def money(value: Decimal | None) -> Decimal:
+            # The table keeps six decimal places (numeric(12,6)).
+            return (value or Decimal(0)).quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP)
+
         return PriceUpsert(
             provider_kind=entry.provider_kind.value,
             model_name=entry.model_name[:200],
-            input_per_mtok=price.input_per_mtok,
-            output_per_mtok=price.output_per_mtok,
-            cache_read_per_mtok=price.cache_read_per_mtok or Decimal(0),
-            cache_write_per_mtok=price.cache_write_per_mtok or Decimal(0),
+            input_per_mtok=money(price.input_per_mtok),
+            output_per_mtok=money(price.output_per_mtok),
+            cache_read_per_mtok=money(price.cache_read_per_mtok),
+            cache_write_per_mtok=money(price.cache_write_per_mtok),
         )
 
     async def upsert(self, body: PriceUpsert) -> PriceOut:

@@ -25,7 +25,7 @@ import pytest
 from pydantic_ai.embeddings import TestEmbeddingModel
 from pydantic_ai.embeddings.result import EmbeddingResult, EmbedInputType
 from pydantic_ai.embeddings.settings import EmbeddingSettings
-from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
+from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models import Model
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.settings import ModelSettings
@@ -248,8 +248,14 @@ class ScriptedModel:
             args = self.args[min(self.calls - 1, len(self.args) - 1)]
         else:
             args = self.args
+        # Plain-text agents (no output tool) get the arguments back as text.
+        part = (
+            ToolCallPart(info.output_tools[0].name, json.dumps(args))
+            if info.output_tools
+            else TextPart(json.dumps(args))
+        )
         return ModelResponse(
-            parts=[ToolCallPart(info.output_tools[0].name, json.dumps(args))],
+            parts=[part],
             usage=self.usage,
             model_name=self.model.model_name,
         )
