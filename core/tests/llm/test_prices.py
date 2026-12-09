@@ -123,3 +123,15 @@ def test_cost_uses_the_book_price() -> None:
         [ModelPriceEntry(provider_kind=ProviderKind.OLLAMA, model_name="m", price=manual)]
     )
     assert book.cost(ProviderKind.OLLAMA, "m", TokenCounts(input_tokens=1_000_000)) == 1
+
+
+def test_catalog_lists_priced_models_for_every_public_provider_kind() -> None:
+    entries = PriceBook().catalog()
+    kinds = {e.provider_kind for e in entries}
+    assert {ProviderKind.OPENAI, ProviderKind.ANTHROPIC, ProviderKind.GOOGLE} <= kinds
+    assert ProviderKind.OLLAMA not in kinds and ProviderKind.OPENAI_COMPATIBLE not in kinds
+    keys = [(e.provider_kind, e.model_name) for e in entries]
+    assert len(keys) == len(set(keys))
+    assert all(
+        e.price.source is PriceSource.DEFAULT and e.price.input_per_mtok >= 0 for e in entries
+    )

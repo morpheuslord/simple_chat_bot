@@ -44,7 +44,7 @@ export type BotConfig = {
   look: {
     title: string;
     logo_media_id: UUID | null;
-    bubble_icon_media_id?: UUID | null;
+    bubble_icon_media_id: UUID | null;
     bubble_position: "bottom-right" | "bottom-left";
     colors: { accent: string; background: string; text: string };
     greeting: string;

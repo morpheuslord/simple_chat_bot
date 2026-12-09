@@ -123,6 +123,8 @@ export class AdminApi {
   deleteTestCase = (id: string) => this.client.delete<void>(`/test-cases/${id}`);
   startTestRun = (setId: string, overrides?: T.Overrides) => this.client.post<T.TestRun>(`/test-sets/${setId}/runs`, { overrides });
   testRuns = (query: Query) => this.client.get<T.Page<T.TestRun>>("/test-runs", { query });
-  testRun = (id: string) => this.client.get<T.TestRunDetail>(`/test-runs/${id}`);
+  /** With `includeResults: false` the server sends only the run row (cheap; for polling). */
+  testRun = (id: string, includeResults = true) =>
+    this.client.get<T.TestRunDetail>(`/test-runs/${id}`, { query: { include_results: includeResults } });
   cancelTestRun = (id: string) => this.client.post<T.TestRun>(`/test-runs/${id}/cancel`);
 }

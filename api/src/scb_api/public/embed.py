@@ -110,7 +110,8 @@ class EmbedController:
     def _config(self, bot: BotView, ticket: str) -> dict[str, Any]:
         """The widget's scb-config, shaped exactly as widget/src/widget/types.ts reads it."""
         look = bot.config.look
-        logo_id = getattr(look, "logo_media_id", None)
+        logo_id = look.logo_media_id
+        icon_id = look.bubble_icon_media_id
         colors = look.colors.model_dump() if isinstance(look.colors, BaseModel) else look.colors
         return {
             "bot_id": bot.public_id,
@@ -121,6 +122,7 @@ class EmbedController:
                 "title": look.title,
                 "logo_media_id": str(logo_id) if logo_id else None,
                 "logo_url": f"/media/{bot.public_id}/logo" if logo_id else None,
+                "bubble_icon_url": f"/media/{bot.public_id}/bubble-icon" if icon_id else None,
                 "bubble_position": "left" if "left" in str(look.bubble_position) else "right",
                 "colors": {
                     key: str(colors[key])

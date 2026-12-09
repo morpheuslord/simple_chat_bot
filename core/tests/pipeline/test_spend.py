@@ -134,7 +134,8 @@ async def test_bad_test_cap_setting_uses_default(
     async with database.session() as session:
         session.add(SettingEntry(key="test_spend_cap_usd", value=value))
         await session.commit()
-    await ledger.add(bot, Decimal("4.99"), is_test=True)
+    # The default cap is DailySpendLedger.DEFAULT_TEST_CAP_USD ($1.00).
+    await ledger.add(bot, Decimal("0.99"), is_test=True)
     assert not await ledger.over_cap(bot, is_test=True)
     await ledger.add(bot, Decimal("0.01"), is_test=True)
     assert await ledger.over_cap(bot, is_test=True)

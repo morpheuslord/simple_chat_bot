@@ -12,7 +12,6 @@ from pydantic_ai.messages import ModelMessage
 
 from scb_core.abuse.events import ScoringEvent
 from scb_core.bots import BotView, ModelRef
-from scb_core.llm._interim import ScreenResult
 from scb_core.llm.usage import StageUsageRecord
 
 
@@ -37,13 +36,19 @@ ModelLabel = Literal[
 
 
 class Passage(BaseModel):
-    """One approved knowledge chunk found for a question."""
+    """One approved knowledge chunk found for a question.
+
+    `rank_vector` and `rank_text` are its places (from 1) in the similarity
+    and full-text lists before they were fused; None when it was not in one.
+    """
 
     id: UUID
     text: str
     headings: list[str] = Field(default_factory=list)
     location: dict[str, Any] = Field(default_factory=dict)
     score: float = 0.0
+    rank_vector: int | None = None
+    rank_text: int | None = None
     image_ids: list[UUID] = Field(default_factory=list)
     embedding: list[float] | None = Field(default=None, exclude=True, repr=False)
 
@@ -60,18 +65,6 @@ class Retriever(Protocol):
     async def retrieve(self, bot_id: UUID, query: str, k: int = 6) -> RetrievalResult: ...
 
     async def topic_summary(self, bot_id: UUID) -> str: ...
-
-
-class TextEmbedder(Protocol):
-    """Local embedding model (W3's KnowledgeEmbedder fits this)."""
-
-    async def embed_documents(self, texts: list[str]) -> list[list[float]]: ...
-
-
-class SensitivityScreen(Protocol):
-    """Secret and vulnerability scanner (W3's SensitivityScanner fits this)."""
-
-    def scan(self, text: str, extra_patterns: list[str] = ...) -> ScreenResult: ...
 
 
 class SpendLedger(Protocol):

@@ -14,6 +14,7 @@ from scb_core.bots import BotConfig, BotNotFound, BotRepository, BotView, Invali
 from scb_core.db import Database
 from scb_core.db.enums import MediaKind
 from scb_core.db.models import Media, Provider
+from scb_core.llm import ModelFactory, ModelUnavailable
 from sqlalchemy import select
 
 from ..errors import NotFound, ValidationFailed
@@ -62,12 +63,18 @@ class BotAdminService:
     """Bots for the dashboard: create, change, embed snippet, logo upload."""
 
     def __init__(
-        self, repository: BotRepository, database: Database, files: MediaFiles, chat_domain: str
+        self,
+        repository: BotRepository,
+        database: Database,
+        files: MediaFiles,
+        chat_domain: str,
+        factory: ModelFactory,
     ) -> None:
         self._repo = repository
         self._db = database
         self._files = files
         self._chat_domain = chat_domain
+        self._factory = factory
 
     @staticmethod
     def _out(view: BotView) -> BotOut:
@@ -143,20 +150,42 @@ class BotAdminService:
             ) from None
 
     async def _check_providers(self, config: BotConfig) -> None:
-        """Every model the bot names must be a provider that exists."""
+        """Every model the bot names must be a provider that exists, and must be able
+        to answer with thinking off (answers are single pass)."""
         if config.models is None:
             return
-        wanted = {
-            ref.provider_id
-            for ref in (config.models.answer, config.models.judge, config.models.fallback)
+        refs = {
+            stage: ref
+            for stage, ref in (
+                ("answer", config.models.answer),
+                ("judge", config.models.judge),
+                ("fallback", config.models.fallback),
+            )
             if ref is not None
         }
+        wanted = {ref.provider_id for ref in refs.values()}
         async with self._db.session() as s:
             found = set(await s.scalars(select(Provider.id).where(Provider.id.in_(wanted))))
         if wanted - found:
             raise ValidationFailed(
                 "A model refers to a provider that does not exist.",
                 fields=[{"path": "config.models", "message": "unknown provider"}],
+            )
+        thinking = []
+        for stage, ref in refs.items():
+            try:
+                choice = await self._factory.describe(ref)
+            except ModelUnavailable:
+                continue  # a disabled provider is allowed; the bot answers "unavailable"
+            if not choice.single_pass_capable:
+                thinking.append(stage)
+        if thinking:
+            raise ValidationFailed(
+                "This model can't turn thinking off, so it can't answer in single-pass mode.",
+                fields=[
+                    {"path": f"config.models.{stage}", "message": "not single-pass capable"}
+                    for stage in thinking
+                ],
             )
 
     async def embed(self, bot_id: UUID) -> EmbedOut:

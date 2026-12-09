@@ -48,6 +48,7 @@ async def test_embed_page_carries_config_and_csp(harness: Harness) -> None:
         "title": "Chat with us",
         "logo_media_id": None,
         "logo_url": None,
+        "bubble_icon_url": None,
         "bubble_position": "right",
         "colors": {"accent": "#2563EB", "background": "#FFFFFF", "text": "#111827"},
         "placeholder": "Type your question...",

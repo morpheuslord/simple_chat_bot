@@ -129,6 +129,25 @@ describe("Widget look and config", () => {
     expect(open({ logo_media_id: "m1" }).querySelector(".scb-logo")?.getAttribute("src")).toContain("/media/b_test/logo");
   });
 
+  it("shows the bubble icon on the launcher, else the default icon", () => {
+    const launcher = (look: Record<string, unknown>) => {
+      document.body.replaceChildren();
+      return open(look, {}, "?mode=bubble").querySelector(".scb-launcher")!;
+    };
+    const withIcon = launcher({ bubble_icon_url: "/media/b_test/bubble-icon", logo_media_id: "m1" });
+    expect(withIcon.querySelector("img")?.getAttribute("src")).toContain("/media/b_test/bubble-icon");
+    expect(withIcon.querySelector("svg")).toBeNull();
+    // A logo alone does not replace the default bubble icon.
+    const logoOnly = launcher({ logo_media_id: "m1" });
+    expect(logoOnly.querySelector("img")).toBeNull();
+    expect(logoOnly.querySelector("svg")).not.toBeNull();
+    for (const bad of ["javascript:alert(1)", "https://evil.example/i.png", "", 42, null, { url: "/x" }]) {
+      const fallback = launcher({ bubble_icon_url: bad });
+      expect(fallback.querySelector("img")).toBeNull();
+      expect(fallback.querySelector("svg")).not.toBeNull();
+    }
+  });
+
   it("uses panel mode by default and bubble mode on request", () => {
     expect(open({}).dataset.mode).toBe("panel");
     document.body.replaceChildren();

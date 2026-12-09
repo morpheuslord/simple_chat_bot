@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 from typing import Any
 from uuid import UUID, uuid4
 
 from scb_core.db import Database
-from scb_core.db.enums import ItemState, SourceKind, SourceStatus
+from scb_core.db.enums import ItemState, MediaKind, SourceKind, SourceStatus
 from scb_core.db.models import (
     Bot,
     ChunkImage,
@@ -15,10 +16,12 @@ from scb_core.db.models import (
     KnowledgeSource,
     Media,
 )
+from scb_core.knowledge.topics import TopicSummaryStore
+from scb_core.pipeline import Retriever
 from sqlalchemy import Select, and_, delete, func, literal, not_, select, union_all, update
 
 from ..errors import NotFound
-from ..ports import IngestionQueue, RetrievalPreview
+from ..ports import IngestionQueue
 from ..schemas.common import Page, PageParams
 from ..schemas.knowledge import (
     ChunkOut,
@@ -47,12 +50,14 @@ class SqlKnowledgeService:
         database: Database,
         files: MediaFiles,
         queue: IngestionQueue,
-        retrieval: RetrievalPreview,
+        retriever: Retriever,
+        topics: TopicSummaryStore,
     ) -> None:
         self._db = database
         self._files = files
         self._queue = queue
-        self._retrieval = retrieval
+        self._retriever = retriever
+        self._topics = topics
 
     # ---- sources ----
 
@@ -102,13 +107,26 @@ class SqlKnowledgeService:
             raise NotFound("Bot not found.")
 
     async def add_files(self, bot_id: UUID, files: list[tuple[str, str, bytes]]) -> list[SourceOut]:
+        """Each file is stored as a `source_file` media row; the worker finds it by
+        the source's `settings.media_id`, like every other stored file."""
         created: list[UUID] = []
         async with self._db.session() as s:
             await self._require_bot(s, bot_id)
             for name, mime, data in files:
-                source_id = uuid4()
+                source_id, media_id = uuid4(), uuid4()
                 relative = f"sources/{source_id}/original"
                 await self._files.write(relative, data)
+                s.add(
+                    Media(
+                        id=media_id,
+                        bot_id=bot_id,
+                        kind=MediaKind.SOURCE_FILE,
+                        path=relative,
+                        mime=mime,
+                        bytes=len(data),
+                        sha256=hashlib.sha256(data).hexdigest(),
+                    )
+                )
                 s.add(
                     KnowledgeSource(
                         id=source_id,
@@ -116,13 +134,13 @@ class SqlKnowledgeService:
                         kind=SourceKind.FILE,
                         origin=f"upload:{name}",
                         filename=name,
-                        settings={"stored_path": relative, "mime": mime, "bytes": len(data)},
+                        settings={"media_id": str(media_id)},
                     )
                 )
                 created.append(source_id)
             await s.commit()
         for source_id in created:
-            await self._queue.enqueue(source_id)
+            await self._queue.enqueue_source(source_id)
         return [await self.get_source(i) for i in created]
 
     async def add_url(self, bot_id: UUID, body: UrlSourceCreate) -> SourceOut:
@@ -140,7 +158,7 @@ class SqlKnowledgeService:
                 )
             )
             await s.commit()
-        await self._queue.enqueue(source_id)
+        await self._queue.enqueue_source(source_id)
         return await self.get_source(source_id)
 
     async def get_source(self, source_id: UUID) -> SourceOut:
@@ -151,14 +169,11 @@ class SqlKnowledgeService:
             return await self._source_out(s, row)
 
     async def reingest(self, source_id: UUID) -> SourceOut:
-        async with self._db.session() as s:
-            row = await s.get(KnowledgeSource, source_id, with_for_update=True)
-            if row is None:
-                raise NotFound("Source not found.")
-            row.status = SourceStatus.QUEUED
-            row.error = None
-            await s.commit()
-        await self._queue.enqueue(source_id)
+        """Back to `queued` (the queue sets it) and handed to the worker again."""
+        try:
+            await self._queue.enqueue_source(source_id)
+        except LookupError:
+            raise NotFound("Source not found.") from None
         return await self.get_source(source_id)
 
     async def delete_source(self, source_id: UUID) -> None:
@@ -173,6 +188,15 @@ class SqlKnowledgeService:
                     .where(KnowledgeImage.source_id == source_id)
                 )
             )
+            upload = self._upload_media_id(row)
+            if upload is not None:
+                media += list(
+                    await s.execute(
+                        select(Media.id, Media.path).where(
+                            Media.id == upload, Media.kind == MediaKind.SOURCE_FILE
+                        )
+                    )
+                )
             await s.delete(row)  # chunks and images go with it (cascade)
             if media:
                 await s.execute(delete(Media).where(Media.id.in_([m[0] for m in media])))
@@ -180,6 +204,14 @@ class SqlKnowledgeService:
         await self._files.remove_tree(f"sources/{source_id}")
         for _, path in media:
             await self._files.remove_tree(path)
+
+    @staticmethod
+    def _upload_media_id(row: KnowledgeSource) -> UUID | None:
+        raw = (row.settings or {}).get("media_id")
+        try:
+            return UUID(str(raw)) if raw else None
+        except ValueError:
+            return None
 
     # ---- chunks and images ----
 
@@ -343,6 +375,8 @@ class SqlKnowledgeService:
                 missing += [i for i in ids if i not in done]
             await self._settle_sources(s, bot_id)
             await s.commit()
+        if updated:
+            await self._topics.refresh(bot_id)
         return ReviewResult(updated=updated, missing=missing)
 
     @staticmethod
@@ -377,7 +411,8 @@ class SqlKnowledgeService:
             await self._settle_sources(s, row.bot_id)
             await s.commit()
             await s.refresh(row)
-            return row
+        await self._topics.refresh(row.bot_id)
+        return row
 
     async def set_chunk_state(self, chunk_id: UUID, state: str) -> ChunkOut:
         row = await self._set_state(KnowledgeChunk, chunk_id, state)
@@ -387,38 +422,48 @@ class SqlKnowledgeService:
     async def set_image_state(self, image_id: UUID, state: str) -> ImageOut:
         return self._image_out(await self._set_state(KnowledgeImage, image_id, state))
 
-    async def preview(self, bot_id: UUID, question: str, top_k: int) -> PreviewOut:
+    async def images_by_id(self, bot_id: UUID, image_ids: list[UUID]) -> list[ImageOut]:
+        """This bot's images among `image_ids`, in the order asked, no repeats."""
+        wanted = list(dict.fromkeys(image_ids))
+        if not wanted:
+            return []
         async with self._db.session() as s:
-            await self._require_bot(s, bot_id)
-        passages, image_ids = await self._retrieval.search(bot_id, question, top_k)
-        async with self._db.session() as s:
-            chunks = {
-                c.id: c
-                for c in await s.scalars(
-                    select(KnowledgeChunk).where(
-                        KnowledgeChunk.id.in_([p.chunk_id for p in passages]),
-                        KnowledgeChunk.bot_id == bot_id,
+            rows = {
+                r.id: r
+                for r in await s.scalars(
+                    select(KnowledgeImage).where(
+                        KnowledgeImage.id.in_(wanted), KnowledgeImage.bot_id == bot_id
                     )
                 )
             }
-            outs = {c.id: c for c in await self._chunk_out(s, list(chunks.values()))}
-            images = list(
+        return [self._image_out(rows[i]) for i in wanted if i in rows]
+
+    async def preview(self, bot_id: UUID, question: str, top_k: int) -> PreviewOut:
+        """The bot's own hybrid search (approved items only), with both ranks shown."""
+        async with self._db.session() as s:
+            await self._require_bot(s, bot_id)
+        found = await self._retriever.retrieve(bot_id, question, top_k)
+        async with self._db.session() as s:
+            rows = list(
                 await s.scalars(
-                    select(KnowledgeImage).where(
-                        KnowledgeImage.id.in_(image_ids), KnowledgeImage.bot_id == bot_id
+                    select(KnowledgeChunk).where(
+                        KnowledgeChunk.id.in_([p.id for p in found.passages]),
+                        KnowledgeChunk.bot_id == bot_id,
                     )
                 )
             )
+            outs = {c.id: c for c in await self._chunk_out(s, rows)}
+        image_ids = [i for p in found.passages for i in p.image_ids]
         return PreviewOut(
             passages=[
                 PreviewPassage(
-                    chunk=outs[p.chunk_id],
+                    chunk=outs[p.id],
                     score=p.score,
                     rank_vector=p.rank_vector,
                     rank_text=p.rank_text,
                 )
-                for p in passages
-                if p.chunk_id in outs
+                for p in found.passages
+                if p.id in outs
             ],
-            images=[self._image_out(i) for i in images],
+            images=await self.images_by_id(bot_id, image_ids),
         )

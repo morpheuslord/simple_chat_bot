@@ -103,8 +103,8 @@ async def test_corrupt_credentials_make_the_provider_unusable(
 def test_sealer_round_trip_and_wrong_key(sealer: ProviderCredentialSealer) -> None:
     provider_id = uuid4()
     creds = ProviderCredentials(
-        aws_access_key_id="AKID",
-        aws_secret_access_key=SecretStr("secret"),
+        access_key_id="AKID",
+        secret_access_key=SecretStr("secret"),
         region="eu-west-1",
     )
     sealed = sealer.seal(provider_id, creds)
