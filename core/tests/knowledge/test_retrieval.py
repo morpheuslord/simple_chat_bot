@@ -115,6 +115,7 @@ async def test_finds_the_relevant_approved_chunk_with_images(
     assert top.image_ids == [approved]
     assert top.embedding is not None and len(top.embedding) == 384
     assert top.score > 0
+    assert (top.rank_vector, top.rank_text) == (1, 1)
     assert result.embed_model == "BAAI/bge-small-en-v1.5"
 
 

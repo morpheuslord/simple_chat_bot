@@ -257,3 +257,49 @@ def test_judge_rate_is_capped_at_one() -> None:
 def test_calculator_rejects_bad_settings() -> None:
     with pytest.raises(ValueError):
         CostCalculator(_book(), days_per_month=0)
+
+
+def test_requests_per_stage_run_multiply_the_call_cost() -> None:
+    once = CALC.estimate(_profile(), _setup(), _averages())
+    retried = CALC.estimate(
+        _profile(),
+        _setup(),
+        _averages(
+            answer=CallAverages(input_tokens=D(1000), output_tokens=D(100), model_requests=D(2))
+        ),
+    )
+    assert retried.stages[0].per_call == 2 * once.stages[0].per_call
+
+
+def test_a_stage_left_out_costs_nothing_and_is_not_listed() -> None:
+    setup = ModelSetup(
+        name="answer only",
+        answer=PricedModel(provider_kind=ProviderKind.OLLAMA, model_name="cheap"),
+        judge=None,
+    )
+    est = CALC.estimate(_profile(), setup, _averages())
+    assert [s.stage for s in est.stages] == [UsageStage.ANSWER]
+    assert est.stages[0].share == 1
+    empty = CALC.estimate(_profile(), ModelSetup(name="none", answer=None, judge=None), _averages())
+    assert empty.stages == [] and empty.per_day == 0
+    assert empty.conversations_per_day_under_cap is None
+
+
+def test_stage_shares_add_up_and_name_the_model() -> None:
+    est = CALC.estimate(_profile(), _setup(judge="pricey"), _averages())
+    assert sum(s.share for s in est.stages) == pytest.approx(1, abs=D("0.0002"))
+    assert [s.model_name for s in est.stages] == ["cheap", "pricey"]
+
+
+def test_averages_from_rows_are_per_model_request() -> None:
+    rows = [_row(UsageStage.ANSWER, 2000, 200, requests=2), _row(UsageStage.ANSWER, 1000, 100)]
+    avg = CostCalculator.averages_from_usage(
+        rows, answered_messages=2, source=AverageSource.TRAFFIC
+    )
+    assert avg.answer.input_tokens == 1000 and avg.answer.model_requests == D("1.5")
+
+
+@pytest.mark.parametrize("requests", ["-1", "101", "NaN"])
+def test_absurd_requests_per_run_are_rejected(requests: str) -> None:
+    with pytest.raises(ValueError):
+        CallAverages(input_tokens=D(1), output_tokens=D(1), model_requests=D(requests))
