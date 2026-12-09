@@ -9,7 +9,9 @@ Binding names come from the build contract; this file is the contract for the UI
 
 **Auth on every route.** Every route needs a signed-in admin, except
 `POST /auth/login`, the two TOTP steps (they need the short-lived pending cookie from
-login), and `GET /healthz` (container healthcheck, returns `{"status":"ok"}`).
+login), and `GET /healthz`. `/healthz` is the container healthcheck. It sits at the root of the
+admin app, **not** under `/api/v1`, returns `{"status":"ok"}`, and is never proxied by the
+dashboard's nginx (nginx has its own `/healthz`). Cloudflare Access checks skip it too.
 
 **Cookies.** Secure transport (request is https per `X-Forwarded-Proto`, or arrives via
 Cloudflare Access, or the host is `localhost`/`127.0.0.1`/`[::1]`): names carry the
@@ -150,6 +152,7 @@ type BotConfig = {
   restricted_topics: string[]; restricted_patterns: string[];
   look: {
     title: string; logo_media_id: UUID | null;
+    bubble_icon_media_id: UUID | null;      // image on the closed bubble; widget default when null
     bubble_position: "bottom-right" | "bottom-left";
     colors: { accent: string; background: string; text: string };
     greeting: string; placeholder: string; privacy_notice: string;
@@ -171,7 +174,7 @@ type Bot = { id: UUID; public_id: string; name: string; enabled: boolean;
 ```
 
 Origins are exact `https://host[:port]` or `https://*.example.com`, plus `http://localhost[:port]` for
-development (only honoured when the install allows it). Other plain-http origins are rejected. Colors are `#rrggbb`. The config is the platform `BotConfig`; its limits apply (CTA links must be
+development (accepted and stored, but only honoured when `ENVIRONMENT` is not `production`). Other plain-http origins are rejected. Colors are `#rrggbb`. The config is the platform `BotConfig`; its limits apply (CTA links must be
 `https://` or `mailto:`, spend cap has two decimals, regex lists must compile, instructions max
 8000 chars). Violations come back as `422` with `fields`.
 
@@ -180,9 +183,9 @@ development (only honoured when the install allows it). Other plain-http origins
 | GET | `/bots` | `Page<Bot>` |
 | POST | `/bots` | body `{ name; allowed_origins; config? }` (config defaults filled in) -> `201 Bot` |
 | GET | `/bots/{id}` | `Bot` |
-| PATCH | `/bots/{id}` | body `{ name?; enabled?; allowed_origins?; config?: Partial<BotConfig> }`; each config section sent (`look`, `limits`, `sales`, `models`, `messages`, ...) replaces that section whole; `models` may be `null`. Model refs must point at an existing provider (`422` otherwise). -> `Bot` |
+| PATCH | `/bots/{id}` | body `{ name?; enabled?; allowed_origins?; config?: Partial<BotConfig> }`; each config section sent (`look`, `limits`, `sales`, `models`, `messages`, ...) replaces that section whole; `models` may be `null`. Model refs must point at an existing provider, and every model (`answer`, `judge`, `fallback`) must be able to run with thinking off (`ModelFactory.describe`); otherwise `422` with `fields` such as `config.models.answer: not single-pass capable`. A provider that is merely disabled is accepted. -> `Bot` |
 | GET | `/bots/{id}/embed` | `{ public_id; loader_snippet; iframe_snippet; embed_url }` |
-| POST | `/bots/{id}/media` | multipart: `kind` (`logo`\|`bubble_icon`) + `file` (PNG/JPEG/WEBP, max 1 MB) -> `201 { media_id; url }`; then PATCH `look.logo_media_id` |
+| POST | `/bots/{id}/media` | multipart: `kind` (`logo`\|`bubble_icon`) + `file` (PNG/JPEG/WEBP, max 1 MB) -> `201 { media_id; url }`; then PATCH `look.logo_media_id` or `look.bubble_icon_media_id`. Visitors fetch them, unsigned, from the public routes `/media/{public_id}/logo` and `/media/{public_id}/bubble-icon`. |
 | GET | `/media/{media_id}` | image bytes for dashboard preview (`nosniff`, no SVG ever) |
 
 Bots are disabled, not deleted, in v1.
@@ -206,11 +209,11 @@ type Source = {
 | Method | Path | Notes |
 |---|---|---|
 | GET | `/bots/{id}/sources` | `Page<Source>` with live status |
-| POST | `/bots/{id}/sources/files` | multipart, field `files` (1-10 files). Each max 25 MB; allowed: PDF, DOCX, PPTX, XLSX, CSV, TXT, MD, HTML, PNG, JPG, WEBP, TIFF. Type is checked by extension **and** file signature. -> `202 { items: Source[] }` |
+| POST | `/bots/{id}/sources/files` | multipart, field `files` (1-10 files). Each max 25 MB; allowed: PDF, DOCX, PPTX, XLSX, CSV, TXT, MD, HTML, PNG, JPG, WEBP, TIFF. Type is checked by extension **and** file signature. Each file is written under `MEDIA_DIR` and recorded as a `media` row of kind `source_file` (migration `0002`); the source's `settings.media_id` names it, and that is the only way the worker finds an upload. The source is then queued with `IngestionQueue.enqueue_source`. -> `202 { items: Source[] }` |
 | POST | `/bots/{id}/sources/urls` | `{ url; crawl?: { max_depth (0-5); max_pages (1-500); use_sitemap; recrawl_every_hours } }`; no `crawl` = single page. http/https only; private addresses are refused by the worker (source fails with a reason). -> `202 Source` |
 | GET | `/sources/{id}` | `Source` |
-| POST | `/sources/{id}/reingest` | `202 Source` (status back to `queued`) |
-| DELETE | `/sources/{id}` | deletes chunks and images too -> `204` |
+| POST | `/sources/{id}/reingest` | `202 Source`. `IngestionQueue.enqueue_source` sets the status back to `queued` and queues the job once, however often it is called (`404` for an unknown source) |
+| DELETE | `/sources/{id}` | deletes chunks, images and the stored upload (`source_file` media row and file) too -> `204` |
 
 ### Chunk and image browser, review queue
 
@@ -230,9 +233,9 @@ type KImage = { id: UUID; source_id: UUID; url: string; caption: string | null;
 | GET | `/bots/{id}/images` | filters `state`, `source_id`; `Page<KImage>` |
 | GET | `/images/{image_id}/file` | image bytes (admin preview) |
 | GET | `/bots/{id}/review` | held items, oldest first: `Page<{ type: "chunk"\|"image"; item: Chunk \| KImage }>`; `?type=` filter |
-| POST | `/bots/{id}/review/decisions` | `{ items: { type: "chunk"\|"image"; id: UUID }[] (1-500); action: "approve"\|"exclude" }` -> `{ updated: number; missing: UUID[] }` |
-| PATCH | `/chunks/{id}` , `/images/{id}` | `{ state: ItemState }` (also lets an admin re-include an excluded item) |
-| POST | `/bots/{id}/retrieval-preview` | test-a-question; `{ question (1-500); top_k? (1-20, default 6) }` -> `{ passages: { chunk: Chunk; score: number; rank_vector: number\|null; rank_text: number\|null }[]; images: KImage[] }`. Only `approved` items, exactly as the bot would see them. |
+| POST | `/bots/{id}/review/decisions` | `{ items: { type: "chunk"\|"image"; id: UUID }[] (1-500); action: "approve"\|"exclude" }` -> `{ updated: number; missing: UUID[] }`. When anything changed, the bot's topic summary is rebuilt (`scb_core.knowledge.topics.TopicSummaryStore`). Sources whose held items are all resolved settle to `ready`. |
+| PATCH | `/chunks/{id}` , `/images/{id}` | `{ state: ItemState }` (also lets an admin re-include an excluded item). Rebuilds the bot's topic summary |
+| POST | `/bots/{id}/retrieval-preview` | test-a-question; `{ question (1-500); top_k? (1-20, default 6) }` -> `{ passages: { chunk: Chunk; score: number; rank_vector: number\|null; rank_text: number\|null }[]; images: KImage[] }`. It calls the bot's own retriever (`KnowledgeRetriever`, the one the answer pipeline uses): hybrid search, approved items only. `rank_vector` and `rank_text` are the passage's places (from 1) in the two lists before fusion, `null` when it was not in that list. No model is called. |
 
 ## 5. Requests log
 
@@ -241,12 +244,17 @@ type RequestRow = {
   id: number; at: string; bot_id: UUID | null; bot_name: string | null;
   session_id: string | null; ip: string | null; ip_hash: string; country: string | null;
   kind: "chat" | "security"; label: ReplyLabel | null; event: string | null;
-  message: string | null; reply: string | null; outcome: string; score_delta: number;
-  details: Record<string, unknown>;          // searches, cited passages, images, checks, language
+  message: string | null; reply: string | null;
+  outcome: string;   // chat rows: "answered" (a reply was sent; see label). security rows: the public
+                     // error code, e.g. reverify, slow_down, blocked, unavailable, bad_request
+  score_delta: number;
+  details: Record<string, unknown>;          // small, safe facts: request_id, reason, method, path, seq ...
   usage: StageUsage[];                       // empty in list view; filled in detail view
   totals: { input_tokens: number; output_tokens: number; cost_usd: string; latency_ms: number };
 };
-type StageUsage = { stage: StageName; provider_kind: ProviderKind; model_name: string;
+// provider_kind is "none" when the stage ended without any model (guard paths such as
+// pleasantries and rule-based refusals) and "local" for the on-box query embedding.
+type StageUsage = { stage: StageName; provider_kind: ProviderKind | "none" | "local"; model_name: string;
   input_tokens: number; output_tokens: number; cache_read_tokens: number;
   cache_write_tokens: number; model_requests: number; tool_calls: number;
   cost_usd: string; latency_ms: number; is_test: boolean };
@@ -285,7 +293,9 @@ type Exemption = { id: UUID; network: string; note: string; created_by: UUID | n
 ## 7. Providers and prices
 
 Credentials are **write-only**. They are sealed before they reach Postgres and are never
-returned, logged, or echoed in errors.
+returned, logged, or echoed in errors. The admin API seals them with core's single
+`ProviderCredentialSealer` (JSON bound to the provider row id), the same class the model layer
+uses to open them, so the field names above are exactly what `ModelFactory` reads.
 
 ```ts
 type Provider = { id: UUID; name: string; kind: ProviderKind; base_url: string | null;
@@ -303,7 +313,7 @@ type ProviderCredentials = Record<string, string>;
 | POST | `/providers` | `{ name; kind; base_url?; credentials: ProviderCredentials; enabled? }` -> `201 Provider`. `base_url` required for `ollama`/`openai_compatible`; must be http(s). |
 | PATCH | `/providers/{id}` | `{ name?; base_url?; enabled?; credentials? }`; `credentials`, when present, replaces the stored set whole |
 | DELETE | `/providers/{id}` | `409` while a bot uses it; else `204` |
-| POST | `/providers/{id}/test` | one tiny live call -> `{ ok: boolean; latency_ms: number; detail: string \| null }` (detail is a short, secret-free reason) |
+| POST | `/providers/{id}/test` | one tiny live call through `ModelFactory` (`ModelProbe`) -> `{ ok: boolean; latency_ms: number; detail: string \| null }`. The model is one a bot already uses with this provider, else a small default for the kind (none for `ollama` and `openai_compatible`: then `ok: false` and "Choose a model for this provider on a bot first."). On success `detail` is the model name, plus " (can't turn thinking off)" when that model is refused in single-pass mode. On failure `detail` is `model: ErrorType` only, never the provider's message, so no secret can leak. |
 
 ```ts
 type Price = { id: UUID; provider_kind: ProviderKind; model_name: string;
@@ -316,7 +326,7 @@ type Price = { id: UUID; provider_kind: ProviderKind; model_name: string;
 | GET | `/prices` | filters `provider_kind`, `q`; `Page<Price>` |
 | PUT | `/prices` | upsert by `(provider_kind, model_name)`; body is `Price` minus `id`/`source`; result has `source: "manual"` |
 | DELETE | `/prices/{id}` | `204` |
-| POST | `/prices/import-defaults` | pulls the built-in price data (the one Pydantic AI uses) without overwriting `manual` rows -> `{ added: number; updated: number; kept_manual: number }` |
+| POST | `/prices/import-defaults` | copies the `genai-prices` catalog (the data Pydantic AI uses) for every provider kind into the table as `default` rows, without overwriting `manual` rows -> `{ added: number; updated: number; kept_manual: number }`. Unknown cache prices are stored as 0, which means "not set" |
 
 ## 8. Settings
 
@@ -329,7 +339,7 @@ type Settings = {
     permanent_flag_after: number; permanent_flag_window_days: number;
   };
   answer_mode: "single_pass" | "two_pass";
-  test_spend_cap_usd: string;
+  test_spend_cap_usd: string;                  // 1.00 until an admin saves another value
   defaults: { limits: BotConfig["limits"] };   // applied to newly created bots
   environment: {                                // read-only, from env; never secret values
     chat_domain: string; retention_days: number;
@@ -377,8 +387,11 @@ type Overview = {
 
 ## 11. Model playground and test sets
 
-Runs go through the real pipeline in test mode (gateway checks skipped). Test usage is
-stored with `is_test=true` and counts against `test_spend_cap_usd`, never a bot's cap.
+Runs go through the real pipeline in test mode (gateway checks skipped), built from the same
+`AnswerPipelineAssembly` as the public app. Test usage is stored with `is_test=true` (and, for test
+runs, tied to the result row) and counts against `test_spend_cap_usd`, shared by all bots, never a
+bot's cap. The cap is checked before every run and every test case. `overrides.answer` also drops the
+bot's fallback model for that run.
 
 ```ts
 type Overrides = { answer?: ModelRef | null; judge?: ModelRef | null };
@@ -422,15 +435,16 @@ type TestRunResult = { id: UUID; test_case_id: UUID | null; question: string; re
 | PATCH / DELETE | `/test-sets/{id}` | rename `{ name }` / delete with cases and runs |
 | GET / POST | `/test-sets/{id}/cases` | list / create `TestCase` minus ids (max 200 per set) |
 | PATCH / DELETE | `/test-cases/{id}` | partial update / delete |
-| POST | `/test-sets/{id}/runs` | `{ overrides?: Overrides }` -> `202 TestRun`; runs in the background; stops early if the test cap is reached (status `failed`, partial results kept) |
+| POST | `/test-sets/{id}/runs` | `{ overrides?: Overrides }` -> `202 TestRun`. Runs in the background inside the admin process, one case after another (`queued` -> `running` -> `done`). Totals are saved after every case. A run ends `failed` (partial results kept) when the test cap is reached or something breaks, and also when the admin app shuts down while it is going. `cancel` ends it as `cancelled`. A case passes when its `expected` outcome matches the reply label and the `must_mention` / `must_not_mention` phrases check out (case-insensitive). |
 | GET | `/test-runs` | filters `test_set_id`, `bot_id`; `Page<TestRun>` |
 | GET | `/test-runs/{id}` | `TestRun & { results: TestRunResult[] }`. Poll every 2-3 s while `queued`/`running` with `?include_results=false` (a single cheap row, `results: []`); fetch once with results when `done`. |
 | POST | `/test-runs/{id}/cancel` | `TestRun` |
 
 ## 12. Cost analysis
 
-Prices come from the price table. Unknown-priced models cost `0` and are listed in
-`unpriced_models`.
+Prices come from the price table, then the built-in `genai-prices` catalog (the same lookup the
+pipeline uses when it records spend). A model in neither costs `0`. `unpriced_models` lists models
+used that have no row in the price table.
 
 ### `GET /cost/actual`
 Query: `group_by=bot|day|stage|model|outcome` (required), `from`, `to` (default last 30
@@ -458,7 +472,10 @@ no request row). `abuse_share` is the share of spend on injection and abusive me
 Per-stage averages for the calculator, with where they came from:
 `{ stages: { stage: StageName; input_tokens: number; output_tokens: number;
 cache_read_tokens: number; model_requests: number; source: "traffic"|"tests"|"none";
-samples: number }[] }`. Traffic is used when `samples >= 50`, else test runs, else `none`.
+samples: number }[] }`. Only stage rows that made a model request count. Token figures are
+averages **per model request** (summed tokens divided by summed requests), and `model_requests` is
+the average number of requests per stage run (`samples` runs). That is exactly what the calculator
+multiplies. Traffic is used when `samples >= 50`, else test runs, else `none`.
 
 ### `POST /cost/calculator`
 
@@ -487,8 +504,12 @@ type CalculatorResponse = {
 };
 ```
 
-Month is 30 days. Answered and refused messages run every configured stage (a `null`
-stage is skipped); `blocked` and `pleasantry` messages never reach a model and cost nothing.
+Month is 30 days. The calculator is `scb_core.pipeline.CostCalculator`, the only cost estimator in
+the code base. Answered and refused messages make the answer call. The judge runs only on answered
+messages, and the calculator assumes it runs on every one of them, so the judge share is an upper
+bound. A `null` stage is skipped. Cost of a stage run is the price of one request times
+`model_requests`. `blocked` and `pleasantry` messages never reach a model and cost nothing. A setup
+that names a provider that does not exist is refused with `422` (`fields` path `body.setups`).
 
 ## 13. OpenAPI
 
