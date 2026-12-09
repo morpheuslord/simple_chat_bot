@@ -1,0 +1,64 @@
+# syntax=docker/dockerfile:1.7
+# Build context is the repository root:  docker build -f api/Dockerfile .
+
+# ---- 1. widget + loader bundle ----
+FROM node:22-alpine AS widget
+WORKDIR /build/widget
+COPY widget/package.json widget/package-lock.json ./
+RUN npm ci
+COPY widget/ ./
+RUN npm run build
+
+# ---- 2. Python environment (workspace package, non-editable, locked) ----
+FROM python:3.12-slim AS builder
+COPY --from=ghcr.io/astral-sh/uv:0.5 /uv /usr/local/bin/uv
+ENV UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy \
+    UV_PYTHON_DOWNLOADS=never \
+    UV_PROJECT_ENVIRONMENT=/opt/venv
+WORKDIR /src
+COPY pyproject.toml uv.lock ./
+COPY core/ core/
+COPY api/ api/
+COPY worker/pyproject.toml worker/pyproject.toml
+# The CPU-only torch index is configured in the workspace pyproject.
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen --package scb-api --no-dev --no-editable
+
+# Widget bundle, placed where the next stage copies it into the package.
+COPY --from=widget /build/widget/dist/widget.js /build/widget/dist/widget.css /opt/static/widget/
+COPY --from=widget /build/widget/dist/loader.js /opt/static/loader.js
+
+# Embedding model baked in so the runtime stays offline.
+ENV HF_HOME=/opt/hf
+RUN /opt/venv/bin/python -c "from huggingface_hub import snapshot_download; snapshot_download('BAAI/bge-small-en-v1.5')"
+
+# ---- 3. runtime ----
+FROM python:3.12-slim AS runtime
+RUN groupadd --system --gid 10001 app \
+    && useradd --system --uid 10001 --gid app --home-dir /home/app --create-home --shell /usr/sbin/nologin app \
+    && mkdir -p /data/media \
+    && chown app:app /data/media
+COPY --from=builder /opt/venv /opt/venv
+COPY --from=builder /opt/hf /opt/hf
+COPY --from=builder /opt/static /opt/static
+ENV PATH="/opt/venv/bin:$PATH" \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    HF_HOME=/opt/hf \
+    HF_HUB_OFFLINE=1 \
+    MEDIA_DIR=/data/media
+
+# Copy the widget bundle into the installed package's static folder.
+RUN SITE="$(python -c 'import pathlib, scb_api; print(pathlib.Path(scb_api.__file__).parent)')" \
+    && mkdir -p "$SITE/static" \
+    && cp -r /opt/static/. "$SITE/static/" \
+    && rm -rf /opt/static
+
+USER app
+WORKDIR /home/app
+EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=5s --start-period=40s --retries=3 \
+    CMD ["scb-api", "healthcheck", "--port", "8080"]
+ENTRYPOINT ["scb-api"]
+CMD ["serve", "public", "--host", "0.0.0.0", "--port", "8080"]
