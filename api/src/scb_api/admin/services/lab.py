@@ -286,9 +286,9 @@ class BanAdminFacade:
     async def permanent_review(self, page: PageParams) -> Page[BanOut]:
         return await self._reader.permanent_review(page)
 
-    async def confirm_permanent(self, ban_id: UUID) -> BanOut:
+    async def confirm_permanent(self, ban_id: UUID, admin_id: UUID) -> BanOut:
         await self._reader.get(ban_id)
-        await self._actions.confirm_permanent(ban_id)
+        await self._actions.confirm_permanent(ban_id, admin_id)
         return await self._reader.get(ban_id)
 
     async def dismiss_flag(self, ban_id: UUID) -> BanOut:

@@ -150,7 +150,8 @@ class BanRoutes(RouteGroup):
         return ban
 
     async def confirm(self, ban_id: UUID, request: Request) -> BanOut:
-        ban = await self._bans.confirm_permanent(ban_id)
+        admin: AdminRecord = request.state.admin
+        ban = await self._bans.confirm_permanent(ban_id, admin.id)
         await self._audit.record(
             request, "ban.confirm_permanent", ban_id=ban_id, network=ban.network
         )

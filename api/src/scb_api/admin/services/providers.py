@@ -21,7 +21,6 @@ from ..ports import Clock, ProviderProbe
 from ..schemas.common import Page, PageParams
 from ..schemas.providers import (
     EnvironmentInfo,
-    GatewayPolicy,
     ImportDefaultsOut,
     PriceOut,
     PriceUpsert,
@@ -35,6 +34,7 @@ from ..schemas.providers import (
     SettingsPatch,
 )
 from .paging import OffsetPager
+from .policy import PolicyMapper
 
 
 class SqlProviderService:
@@ -262,7 +262,7 @@ class SqlSettingsService:
                 )
             }
         return SettingsOut(
-            gateway_policy=GatewayPolicy.model_validate(rows.get("gateway_policy", {})),
+            gateway_policy=PolicyMapper.to_form(rows.get("gateway_policy")),
             answer_mode=rows.get("answer_mode", "single_pass"),
             test_spend_cap_usd=Decimal(str(rows.get("test_spend_cap_usd", "1.00"))),
             defaults=SettingsDefaults.model_validate(rows.get("defaults", {})),
@@ -272,7 +272,11 @@ class SqlSettingsService:
     async def patch(self, body: SettingsPatch) -> SettingsOut:
         values: dict[str, Any] = {}
         if body.gateway_policy is not None:
-            values["gateway_policy"] = body.gateway_policy.model_dump(mode="json")
+            async with self._db.session() as s:
+                row = await s.get(SettingEntry, "gateway_policy")
+            values["gateway_policy"] = PolicyMapper.to_stored(
+                row.value if row else None, body.gateway_policy
+            )
         if body.answer_mode is not None:
             values["answer_mode"] = body.answer_mode
         if body.test_spend_cap_usd is not None:

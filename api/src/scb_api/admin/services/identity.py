@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-import hashlib
-import hmac
 from datetime import datetime
 from ipaddress import ip_address
 from typing import Any
 from uuid import UUID, uuid4
 
-from scb_core.crypto import KeyDerivation
+from scb_core.abuse import IdentityResolver, InvalidClientAddress
 from scb_core.db import Database
 from scb_core.db.enums import RequestKind
 from scb_core.db.models import Admin, AdminSession, RequestRecord
@@ -174,15 +172,18 @@ class RedisEphemeralStore:
 
 
 class AdminIpHasher:
-    """Keyed hash of an address, so the audit log never needs the raw value to group by it."""
+    """Hashes an address the same way the gateway does, so one address groups across logs."""
 
-    LABEL = "scb/admin/audit-ip/v1"
-
-    def __init__(self, keys: KeyDerivation) -> None:
-        self._key = keys.derive(self.LABEL)
+    def __init__(self, resolver: IdentityResolver) -> None:
+        self._resolver = resolver
 
     def hash(self, ip: str | None) -> str:
-        return hmac.new(self._key, (ip or "none").encode(), hashlib.sha256).hexdigest()
+        if ip is None:
+            return ""
+        try:
+            return self._resolver.hash_network(self._resolver.network_of(ip))
+        except InvalidClientAddress:
+            return ""
 
 
 class SqlAuditSink:

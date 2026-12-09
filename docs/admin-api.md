@@ -272,14 +272,14 @@ type Exemption = { id: UUID; network: string; note: string; created_by: UUID | n
 | Method | Path | Notes |
 |---|---|---|
 | GET | `/bans` | `status=active\|past\|all` (default active), `scope`, `bot_id`; `Page<Ban>` |
-| POST | `/bans` | manual ban `{ network (IP or CIDR); scope?: "install"; bot_id?; reason; duration_hours?: number \| null (null = until lifted) }` -> `201 Ban`. Refuses networks wider than /16 (v4) or /48 (v6). |
+| POST | `/bans` | manual ban `{ network (IP or CIDR); scope?: "install"; bot_id?; reason; duration_hours?: number \| null (null = until lifted) }` -> `201 Ban`. `422` for networks wider than /16 (v4) or /48 (v6), or when `scope` and `bot_id` disagree (a bot ban needs `bot_id`; an install ban must not have one). Goes through the gateway ban service, so it applies on the next visitor request. |
 | POST | `/bans/{id}/lift` | `Ban` (unban) |
 | GET | `/bans/permanent-review` | bans with `flagged_for_permanent` and not yet confirmed: `Page<Ban>` |
 | POST | `/bans/{id}/confirm-permanent` | `Ban` (kind becomes `permanent`) |
 | POST | `/bans/{id}/dismiss-flag` | `Ban` |
-| GET | `/scores/{ip_hash}` | score history for an address: `{ ip_hash; current_score: number; events: RequestRow[] }` (security events, newest 200) |
+| GET | `/scores/{ip_hash}` | score history for an address (`current_score` is the gateway's live decayed score): `{ ip_hash; current_score: number; events: RequestRow[] }` (security events, newest 200) |
 | GET | `/exemptions` | `Page<Exemption>` |
-| POST | `/exemptions` | `{ network; note }` -> `201 Exemption` (`409` if present) |
+| POST | `/exemptions` | `{ network; note }` -> `201 Exemption` (`409` if present, `422` for networks wider than /16 or /48) |
 | DELETE | `/exemptions/{id}` | `204` |
 
 ## 7. Providers and prices
@@ -370,7 +370,8 @@ type Overview = {
            cap_usd: string }[] };
   pending: { held_items: number; permanent_review: number; failed_sources: number };
 };
-// verifications = security rows with event "verified"; blocks = security rows with outcome "blocked".
+// verifications = distinct chat sessions in the bucket (successful verifications are not logged
+// one by one, so this is a lower bound); blocks = security rows with outcome "blocked".
 // deflected = off_topic + sensitive; blocked totals count the security blocks.
 ```
 

@@ -8,7 +8,9 @@ from uuid import uuid4
 
 import pytest
 from scb_api.admin.errors import Conflict
+from scb_api.admin.runtime import AdminRuntime
 from scb_api.admin.services.identity import AdminIpHasher, SqlAuditSink
+from scb_core.abuse import IdentityResolver
 from scb_core.crypto import DecryptionError
 from scb_core.db.models import Admin, AdminSession, RequestRecord
 from sqlalchemy import select
@@ -121,7 +123,7 @@ async def test_audit_rows_are_security_requests_without_secrets(admin: RealHarne
         r.kind.value == "security" and r.outcome == "ok" and r.score_delta == 0 for r in rows
     )
     assert "sk-HIDDEN-KEY-123" not in str([r.details for r in rows])
-    assert all(len(r.ip_hash) == 64 for r in rows)
+    assert all(len(r.ip_hash) == 32 for r in rows)
     assert rows[1].details["admin_id"] and rows[1].bot_id is not None
 
 
@@ -134,7 +136,10 @@ async def test_failed_logins_are_audited_without_the_email(real: RealHarness):
 
 
 async def test_the_audit_sink_refuses_names_that_do_not_fit(real: RealHarness):
-    sink = SqlAuditSink(real.database, AdminIpHasher(real.runtime._keys))
+    sink = SqlAuditSink(
+        real.database,
+        AdminIpHasher(IdentityResolver(real.runtime._keys.derive(AdminRuntime.IP_HASH_LABEL))),
+    )
     with pytest.raises(ValueError):
         await sink.write(event="admin." + "x" * 40, admin_id=None, ip=None, bot_id=None, details={})
     await sink.write(
@@ -153,7 +158,10 @@ def test_every_audit_event_name_fits_the_column():
     )
 
 
-async def test_ip_hash_is_keyed_and_stable(real: RealHarness):
-    hasher = AdminIpHasher(real.runtime._keys)
-    assert hasher.hash("1.2.3.4") == hasher.hash("1.2.3.4") != hasher.hash("1.2.3.5")
-    assert "1.2.3.4" not in hasher.hash("1.2.3.4")
+async def test_ip_hash_matches_the_gateways(real: RealHarness):
+    resolver = IdentityResolver(real.runtime._keys.derive(AdminRuntime.IP_HASH_LABEL))
+    hasher = AdminIpHasher(resolver)
+    visitor = resolver.resolve(["1.2.3.4"])
+    assert hasher.hash("1.2.3.4") == visitor.ip_hash != hasher.hash("1.2.3.5")
+    assert hasher.hash("2001:db8::1") == hasher.hash("2001:db8::2")  # same /64
+    assert hasher.hash(None) == "" and hasher.hash("not an address") == ""

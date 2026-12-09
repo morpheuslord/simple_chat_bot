@@ -8,6 +8,7 @@ from decimal import Decimal
 from typing import Any, ClassVar, cast
 from uuid import UUID
 
+from scb_core.abuse import ScoreKeeper
 from scb_core.db import Database
 from scb_core.db.enums import BanKind, BanScope, ItemState, RequestKind, SourceStatus, UsageStage
 from scb_core.db.models import (
@@ -41,7 +42,6 @@ from ..schemas.lab import (
 )
 from ..schemas.providers import (
     BotSpend,
-    GatewayPolicy,
     OverviewBucket,
     OverviewOut,
     OverviewPending,
@@ -59,6 +59,7 @@ from ..schemas.security import (
 )
 from .estimator import CostEstimator
 from .paging import OffsetPager
+from .policy import PolicyMapper
 
 # Which request labels count as which outcome in the cost analysis.
 OUTCOME_LABELS: dict[str, tuple[str, ...]] = {
@@ -74,9 +75,10 @@ class SqlRequestLogService:
 
     HISTORY_LIMIT = 200
 
-    def __init__(self, database: Database, clock: Clock) -> None:
+    def __init__(self, database: Database, clock: Clock, scores: ScoreKeeper) -> None:
         self._db = database
         self._clock = clock
+        self._scores = scores
 
     @staticmethod
     def _usage(row: StageUsage) -> StageUsageOut:
@@ -217,7 +219,6 @@ class SqlRequestLogService:
         return self._row(record, name, [self._usage(u) for u in usage], totals)
 
     async def score_history(self, ip_hash: str) -> ScoreHistoryOut:
-        now = self._clock.now()
         async with self._db.session() as s:
             events = list(
                 (
@@ -235,13 +236,10 @@ class SqlRequestLogService:
                 ).all()
             )
             policy = await s.get(SettingEntry, "gateway_policy")
-        half_life = GatewayPolicy.model_validate(
-            policy.value if policy else {}
-        ).score_half_life_minutes
-        score = sum(
-            r.score_delta * 0.5 ** (max(0.0, (now - r.at).total_seconds()) / 60 / half_life)
-            for r, _ in events
+        half_life_s = (
+            PolicyMapper.to_form(policy.value if policy else None).score_half_life_minutes * 60
         )
+        score = await self._scores.current(ip_hash, half_life_s)
         return ScoreHistoryOut(
             ip_hash=ip_hash,
             current_score=round(score, 2),
@@ -276,18 +274,33 @@ class SqlOverviewService:
                         bucket,
                         R.kind,
                         R.label,
-                        R.event,
                         R.outcome,
                         func.count(),
                     )
                     .where(*scope)
-                    .group_by(bucket, R.kind, R.label, R.event, R.outcome)
+                    .group_by(bucket, R.kind, R.label, R.outcome)
                     .order_by(bucket)
                 )
             ).all()
+            # Successful verifications are not logged one by one, so count the
+            # distinct sessions that sent a message (a lower bound).
+            chats = and_(*scope, R.kind == RequestKind.CHAT, R.session_id.is_not(None))
+            sessions = await s.execute(
+                select(bucket, func.count(func.distinct(R.session_id)))
+                .where(chats)
+                .group_by(bucket)
+            )
+            per_bucket: dict[datetime, int] = {at: int(n) for at, n in sessions.all()}
+            total_sessions = await s.scalar(
+                select(func.count(func.distinct(R.session_id))).where(chats)
+            )
             spend = await self._spend(s, now, bot_id)
             pending = await self._pending(s, bot_id)
-        return self._assemble(range_, rows, spend, pending)
+        out = self._assemble(range_, rows, spend, pending)
+        for b in out.series:
+            b.verifications = int(per_bucket.get(datetime.fromisoformat(b.bucket), 0))
+        out.totals.verifications = int(total_sessions or 0)
+        return out
 
     @staticmethod
     def _assemble(
@@ -295,7 +308,7 @@ class SqlOverviewService:
     ) -> OverviewOut:
         buckets: dict[datetime, OverviewBucket] = {}
         totals = dict(messages=0, answered=0, deflected=0, blocked=0, verifications=0)
-        for at, kind, label, event, outcome, count in rows:
+        for at, kind, label, outcome, count in rows:
             b = buckets.setdefault(
                 at, OverviewBucket(bucket=at.isoformat(), by_label={}, verifications=0, blocks=0)
             )
@@ -306,9 +319,6 @@ class SqlOverviewService:
                 totals["answered"] += count if label == "answered" else 0
                 totals["deflected"] += count if label in OUTCOME_LABELS["deflected"] else 0
             else:
-                if event == "verified":
-                    b.verifications += count
-                    totals["verifications"] += count
                 if outcome == "blocked":
                     b.blocks += count
                     totals["blocked"] += count
