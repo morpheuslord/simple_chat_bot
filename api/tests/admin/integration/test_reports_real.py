@@ -403,6 +403,21 @@ class TestCost:
         assert traffic["answer"]["source"] == "traffic" and traffic["answer"]["input_tokens"] == 900
         assert traffic["answer"]["samples"] == 50 and traffic["judge"]["source"] == "none"
 
+    async def test_token_averages_are_per_model_request(
+        self, admin: RealHarness, bot: BotView
+    ) -> None:
+        """Rows without a model request (guard paths) are left out; tokens are divided by
+        the requests behind them, which is what the calculator multiplies back."""
+        await add_usage(admin, bot, None, is_test=True, input_tokens=0, model_requests=0)
+        await add_usage(
+            admin, bot, None, is_test=True, input_tokens=800, output_tokens=80, model_requests=2
+        )
+        await add_usage(admin, bot, None, is_test=True, input_tokens=400, output_tokens=40)
+        stages = {s["stage"]: s for s in (await admin.get("/cost/token-averages")).json()["stages"]}
+        answer = stages["answer"]
+        assert (answer["samples"], answer["input_tokens"], answer["output_tokens"]) == (2, 400, 40)
+        assert answer["model_requests"] == 1.5
+
     async def test_calculator(self, admin: RealHarness) -> None:
         provider = (
             await admin.post(
@@ -420,7 +435,7 @@ class TestCost:
             },
         )
         tokens = {"input_tokens": 1000, "output_tokens": 500}
-        body = {
+        body: dict[str, Any] = {
             "conversations_per_day": 100,
             "messages_per_conversation": 4,
             "outcome_mix": {"answered": 0.5, "refused": 0.25, "pleasantry": 0.15, "blocked": 0.1},
@@ -437,22 +452,57 @@ class TestCost:
             "daily_cap_usd": "1.00",
         }
         out = (await admin.post("/cost/calculator", json=body)).json()["setups"]
+        assert [s["label"] for s in out] == ["both", "answer only", "unpriced", "nothing"]
         both, only, unpriced, nothing = out
-        # answer call: (1000*1 + 500*2)/1e6 = 0.002; judge: (500*1 + 50*2)/1e6 = 0.0006
+        # answer call: (1000*1 + 500*2)/1e6 = 0.002; judge: (500*1 + 50*2)/1e6 = 0.0006.
+        # Answered and refused messages make the answer call; only answered ones are judged:
+        # 0.75 * 0.002 + 0.5 * 0.0006 = 0.0018 per message.
+        assert [s["stage"] for s in both["per_stage"]] == ["answer", "judge"]
+        assert [s["model_name"] for s in both["per_stage"]] == ["gpt-x", "gpt-x"]
         assert Decimal(both["per_stage"][0]["cost_per_call_usd"]) == Decimal("0.002")
         assert Decimal(both["per_stage"][1]["cost_per_call_usd"]) == Decimal("0.0006")
-        assert Decimal(both["cost_per_message_usd"]) == Decimal("0.0026") * Decimal("0.75")
-        assert (
-            Decimal(both["cost_per_conversation_usd"]) == Decimal(both["cost_per_message_usd"]) * 4
-        )
-        assert Decimal(both["cost_per_month_usd"]) == Decimal(both["cost_per_day_usd"]) * 30
-        assert both["conversations_per_day_at_cap"] == pytest.approx(
-            1.0 / float(both["cost_per_conversation_usd"])
-        )
-        assert sum(s["share"] for s in both["per_stage"]) == pytest.approx(1.0)
-        assert Decimal(only["cost_per_message_usd"]) < Decimal(both["cost_per_message_usd"])
-        assert unpriced["unpriced"] == ["mystery"] and Decimal(unpriced["cost_per_day_usd"]) == 0
+        assert Decimal(both["cost_per_message_usd"]) == Decimal("0.0018")
+        assert Decimal(both["cost_per_conversation_usd"]) == Decimal("0.0072")
+        assert Decimal(both["cost_per_day_usd"]) == Decimal("0.72")
+        assert Decimal(both["cost_per_month_usd"]) == Decimal("21.6")
+        assert both["conversations_per_day_at_cap"] == 138  # floor(1.00 / 0.0072)
+        assert [s["share"] for s in both["per_stage"]] == [0.8333, 0.1667]
+        assert Decimal(only["cost_per_message_usd"]) == Decimal("0.0015")
+        assert [s["stage"] for s in only["per_stage"]] == ["answer"]
+        assert unpriced["unpriced"] == ["openai:mystery"]
+        assert Decimal(unpriced["cost_per_day_usd"]) == 0
         assert nothing["per_stage"] == [] and nothing["conversations_per_day_at_cap"] is None
+
+        # Two model requests per answer call (an output retry) doubles that stage.
+        retried = {**body, "setups": body["setups"][1:2]}
+        retried["stage_tokens"] = {
+            **body["stage_tokens"],
+            "answer": {**tokens, "model_requests": 2},
+        }
+        twice = (await admin.post("/cost/calculator", json=retried)).json()["setups"][0]
+        assert Decimal(twice["cost_per_message_usd"]) == Decimal("0.003")
+
+    async def test_calculator_refuses_unknown_providers(self, admin: RealHarness) -> None:
+        ghost = {"provider_id": "00000000-0000-4000-8000-000000000000", "model_name": "m"}
+        body = {
+            "conversations_per_day": 1,
+            "messages_per_conversation": 1,
+            "outcome_mix": {"answered": 1, "refused": 0, "pleasantry": 0, "blocked": 0},
+            "setups": [{"label": "x", "models": {"answer": ghost}}],
+            "stage_tokens": {
+                "answer": {"input_tokens": 1, "output_tokens": 1},
+                "judge": {"input_tokens": 1, "output_tokens": 1},
+            },
+        }
+        r = await admin.post("/cost/calculator", json=body)
+        assert r.status_code == 422 and r.json()["error"]["fields"][0]["path"] == "body.setups"
+        for mix in (
+            {"answered": 0.5, "refused": 0, "pleasantry": 0, "blocked": 0},
+            {"answered": 2, "refused": -1, "pleasantry": 0, "blocked": 0},
+        ):
+            assert (
+                await admin.post("/cost/calculator", json={**body, "outcome_mix": mix})
+            ).status_code == 422
 
     async def test_calculator_zero_traffic_and_no_cap(self, admin: RealHarness) -> None:
         body = {
