@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-import hashlib
-import math
-import re
 from uuid import UUID, uuid4
 
 import pytest
+from pydantic_ai import Embedder
 from scb_core.db import Database
 from scb_core.db.enums import ItemState, MediaKind, SourceKind
 from scb_core.db.models import (
@@ -18,31 +16,11 @@ from scb_core.db.models import (
     KnowledgeSource,
     Media,
 )
+from scb_core.knowledge.embedding import KnowledgeEmbedder
 from scb_core.knowledge.retrieval import KnowledgeRetriever
-from scb_core.testing import BotFactory
+from scb_core.testing import BotFactory, HashEmbeddingModel
 
-
-class WordHashEmbedder:
-    """384-dim bag-of-words vectors: shared words mean nearby vectors."""
-
-    def __init__(self) -> None:
-        self.fail = False
-        self.queries: list[str] = []
-
-    async def embed_query(self, text: str) -> list[float]:
-        self.queries.append(text)
-        if self.fail:
-            raise RuntimeError("model missing")
-        return self.vector(text)
-
-    @staticmethod
-    def vector(text: str) -> list[float]:
-        vec = [0.0] * 384
-        for word in re.findall(r"[a-z0-9]+", text.lower()):
-            if len(word) > 2:
-                vec[int(hashlib.sha256(word.encode()).hexdigest(), 16) % 384] += 1.0
-        norm = math.sqrt(sum(v * v for v in vec)) or 1.0
-        return [v / norm for v in vec]
+VECTORS = HashEmbeddingModel()
 
 
 class Seeder:
@@ -74,7 +52,7 @@ class Seeder:
                 headings=headings or [],
                 location={"page": 1},
                 state=state,
-                embedding=WordHashEmbedder.vector(text) if embed else None,
+                embedding=VECTORS.vector(text) if embed else None,
             )
             session.add(chunk)
             await session.commit()
@@ -108,13 +86,13 @@ def seeder(database: Database) -> Seeder:
 
 
 @pytest.fixture
-def embedder() -> WordHashEmbedder:
-    return WordHashEmbedder()
+def embedding_model() -> HashEmbeddingModel:
+    return HashEmbeddingModel()
 
 
 @pytest.fixture
-def retriever(database: Database, embedder: WordHashEmbedder) -> KnowledgeRetriever:
-    return KnowledgeRetriever(database, embedder)
+def retriever(database: Database, embedding_model: HashEmbeddingModel) -> KnowledgeRetriever:
+    return KnowledgeRetriever(database, KnowledgeEmbedder(Embedder(embedding_model)))
 
 
 async def test_finds_the_relevant_approved_chunk_with_images(
@@ -172,12 +150,12 @@ async def test_text_search_alone_works_when_embedding_fails(
     retriever: KnowledgeRetriever,
     seeder: Seeder,
     bot_factory: BotFactory,
-    embedder: WordHashEmbedder,
+    embedding_model: HashEmbeddingModel,
 ) -> None:
     bot = await bot_factory()
     source = await seeder.source(bot.id)
     target = await seeder.chunk(bot.id, source, "Single sign-on works with Okta and Azure AD.")
-    embedder.fail = True
+    embedding_model.fail = True
     result = await retriever.retrieve(bot.id, "does it support Okta?")
     assert [p.id for p in result.passages] == [target]
 

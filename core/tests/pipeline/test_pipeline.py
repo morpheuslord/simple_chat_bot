@@ -21,8 +21,9 @@ from scb_core.db.enums import UsageStage
 from scb_core.pipeline.agents import CallBudget
 from scb_core.pipeline.models import ChatTurn, ReplyLabel, StageOverrides
 from scb_core.pipeline.pipeline import PipelineSettings
+from scb_core.testing import ScriptedModel
 
-from .conftest import ANSWER_PROVIDER, PipelineKit, ScriptedModel, make_bot
+from .conftest import ANSWER_PROVIDER, PipelineKit, make_bot
 
 GROUNDED = (
     "Acme Shield encrypts all customer data at rest with AES-256 and in transit with TLS 1.3."
@@ -279,7 +280,7 @@ async def test_non_latin_answer_mislabelled_english_is_judged(bot: BotView) -> N
 
 async def test_embedding_failure_sends_answer_to_the_judge(bot: BotView) -> None:
     kit = PipelineKit(ScriptedModel(answered()))
-    kit.embedder.fail = True
+    kit.embedding_model.fail = True
     reply = await kit.pipeline.respond(turn(bot))
     assert kit.judge.calls == 1
     assert reply.label is ReplyLabel.ANSWERED

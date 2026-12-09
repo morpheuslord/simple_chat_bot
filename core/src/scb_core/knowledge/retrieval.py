@@ -4,25 +4,20 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import Any, Protocol
+from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Select, Text, and_, cast, func, literal, literal_column, select
+from sqlalchemy import Select, Text, and_, cast, func, literal, literal_column, null, select
 from sqlalchemy.dialects.postgresql import TSQUERY
 from sqlalchemy.sql.elements import ColumnElement
 
 from scb_core.db import Database
 from scb_core.db.enums import ItemState
 from scb_core.db.models import BotTopicSummary, ChunkImage, KnowledgeChunk, KnowledgeImage
+from scb_core.knowledge.embedding import KnowledgeEmbedder
 from scb_core.pipeline.models import Passage, RetrievalResult
 
 logger = logging.getLogger(__name__)
-
-
-class QueryEmbedder(Protocol):
-    """W3's KnowledgeEmbedder fits this."""
-
-    async def embed_query(self, text: str) -> list[float]: ...
 
 
 class KnowledgeRetriever:
@@ -38,8 +33,8 @@ class KnowledgeRetriever:
     def __init__(
         self,
         database: Database,
-        embedder: QueryEmbedder,
-        embed_model: str = "BAAI/bge-small-en-v1.5",
+        embedder: KnowledgeEmbedder,
+        embed_model: str = KnowledgeEmbedder.MODEL_NAME,
         candidates: int = 30,
         rrf_k: int = 60,
         max_query_chars: int = 2000,
@@ -98,6 +93,8 @@ class KnowledgeRetriever:
                 headings=list(chunks[row.id].headings or []),
                 location=dict(chunks[row.id].location or {}),
                 score=float(row.score),
+                rank_vector=row.rank_vector,
+                rank_text=row.rank_text,
                 image_ids=images.get(row.id, []),
                 embedding=self._as_list(chunks[row.id].embedding),
             )
@@ -118,7 +115,11 @@ class KnowledgeRetriever:
     def _ranked(
         self, bot_id: UUID, query: str, vector: list[float] | None, k: int
     ) -> Select[Any, Any]:
-        """One SQL statement: both rankings, fused, best `k` first."""
+        """One SQL statement: both rankings, fused, best `k` first.
+
+        Each row also carries its place in either list (None when the chunk
+        was not in that list), which the dashboard's preview shows.
+        """
         visible = and_(KnowledgeChunk.bot_id == bot_id, KnowledgeChunk.state == ItemState.APPROVED)
         english: ColumnElement[Any] = literal_column("'english'::regconfig")
         # plainto_tsquery joins terms with AND; switch to OR so any term can match.
@@ -139,7 +140,12 @@ class KnowledgeRetriever:
         rrf = literal(self._rrf_k)
         if vector is None:
             return (
-                select(text_list.c.id, (literal(1.0) / (rrf + text_list.c.rank)).label("score"))
+                select(
+                    text_list.c.id,
+                    (literal(1.0) / (rrf + text_list.c.rank)).label("score"),
+                    null().label("rank_vector"),
+                    text_list.c.rank.label("rank_text"),
+                )
                 .order_by(text_list.c.rank)
                 .limit(k)
             )
@@ -159,7 +165,12 @@ class KnowledgeRetriever:
         )
         fused_id = func.coalesce(vector_list.c.id, text_list.c.id)
         return (
-            select(fused_id.label("id"), score.label("score"))
+            select(
+                fused_id.label("id"),
+                score.label("score"),
+                vector_list.c.rank.label("rank_vector"),
+                text_list.c.rank.label("rank_text"),
+            )
             .select_from(vector_list.join(text_list, vector_list.c.id == text_list.c.id, full=True))
             .order_by(score.desc(), fused_id)
             .limit(k)
