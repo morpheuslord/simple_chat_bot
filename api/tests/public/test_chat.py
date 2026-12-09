@@ -9,6 +9,7 @@ from scb_api.public.responder import ChatReply, ReplyLabel
 from scb_api.security.tokens import MediaClaims
 from scb_core.abuse.events import ScoringEvent
 from scb_core.crypto import TokenAudience
+from scb_core.pipeline import ConversationHistory
 
 if TYPE_CHECKING:
     import httpx
@@ -48,7 +49,8 @@ class TestHappyPath:
         for seq in range(1, 5):
             assert (await harness.chat(key, seq, f"q{seq}")).status_code == 200
         last_turn = harness.responder.turns[-1]
-        assert [t.user for t in last_turn.history] == ["q2", "q3"]
+        lines = ConversationHistory.transcript(last_turn.history, 10)
+        assert [text for role, text in lines if role == "visitor"] == ["q2", "q3"]
         assert last_turn.message == "q4"
         assert last_turn.bot.public_id == harness.bot.public_id
 
