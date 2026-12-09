@@ -48,7 +48,7 @@ Every change ships with tests for good, bad, expected-error, unexpected, absurd 
 ```bash
 uv run ruff check .
 uv run ruff format --check .
-uv run mypy <your packages>
+uv run mypy <package>/src <package>/tests
 uv run pytest <your tests>
 ```
 

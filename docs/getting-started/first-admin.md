@@ -5,9 +5,9 @@
 The first admin comes from the environment on the **first start only**:
 
 - `ADMIN_BOOTSTRAP_EMAIL`
-- `ADMIN_BOOTSTRAP_PASSWORD` (12 to 256 characters)
+- `ADMIN_BOOTSTRAP_PASSWORD` (at least 12 characters, the app refuses to start with a shorter one)
 
-The account is created once. Changing these variables later does nothing.
+The account is created on the `api-admin` start when no admin exists with that email. Changing these variables later does nothing. Both variables must be set together, or neither.
 
 
 ## Sign in

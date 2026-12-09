@@ -14,7 +14,7 @@ stateDiagram-v2
     Throttled --> TempBan: score 35 or more
     Warned --> TempBan: score jumps to 35 or more
     Normal --> TempBan: score jumps to 35 or more
-    TempBan --> Normal: ban ends, score reset
+    TempBan --> Normal: ban ends
     TempBan --> Flagged: third temporary ban in 30 days
     Flagged --> SevenDay: until an admin decides
     SevenDay --> Permanent: admin confirms
@@ -37,18 +37,19 @@ sequenceDiagram
     X->>AG: record(event, identity, bot)
     AG->>AG: Skip if address is exempt
     AG->>R: Decay score, add weight (bot weights or defaults)
-    AG->>DB: Insert security row in requests (score_delta)
+    X->>DB: Gateway writes a security row in requests (score_delta)
     alt score under 10
         AG-->>X: ok
     else 10 to 19
         AG-->>X: notice warning
     else 20 to 34
+        AG->>R: Stamp reverify_after for this address
         AG-->>X: throttle 1 per 30 s, force re-verify
     else 35 or more
         AG->>BS: impose_temporary(identity, evidence)
         BS->>DB: Count recent temporary bans (30 days)
         BS->>DB: Insert ban (1 h, 24 h, or 7 d by count)
-        BS->>R: SET ban:{ip_hash} with TTL
+        BS->>R: Add the ban to the bans hash, bump the version counter
         opt third ban in 30 days
             BS->>DB: flagged_for_permanent = true
         end
@@ -85,12 +86,12 @@ By default a ban is **install-wide**, because the score is one per address acros
 
 ## Manual bans
 
-Admins can ban any IP or CIDR from the dashboard. The admin API refuses networks wider than /16 (IPv4) or /48 (IPv6). A manual ban can have a duration or last until lifted.
+Admins can ban any IP or CIDR from the dashboard. The admin API refuses networks wider than /16 (IPv4) or /48 (IPv6). A manual ban can have a duration or last until lifted. Lifting a ban also clears that address's score, so it starts clean instead of being banned again by the old score. Ending on its own does not clear it: the score just keeps decaying.
 
 ## Exempt addresses
 
-Exempt networks skip scoring and bans. They are still logged and still rate-limited at a relaxed rate. Add your office network there so nobody from your own company triggers a ban while testing.
+Exempt networks skip scoring and bans. They are still logged and still rate-limited at a relaxed rate (five times the normal limits). Add your office network there so nobody from your own company triggers a ban while testing.
 
 ## What a banned visitor sees
 
-The embed page shows "chat unavailable" and `/v1/*` returns `403 blocked`. Neither explains why.
+The embed page shows "chat unavailable" and `/v1/*` returns `403 blocked` (with a `Retry-After` for temporary bans). Neither explains why.

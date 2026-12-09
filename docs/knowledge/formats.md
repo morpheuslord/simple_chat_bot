@@ -10,21 +10,21 @@
 | Plain text | `.txt` | Chunked as is. Must be valid UTF-8 with no NUL bytes. |
 | Markdown | `.md` | Headings kept as context. |
 | HTML | `.html` | Converted by Docling. |
-| Images | `.png`, `.jpg`, `.webp`, `.tiff` | OCR text becomes searchable. The image is stored as a knowledge image. |
+| Images | `.png`, `.jpg`, `.jpeg`, `.webp`, `.tif`, `.tiff` | OCR text becomes searchable. The image is stored as a knowledge image (held until reviewed). |
 | Web pages | URL or crawl | Fetched by our crawler, converted by Docling. |
 
 ## Not supported in 0.1.0
 
 | Format | Why | What to do |
 |---|---|---|
-| `.doc`, `.xls`, `.ppt` (legacy binary Office) | Needs LibreOffice, which makes the image very large | Save as `.docx`, `.xlsx`, `.pptx` |
+| `.doc`, `.xls`, `.ppt` (legacy binary Office) | Needs LibreOffice, which makes the image very large. The worker fails them with a message that names the format to save as | Save as `.docx`, `.xlsx`, `.pptx` |
 | SVG | Can carry script | Export to PNG |
 | Executables, archives | Not knowledge | |
-| Password-protected files | Cannot be read | Remove the password first |
+| Password-protected or encrypted files | Cannot be read. The source fails with "password protected" | Remove the password first |
 
 ## Limits and intake checks
 
-- **25 MB per file**, up to 10 files per upload.
+- **25 MB per file**, up to 10 files per upload. The worker applies further caps while converting (300 pages, 250 MB unpacked for Office files, table size limits). See [Ingestion](../flows/ingestion.md#resource-limits).
 - The extension must be allowed **and** the file signature must agree: `%PDF` for PDF, magic bytes for images, a ZIP with the expected parts for Office files, valid UTF-8 for text types.
 - Stored file names are random. The original name is kept only as metadata.
 - A mismatch returns `415 unsupported_media_type`. A file over the limit returns `413`.

@@ -38,7 +38,7 @@ A preview of the widget with your current look and greeting, so you can check co
 
 ## Uploading a logo
 
-Choose **Logo** or **Bubble icon**, then pick a PNG, JPEG or WEBP up to 1 MB. SVG is never accepted. The dashboard uploads the file, then saves the returned media ID into the bot's look.
+Choose **Logo** or **Bubble icon**, then pick a PNG, JPEG or WEBP up to 1 MB. SVG is never accepted. The dashboard uploads the file, then saves the returned media ID into the bot's look (`look.logo_media_id` or `look.bubble_icon_media_id`). The logo is shown in the panel header and the bubble icon on the closed chat bubble. Without a bubble icon the widget draws its default icon. Both are served without a signature from `/media/{public_id}/logo` and `/media/{public_id}/bubble-icon`.
 
 ## The snippet
 
@@ -50,7 +50,7 @@ Choose **Logo** or **Bubble icon**, then pick a PNG, JPEG or WEBP up to 1 MB. SV
 
 ## Safety nets
 
-- Model references must point to an **existing provider**. Saving a bot with a missing provider fails with a clear field error.
-- Allowed origins are validated: exact `https://host[:port]` or `https://*.example.com`. Localhost forms are rejected.
+- Model references must point to an **existing provider**, and each model (answer, judge, fallback) must be able to answer with thinking off. Saving a bot with a missing provider or a model that always thinks fails with a clear field error (`422`).
+- Allowed origins are validated: exact `https://host[:port]` or `https://*.example.com`. `http://localhost[:port]` can be saved but is ignored on a production install. Any other plain `http://` origin is rejected.
 - Colours must be `#rrggbb`.
 - Instructions are capped at 8000 characters. Lists are capped at 100 items.

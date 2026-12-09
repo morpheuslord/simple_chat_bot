@@ -5,11 +5,11 @@
 | Service | Image | Role | Publishes a port |
 |---|---|---|---|
 | `postgres` | `pgvector/pgvector:pg17` | Bots, knowledge, vectors, logs, bans, settings | no |
-| `redis` | `redis:8-alpine` | Sessions, challenges, counters, scores, ban mirror, job queue | no |
+| `redis` | `redis:8-alpine` | Sessions, challenges, counters, scores, ban mirror, job queue, worker heartbeat | no |
 | `migrate` | `simple-chat-bot-api` | Runs database migrations, then exits | no |
 | `api-public` | `simple-chat-bot-api` | Internet-facing API: loader, embed page, session, chat, media | no (edge network only) |
 | `api-admin` | `simple-chat-bot-api` | Admin API for the dashboard | no |
-| `worker` | `simple-chat-bot-worker` | Ingestion, crawls, retention, key rotation | no |
+| `worker` | `simple-chat-bot-worker` | Ingestion, crawls, scheduled re-crawls and retention cleanup | no |
 | `dashboard` | `simple-chat-bot-dashboard` | nginx serving the React SPA, proxying `/api/` | yes, `DASHBOARD_BIND:DASHBOARD_PORT` |
 | `cloudflared` | `cloudflare/cloudflared` | Outbound tunnel connector | no |
 
@@ -30,7 +30,7 @@ flowchart TB
         CRY["Crypto<br/>KeyDerivation, SecretBox, SignedTokenCodec, SigningKeyRing"]
         BOTS["Bots<br/>BotRepository, OriginPolicy"]
         KNOW["Knowledge<br/>embedding, retrieval, images"]
-        LLMF["LLM<br/>ModelFactory, CostCalculator"]
+        LLMF["LLM<br/>ModelFactory, PriceBook, usage"]
         SCR["Screening<br/>SensitivityScanner"]
         DBL["Database, RedisStore"]
     end
@@ -57,17 +57,16 @@ flowchart TB
         EMB["Embedding"]
         SUM["Topic summary"]
         RET["Retention cleanup"]
-        ROT["Signing key rotation"]
+        HB["Heartbeat"]
     end
     Q[("Redis job queue")] --> JC --> ING
     JC --> CRL --> ING
     ING --> SCRN --> EMB --> SUM
     SCH --> RET
-    SCH --> ROT
     SCH --> CRL
+    HB --> Q
     EMB --> PG[("Postgres")]
     RET --> PG
-    ROT --> PG
 ```
 
 ## Shared library: `scb_core`
@@ -82,10 +81,10 @@ Both APIs and the worker use one Python package, so models and database code are
 | `crypto` | HKDF key derivation, AES-256-GCM `SecretBox`, signed tokens, signing key ring |
 | `bots` | `BotRepository`, `BotConfig` models, `OriginPolicy` |
 | `abuse` | `AbuseGuard`, `BanService`, `ExemptionList`, scoring events |
-| `knowledge` | Embedder, retrieval, images, source models |
+| `knowledge` | Embedder, retrieval, images, topic summary store (`knowledge.topics`), ingestion queue (`knowledge.jobs`), source models |
 | `screening` | `SensitivityScanner` |
-| `llm` | `ModelFactory`, usage recording, `CostCalculator` |
-| `pipeline` | `AnswerPipeline` and its stages |
+| `llm` | `ModelFactory`, credential sealing, price book, usage recording |
+| `pipeline` | `AnswerPipeline` and its stages, spend ledger, `CostCalculator`, `AnswerPipelineAssembly` |
 | `request_log` | Writing `requests` rows |
 
 ## What talks to what
@@ -99,12 +98,11 @@ flowchart LR
     ADM["api-admin"] -->|read/write| PG
     ADM -->|read/write| RD
     ADM -->|write uploads| MED
-    ADM -->|playground calls| LLM
+    ADM -->|playground, test runs, provider test| LLM
     WRK["worker"] -->|read/write| PG
     WRK -->|jobs| RD
     WRK -->|write images| MED
     WRK -->|crawl| WEB["Public web"]
-    WRK -->|screening pass, optional| LLM
     DSH["dashboard"] -->|proxy| ADM
     CFD["cloudflared"] --> PUB
 ```

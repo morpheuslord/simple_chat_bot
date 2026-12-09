@@ -4,12 +4,11 @@ Before the bot can use a chunk or an image, it is screened for sensitive content
 
 ```mermaid
 flowchart TD
-    I["Chunk or image OCR text"] --> R["Rule scan<br/>SensitivityScanner"]
-    R --> M{"Optional cheap-model pass<br/>on by default"}
-    M --> D{"Flagged?"}
+    I["Chunk or image text"] --> R["Rule scan<br/>SensitivityScanner<br/>no model call"]
+    R --> D{"Flagged?"}
     D -->|no, text| AP["approved"]
     D -->|yes| HE["held with reasons"]
-    I -->|"image"| IMG["held by default"]
+    I -->|"image"| IMG["always held"]
     HE --> Q["Review queue"]
     IMG --> Q
     Q -->|approve| AP
@@ -25,19 +24,19 @@ flowchart TD
 | Paths and traces | File paths, stack traces |
 | Vulnerability language | CVE ids, exploit, bypass, misconfiguration |
 | Your own words | The bot's restricted topics and patterns |
-| Bot-specific extras | Extra patterns you configured |
+| Bot-specific extras | The bot's restricted topics and restricted patterns, matched as regular expressions (an invalid or risky one is matched as plain text) |
 
-The same rules also run on answers at reply time (see [Grounding check](../concepts/grounding-check.md)).
+Screening is rule-based only. No model is called, so it costs nothing. Text beyond 200,000 characters is not scanned and flags the item instead, so padding cannot hide something. The same rules also run on answers at reply time (see [Grounding check](../concepts/grounding-check.md)).
 
 ## States
 
 | State | Bot can use it | How it gets there |
 |---|:---:|---|
 | `approved` | yes | Passed screening, or an admin approved it |
-| `held` | no | Flagged by screening, or an image awaiting review |
+| `held` | no | A chunk flagged by screening, or any image |
 | `excluded` | no | An admin removed it |
 
-A source with any held item finishes as `needs_review`.
+A source with any held chunk, or with any image, finishes as `needs_review`. It settles to `ready` when its held items are resolved.
 
 ## The review queue
 
@@ -46,7 +45,7 @@ For each held item you see the text or image, where it came from (source, page),
 - **Approve**: the bot may now use it.
 - **Exclude**: the bot never will. You can re-include it later.
 
-Bulk actions handle up to 500 items per call. Items are listed oldest first.
+Bulk actions handle up to 500 items per call. Items are listed oldest first. Every decision also rebuilds the bot's topic summary from the approved chunks.
 
 ## Review checklist
 

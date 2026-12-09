@@ -10,20 +10,24 @@ flowchart LR
     subgraph Gateway
         CH["challenge:{id}"]
         SE["session:{sid}"]
-        SQ["session:{sid}:seq"]
         HI["session:{sid}:hist"]
     end
     subgraph Abuse
         SC["score:{ip_hash}"]
+        RV["reverify_after:{ip_hash}"]
         RA["rate:{kind}:{subject}:{window}"]
-        BA["ban:{ip_hash}"]
-        EX["exempt"]
+        BA["bans, bans:version"]
+        EX["exempt, exempt:version"]
     end
     subgraph Money
-        SP["spend:{bot}:{yyyymmdd}"]
+        SP["spend:{bot_id or test}:{yyyymmdd}"]
     end
     subgraph Jobs
-        Q["job queue keys"]
+        Q["ingest:pending, queued,<br/>processing, attempts, dead"]
+        W["worker:heartbeat, worker:lock:{task}"]
+    end
+    subgraph AdminKeys["Admin API"]
+        AD["admin:pending, login-fail, totp:used"]
     end
 ```
 
@@ -31,18 +35,27 @@ flowchart LR
 
 | Key | Type | TTL | Written by | Purpose |
 |---|---|---|---|---|
-| `challenge:{id}` | hash or string | 120 s | challenge endpoint | `{challenge_id, nonce, bot_id, ip_hash, ua_hash, parent_origin}`. Consumed atomically on verify, so it works once. |
-| `session:{sid}` | hash | 10 min idle, 30 min absolute | verify endpoint | The session record: bot, IP hash, UA hash, messages used, created and last-seen times. |
-| `session:{sid}:seq` | integer | with the session | chat endpoint | Last accepted `X-Seq`. Advanced atomically so replays and parallel requests fail. |
-| `session:{sid}:hist` | list | with the session | answer pipeline | Last K turns as serialised Pydantic AI messages. Sanitised on load. Deleted when the session ends. |
-| `score:{ip_hash}` | number with timestamp | decays | AbuseGuard | Current score for an address. Decays with a half-life. |
-| `rate:{kind}:{ip_hash or bot}:{window}` | counter | window length | gateway | Rate limit counters: messages per IP, challenges per IP, messages per bot per minute. |
-| `spend:{bot}:{yyyymmdd}` | number | until after the day (UTC) | answer pipeline | Dollars spent today by that bot, compared with `daily_spend_cap_usd`. |
-| `ban:{ip_hash}` | string | ban length | BanService | Mirror of active bans for fast checks. Rebuilt from Postgres at startup. |
-| `exempt` | set | none | ExemptionList | Mirror of exempt networks. Rebuilt at startup. |
-| job queue keys | list/stream | none | API and worker | Ingestion and crawl jobs. |
+| `challenge:{id}` | string (JSON) | 240 s (twice the 120 s challenge life, so an honest slow visitor sees "expired" rather than "unknown") | session challenge | `{challenge_id, nonce, bot_id, ip_hash, ua_hash, parent_origin, expires_at}`. Taken with `GETDEL` on verify, so it works once. Expiry is decided from `expires_at`. |
+| `session:{sid}` | hash | idle timeout (10 min), never past the absolute limit (30 min) | verify, then every chat message | Fields `bot`, `ip`, `ua`, `origin`, `created`, `seen`, `seq` (last accepted `X-Seq`), `left` (messages left). One Lua script checks and advances it atomically, so replays and parallel requests fail. |
+| `session:{sid}:hist` | list | with the session | chat route | Last K turns as JSON `{user, bot}`. Deleted when the session ends. |
+| `score:{ip_hash}` | hash `v`, `t` | 12 half-lives | AbuseGuard | Current score and the time it was last updated. Decays with a half-life. |
+| `reverify_after:{ip_hash}` | string (timestamp) | one absolute session life | AbuseGuard | Set when an address reaches the throttle or ban threshold. Sessions created before it must verify again. |
+| `rate:{kind}:{subject}:{window}` | counter | window length plus 1 s | gateway | Fixed-window limits. Kinds: `chat` and `challenge` (per `ip_hash`), `throttle` (per `ip_hash`, while throttled) and `bot` (per bot id, per minute). |
+| `spend:{bot_id}:{yyyymmdd}` and `spend:test:{yyyymmdd}` | integer (micro-dollars) | 2 days | answer pipeline | Spend today by that bot, or by all test runs together. Compared with `daily_spend_cap_usd` or `test_spend_cap_usd`. Rebuilt from `stage_usage` when missing. |
+| `bans` and `bans:version` | hash (ban id to JSON) and counter | none | BanService | Mirror of bans in force. Every process reloads its in-memory list when the version moves. Rebuilt from Postgres at startup. |
+| `exempt` and `exempt:version` | set and counter | none | ExemptionList | Mirror of exempt networks, reloaded the same way. Rebuilt at startup. |
+| `ingest:pending` | list | none | API and worker | Source ids waiting to run. |
+| `ingest:queued` | set | none | API and worker | Ids in `pending`, so one source is never queued twice. |
+| `ingest:processing` | sorted set | none | worker | Claimed ids, scored by when the claim expires (visibility timeout 300 s, extended every 60 s while a job runs). |
+| `ingest:attempts` | hash | none | worker | How many times each job was tried and lost or retried. |
+| `ingest:dead` | list | none | worker | Ids given up on after 3 attempts. Their source is marked `failed`. |
+| `worker:heartbeat` | string (time) | 60 s | worker | Refreshed every 15 s. `scb-worker healthcheck` looks for it. |
+| `worker:lock:recrawl`, `worker:lock:retention` | string | 90 percent of the task interval | worker | Keeps several workers from running the same scheduled task at once. |
+| `admin:pending:{hash}`, `admin:pending-attempts:{hash}` | string, counter | 5 min | admin API | Password passed, TOTP not yet. |
+| `admin:login-fail:acct:{ip}:{digest}`, `admin:login-fail:ip:{ip}` | counter | 15 min | admin API | Login rate limiting. |
+| `admin:totp:used:{admin_id}:{code}` | string | a few steps | admin API | One-time code replay protection. |
 
-The admin API uses its own keys for login rate limiting and one-time TOTP code replay protection, with short TTLs (login limits last 15 minutes).
+The raw IP never appears in a key of the gateway families. The admin login counters use the sign-in address, because they never leave the admin network.
 
 ## Why Redis, not Postgres
 
@@ -56,5 +69,5 @@ The admin API uses its own keys for login rate limiting and one-time TOTP code r
 | Sessions and sequences | Visitors re-verify | automatic |
 | Scores and rates | Counters restart from zero | automatic |
 | Ban mirror | Rebuilt from `bans` at startup | automatic |
-| Queued jobs | Pending ingestion jobs may need to be re-queued | use **Re-ingest** on the source |
-| Spend counters | Daily cap counters reset | the cap restarts for that day |
+| Queued jobs | With append-only persistence they normally survive a restart. A claim that was in flight is picked up again after the 300 s visibility timeout. If the queue is lost, pending jobs may need to be re-queued | use **Re-ingest** on the source |
+| Spend counters | Rebuilt from `stage_usage` the next time they are read | automatic, nothing is lost |

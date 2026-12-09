@@ -14,7 +14,7 @@ flowchart LR
 
 Add:
 
-- **Files**: drag and drop up to 10 files at once (each up to 25 MB).
+- **Files**: drag and drop up to 10 files at once (each up to 25 MB). Each upload is kept as a `source_file` media row of the bot and handed to the worker.
 - **URL**: a single page.
 - **Crawl**: from a start URL.
 
@@ -27,7 +27,7 @@ Add:
 
 Each source row shows live status (`queued`, `converting`, `ocr`, `screening`, `embedding`, `ready`, `needs_review`, `failed`), the failure reason if any, last ingested time, and counts: chunks, held, excluded, images.
 
-Row actions: **Re-ingest**, **Delete** (removes its chunks and images too).
+Row actions: **Re-ingest** (puts the source back to `queued` and hands it to the worker), **Delete** (removes its chunks, images and the stored upload too).
 
 ## Chunk and image browser
 
@@ -35,7 +35,7 @@ Filter by state (`approved`, `held`, `excluded`), by source, and (for chunks) by
 
 ## Review queue
 
-Held items, oldest first, with the reason each was held. Approve or exclude one by one, or select many (up to 500 per action). **Images start held by default**, so expect to review them after the first ingestion.
+Held items, oldest first, with the reason each was held. Approve or exclude one by one, or select many (up to 500 per action). **Every image starts held**, so expect to review them after the first ingestion. After a decision the bot's topic summary is rebuilt from the approved chunks.
 
 !!! tip "Review images properly"
     A screenshot can show an internal URL, a console, or a configuration. Text screening cannot see those. Look at every image before approving.
@@ -44,7 +44,7 @@ See [Screening and review queue](../knowledge/screening.md).
 
 ## Test a question
 
-Type a question to see exactly what the bot would retrieve: passages with their fused score and their vector and full-text ranks, plus the images linked to them. Only `approved` items appear, exactly as the bot would see them. Use this to check whether a missing answer is a knowledge gap or a retrieval problem, before spending any model tokens.
+Type a question to see exactly what the bot would retrieve: passages with their fused score and their vector and full-text ranks, plus the images linked to them. It runs the bot's own retriever (the same one the answer pipeline uses), so only `approved` items appear, exactly as the bot would see them. A rank of none means the passage was not in that list (for example it matched the full-text search but not the vector search). No model is called. Use this to check whether a missing answer is a knowledge gap or a retrieval problem, before spending any model tokens.
 
 ## Typical flow
 

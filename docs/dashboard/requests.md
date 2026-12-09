@@ -13,9 +13,8 @@ A searchable log of every chat message and every security event. This is the mai
 | Kind | `chat` or `security` |
 | Message | What the visitor typed |
 | Label | `answered`, `not_in_knowledge`, `off_topic`, `sensitive`, `injection`, `abusive`, `pleasantry`, `unavailable` |
-| Language | Detected reply language |
 | Score change | Points this row added |
-| Outcome | `answered`, `refused`, `deflected`, `blocked` and similar |
+| Outcome | Chat rows: `answered` (a reply was sent, the label says which kind). Security rows: the public error code that was returned, such as `reverify`, `slow_down`, `blocked`, `unavailable` or `bad_request` |
 | Reply | What was sent |
 
 ## The detail view
@@ -23,12 +22,14 @@ A searchable log of every chat message and every security event. This is the mai
 ```mermaid
 flowchart TD
     R["Request detail"] --> A["Message and reply"]
-    R --> B["Retrieval<br/>queries, passages, scores"]
-    R --> C["Citations<br/>passages and images shown"]
-    R --> D["Checks<br/>grounding result, judge verdict"]
+    R --> D["Details<br/>request id, internal reason, method, path, sequence number"]
     R --> E["Usage per stage<br/>model, tokens, requests, cost, latency"]
     R --> F["Totals"]
 ```
+
+The detail view shows the stored row, its stage usage and the totals. The full retrieval and grounding trace is not stored with visitor traffic. To see it, replay the question in the [Model playground](playground.md).
+
+Stages that used no model show provider kind `none` (rule-based refusals and pleasantries) and the query embedding shows `local`, both at zero cost.
 
 ## Filters
 
@@ -42,7 +43,7 @@ Bot, kind, label, event, event prefix, outcome, exact IP, IP hash, session, coun
 | Who is attacking? | `min_score_delta` = 5, or label = `injection` |
 | What did one visitor do? | session or IP hash |
 | What changed in the dashboard? | kind = `security`, event prefix `admin.` |
-| Which messages cost the most? | sort the detail by totals (or use [Cost analysis](cost-analysis.md)) |
+| Which messages cost the most? | use [Cost analysis](cost-analysis.md) (top costly sessions), then open the session's rows |
 
 ## Security rows
 

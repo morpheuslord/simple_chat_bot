@@ -1,16 +1,18 @@
 # Provider reference
 
-| Kind | Native API used | You enter | Notes |
+| Kind | Pydantic AI model class | You enter | Notes |
 |---|---|---|---|
-| `openai` | OpenAI **Responses** API | `api_key` | Use non-reasoning models, or reasoning models at the lowest effort. |
-| `anthropic` | Anthropic **Messages** API | `api_key` | Extended thinking stays off. Prompt caching helps with the fixed instructions. |
-| `google` | Google **Gemini** API | `api_key` | Thinking budget set to zero where the model allows it. |
-| `groq` | Groq API | `api_key` | Very fast inference on open models. |
-| `mistral` | Mistral API | `api_key` | Prefer non-reasoning models. |
-| `openrouter` | OpenAI-compatible | `api_key` | One key, many models. Check each model supports turning reasoning off. |
-| `bedrock` | AWS Bedrock Converse | `access_key_id`, `secret_access_key`, `region`, optional `session_token` | Region must match where the model is enabled. |
-| `ollama` | OpenAI-compatible | `base_url`, optional `api_key` | Local models. Reachable from the `egress` network. |
-| `openai_compatible` | OpenAI-compatible | `base_url`, optional `api_key` | vLLM, LM Studio, LiteLLM, any compatible endpoint. |
+| `openai` | `OpenAIResponsesModel` (Responses API) | `api_key` | Use non-reasoning models. `gpt-5`, `gpt-5-mini` and o-series models are refused in single-pass mode. |
+| `anthropic` | `AnthropicModel` (Messages API) | `api_key` | Extended thinking is disabled explicitly. Prompt caching helps with the fixed instructions. |
+| `google` | `GoogleModel` (Gemini API) | `api_key` | Gemini 2.5 Pro and Flash, and Gemini 3 models, are refused in single-pass mode. |
+| `groq` | `GroqModel` | `api_key` | Very fast inference on open models. `gpt-oss` models are refused. |
+| `mistral` | `MistralModel` | `api_key` | Prefer non-reasoning models. |
+| `openrouter` | `OpenRouterModel` | `api_key` | One key, many models. The same refusal rules apply to the underlying model. |
+| `bedrock` | `BedrockConverseModel` (Converse API) | `access_key_id`, `secret_access_key`, `region`, optional `session_token` | Region must match where the model is enabled. |
+| `ollama` | `OllamaModel` | `base_url` (required), optional `api_key` | Local models. Reachable from the `egress` network. |
+| `openai_compatible` | `OpenAIChatModel` with a custom endpoint | `base_url` (required), optional `api_key` | vLLM, LM Studio, LiteLLM, any compatible endpoint. |
+
+Any kind accepts an optional `base_url` override. Only `ollama` and `openai_compatible` require one.
 
 ## The model call
 
@@ -38,7 +40,7 @@ See [Providers and pricing](../dashboard/providers.md) and [first provider](../g
 
 ## Network access
 
-Provider calls leave the stack through the `egress` network from `api-public`, `api-admin` (playground and provider test) and `worker` (optional screening pass). Allow outbound HTTPS to the provider's host. For a local Ollama on the same machine, use its LAN or host address as `base_url`, since containers cannot use `localhost` for the host.
+Provider calls leave the stack through the `egress` network from `api-public` and `api-admin` (playground, test runs and the provider test). The worker makes no model calls. Allow outbound HTTPS to the provider's host. For a local Ollama on the same machine, use its LAN or host address as `base_url`, since containers cannot use `localhost` for the host.
 
 ## Fallback
 

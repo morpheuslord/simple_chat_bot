@@ -41,11 +41,11 @@ sequenceDiagram
 
 Spend tracking and caps need prices. Open **Prices** and either:
 
-- click **Import defaults** to load the built-in price data (the same data Pydantic AI uses for its cost figures), which never overwrites your manual rows, or
-- add or edit rows by hand: input, output, cache-read and cache-write price per million tokens.
+- add or edit rows by hand: input, output, cache-read and cache-write price per million tokens, or
+- click **Import defaults** to copy the built-in catalog prices into the table without overwriting your manual rows.
 
-A model with no price costs `0` in reports and is listed as *unpriced*, so a cap cannot protect you from it. **Always price the models you use.** See [Pricing table](../providers/pricing.md).
+Models the built-in `genai-prices` catalog knows are priced automatically even without a row, and a row always overrides the catalog. A model that is in neither (local, custom or brand new) costs `0` in reports and is listed as *unpriced*, so a cap cannot protect you from it. **Add a row for every custom or local model you use.** See [Pricing table](../providers/pricing.md).
 
 ## Pick the models
 
-Choose a cheap model that can run with thinking off. See [Choosing cheap models](../providers/choosing-models.md). In single-pass mode the dashboard only lets you select models that can run that way.
+Choose a cheap model that can run with thinking off. See [Choosing cheap models](../providers/choosing-models.md). In single-pass mode a model that cannot turn thinking off (for example `gpt-5`, o-series, `gpt-oss`, Gemini 2.5 and Gemini 3) is refused: saving the bot fails with a `422` field error on that model (`not single-pass capable`).

@@ -42,12 +42,12 @@ Install-wide, because there is one score per address across all bots:
 | Score | Effect |
 |---|---|
 | at or above 10 | A warning notice appears in the widget |
-| at or above 20 | Throttled to one message per 30 seconds and a forced re-verify |
+| at or above 20 | Throttled to one message per 30 seconds, and every session started before that moment must verify again |
 | at or above 35 | Temporary ban |
 
 ## Ban escalation
 
-Temporary bans escalate on repeat offences: 1 hour, then 24 hours, then 7 days.
+Temporary bans escalate on repeat offences: 1 hour, then 24 hours, then 7 days (`ban_escalation_hours`, counted over the permanent-flag window). Automatic bans are install-wide, so they cover every bot.
 
 Three temporary bans within 30 days **flag** the address for a permanent ban. A permanent ban never happens automatically. An admin confirms it. Until then, the 7-day ban applies. This protects shared addresses (office NAT, mobile carrier NAT) from being banned forever for one person's behaviour.
 
@@ -80,7 +80,7 @@ The step-by-step version is on [Ban escalation](../flows/ban-escalation.md).
 ## Where it is stored
 
 - **Postgres** `bans`: durable, with reason, scope and links to the evidence rows in `requests`.
-- **Redis**: a mirror for speed (`ban:{ip_hash}`, `exempt`), rebuilt at startup.
+- **Redis**: a mirror for speed (one `bans` hash with a version counter, and an `exempt` set with its own version), rebuilt at startup. Each process keeps the parsed lists in memory and reloads them when the version moves.
 
 ## Manual control
 

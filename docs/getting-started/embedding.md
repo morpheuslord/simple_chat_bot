@@ -8,7 +8,7 @@ The host site adds **one script tag**. It needs no backend and holds no secret, 
 <script src="https://chat.example.com/loader.js" data-bot="b_xxxx" async></script>
 ```
 
-Replace `chat.example.com` with your `CHAT_DOMAIN` and `b_xxxx` with the bot's public ID.
+Replace `chat.example.com` with your `CHAT_DOMAIN` and `b_xxxx` with the bot's public ID. Add `data-position="left"` to put the bubble at the bottom left (the default is bottom right).
 
 === "Plain HTML"
 
@@ -83,9 +83,8 @@ You get a fixed chat panel with no floating bubble. It is protected by the same 
 ```mermaid
 flowchart LR
     HOST["Your page"] -->|"script tag"| LJS["loader.js"]
-    LJS --> BUB["Bubble button"]
-    BUB -->|"click"| IF["iframe /embed/public_id"]
-    IF --> WID["Widget in iframe"]
+    LJS -->|"adds"| IF["iframe /embed/public_id"]
+    IF --> WID["Widget in iframe<br/>draws bubble and panel"]
     WID -->|"fetch"| API["/v1/* on chat domain"]
 ```
 
@@ -93,4 +92,4 @@ The loader and the widget are different programs on different origins. The host 
 
 ## Local testing
 
-`http://localhost` origins are rejected in production. To test an embed against a staging or preview URL, add that exact preview origin to the bot (for example `https://acme-git-feature.vercel.app`), or create a separate test bot. Remember to remove it afterwards.
+An `http://localhost` origin can be saved on a bot, but it is only honoured when the server runs with `ENVIRONMENT` other than `production`. In production it is ignored. To test an embed against a staging or preview URL, add that exact preview origin to the bot (for example `https://acme-git-feature.vercel.app`), or create a separate test bot. Remember to remove it afterwards.

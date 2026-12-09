@@ -61,7 +61,7 @@ Only the dashboard publishes a host port, by default on loopback:
 http://127.0.0.1:8090
 ```
 
-To reach it from another machine on your home network, set `DASHBOARD_BIND` to the host's LAN address, then read the note on [login over LAN http](../operations/troubleshooting.md#dashboard-login-fails-over-lan-http).
+To reach it from another machine on your home network, set `DASHBOARD_BIND` to the host's LAN address, then read the note on [the dashboard over LAN http](../operations/troubleshooting.md#dashboard-over-lan-http).
 
 ## Plain docker compose
 

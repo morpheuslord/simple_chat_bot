@@ -13,7 +13,7 @@ flowchart LR
     R["Publish release"] --> V[":X.Y.Z, :X.Y, :latest"]
 ```
 
-`edge` has no version check and no release assets. It is the latest state of `main`.
+`edge` has no version check and no release assets. It is the latest state of `main`, rebuilt by every push to `main` (the same `release` workflow, without the release-only jobs).
 
 ## Use it for
 

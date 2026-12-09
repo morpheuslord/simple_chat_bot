@@ -38,14 +38,14 @@ sequenceDiagram
 
 | Cookie | Flags | Purpose |
 |---|---|---|
-| `__Host-scb_pending` | HttpOnly, SameSite=Strict, 5 min | Between the password step and TOTP |
+| `__Host-scb_pending` (plain `scb_pending` on LAN http) | HttpOnly, SameSite=Strict, 5 min | Between the password step and TOTP |
 | `__Host-scb_session` | HttpOnly, SameSite=Strict, 12 h absolute | The signed-in session |
 | `__Host-scb_csrf` | SameSite=Strict, readable by JavaScript | CSRF token |
 
-All are `Secure` with `Path=/`. The `__Host-` prefix means the browser only accepts them from a secure origin with no `Domain`.
+On a secure transport all three are `Secure` with `Path=/`, and the `__Host-` prefix means the browser only accepts them from a secure origin with no `Domain`. A request counts as secure when it is `https` (or the proxy sends `X-Forwarded-Proto: https`), when Cloudflare Access is configured, or when the host is `localhost`, `127.0.0.1` or `[::1]`.
 
-!!! warning "Secure cookies need HTTPS or localhost"
-    Browsers do not store `Secure` cookies over plain `http://` on a LAN address. Open the dashboard through `http://127.0.0.1:8090` (treated as secure) or put HTTPS in front of it. See [Troubleshooting](../operations/troubleshooting.md#dashboard-login-fails-over-lan-http).
+!!! warning "Plain http on a LAN address"
+    Browsers would not store `Secure` or `__Host-` cookies over plain `http://` on a LAN address, so the admin API drops the prefix and the flag there, logs a warning once, and the dashboard shows an insecure-connection banner. Open the dashboard through `http://127.0.0.1:8090` or put HTTPS in front of it. See [Troubleshooting](../operations/troubleshooting.md#dashboard-over-lan-http).
 
 ## CSRF: double submit
 
@@ -63,7 +63,7 @@ sequenceDiagram
     end
 ```
 
-Every `POST`, `PUT`, `PATCH` and `DELETE` must send `X-CSRF-Token` equal to the `__Host-scb_csrf` cookie, and `fetch` must use `credentials: "same-origin"`.
+Every `POST`, `PUT`, `PATCH` and `DELETE` (except `POST /auth/login`) must send `X-CSRF-Token` equal to the CSRF cookie (`__Host-scb_csrf`, or `scb_csrf` on LAN http), and `fetch` must use `credentials: "same-origin"`.
 
 ## Guard rails
 
