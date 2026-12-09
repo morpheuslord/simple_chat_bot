@@ -323,6 +323,121 @@ class TestCsrf:
         )
         assert r.status_code == 201
 
+    @pytest.mark.parametrize(
+        "origin",
+        [
+            "https://evil.test",
+            "https://admin.test.evil.test",
+            "https://evil.test:443",
+            "https://admin.test:8443",
+            "https://admin.test:99999",
+            "https://admin.test@evil.test",
+            "https://evil.test/admin.test",
+            "ftp://admin.test",
+            "admin.test",
+            "garbage",
+            "",
+            "https://",
+            "https://[::1",
+            "nul",
+        ],
+    )
+    async def test_any_other_origin_is_refused_even_with_a_valid_token(
+        self, signed_in: Harness, origin: str
+    ) -> None:
+        r = await signed_in.post("/bots", json={"name": "x"}, headers={"Origin": origin})
+        assert r.status_code == 403 and r.json()["error"]["code"] == "csrf_failed"
+
+    @pytest.mark.parametrize(
+        "origin", ["https://admin.test:443", "HTTPS://ADMIN.TEST", " https://admin.test "]
+    )
+    async def test_equivalent_spellings_of_the_same_origin_pass(
+        self, signed_in: Harness, origin: str
+    ) -> None:
+        r = await signed_in.post("/bots", json={"name": "x"}, headers={"Origin": origin})
+        assert r.status_code == 201
+
+    @pytest.mark.parametrize("origin", ["null", "NULL", " null "])
+    async def test_null_origin_falls_back_to_the_token(
+        self, signed_in: Harness, origin: str
+    ) -> None:
+        ok = await signed_in.post("/bots", json={"name": "x"}, headers={"Origin": origin})
+        assert ok.status_code == 201
+        no_token = await signed_in.post(
+            "/bots", json={"name": "x"}, headers={"Origin": origin}, csrf=False
+        )
+        assert no_token.status_code == 403
+        forged = await signed_in.post(
+            "/bots", json={"name": "x"}, headers={"Origin": origin, "X-CSRF-Token": "forged"}
+        )
+        assert forged.status_code == 403
+
+    async def test_missing_origin_and_missing_token_is_refused(self, signed_in: Harness) -> None:
+        r = await signed_in.post("/bots", json={"name": "x"}, csrf=False)
+        assert "origin" not in {k.lower() for k in r.request.headers}
+        assert r.status_code == 403
+
+    @pytest.mark.parametrize("site", ["cross-site", "same-site", "CROSS-SITE", "bogus", ""])
+    async def test_fetch_metadata_from_another_site_is_refused(
+        self, signed_in: Harness, site: str
+    ) -> None:
+        r = await signed_in.post("/bots", json={"name": "x"}, headers={"Sec-Fetch-Site": site})
+        assert r.status_code == 403
+
+    @pytest.mark.parametrize("site", ["same-origin", "none"])
+    async def test_fetch_metadata_from_this_origin_passes(
+        self, signed_in: Harness, site: str
+    ) -> None:
+        r = await signed_in.post("/bots", json={"name": "x"}, headers={"Sec-Fetch-Site": site})
+        assert r.status_code == 201
+
+    @pytest.mark.parametrize(
+        "base",
+        ["http://192.168.1.20:8090", "http://dashboard.lan:8090", "http://[fd00::20]:8090"],
+    )
+    async def test_dashboard_on_a_port_can_sign_in_and_write(self, base: str) -> None:
+        """The full browser flow behind nginx: Host and Origin both carry the port."""
+        h = await Harness().open(base)
+        try:
+            await h.add_admin()
+            same = {"Origin": base, "Sec-Fetch-Site": "same-origin"}
+            r = await h.post(
+                "/auth/login", json={"email": EMAIL, "password": PASSWORD}, headers=same
+            )
+            h.csrf = r.json()["csrf_token"]
+            r = await h.post("/auth/totp/verify", json={"code": h.fresh_code()}, headers=same)
+            assert r.status_code == 200, r.text
+            h.csrf = r.json()["csrf_token"]
+            assert (await h.post("/bots", json={"name": "x"}, headers=same)).status_code == 201
+        finally:
+            await h.close()
+
+    @pytest.mark.parametrize(
+        ("host", "origin"),
+        [
+            ("127.0.0.1", "http://127.0.0.1:8090"),  # what nginx used to send: port dropped
+            ("127.0.0.1:8090", "http://127.0.0.1"),
+            ("127.0.0.1:8090", "http://127.0.0.1:9999"),
+            ("127.0.0.1:8090", "http://127.0.0.2:8090"),
+        ],
+    )
+    async def test_port_must_match_too(self, signed_in: Harness, host: str, origin: str) -> None:
+        r = await signed_in.post(
+            "/bots", json={"name": "x"}, headers={"Host": host, "Origin": origin}
+        )
+        assert r.status_code == 403
+
+    async def test_forwarded_host_is_accepted(self, signed_in: Harness) -> None:
+        r = await signed_in.post(
+            "/bots",
+            json={"name": "x"},
+            headers={
+                "Origin": "https://admin.test:8090",
+                "X-Forwarded-Host": "admin.test:8090",
+            },
+        )
+        assert r.status_code == 201
+
     async def test_pending_stage_requires_csrf_too(self, harness: Harness) -> None:
         await harness.add_admin()
         await harness.post("/auth/login", json={"email": EMAIL, "password": PASSWORD})

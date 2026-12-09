@@ -83,14 +83,42 @@ class AuthGuard:
         if not (hmac.compare_digest(header, cookie) and hmac.compare_digest(header, expected)):
             raise CsrfFailed()
 
-    @staticmethod
-    def _check_origin(request: Request) -> None:
-        origin = request.headers.get("origin")
-        if origin is None:
-            return
-        allowed = {
-            request.headers.get("host", ""),
-            request.headers.get("x-forwarded-host", ""),
-        } - {""}
-        if urlsplit(origin).netloc not in allowed:
+    _DEFAULT_PORTS = {"http": 80, "https": 443}
+    _ALLOWED_FETCH_SITES = {"same-origin", "none"}
+
+    @classmethod
+    def _check_origin(cls, request: Request) -> None:
+        """Refuse a request whose browser says it came from another site.
+
+        `Origin: null` or no Origin at all proves nothing either way (browsers
+        send `null` for same-origin posts under a strict referrer policy), so
+        those fall through to the CSRF token check. An Origin that is present
+        must name the host the request was sent to, port included.
+        """
+        site = request.headers.get("sec-fetch-site")
+        if site is not None and site.lower() not in cls._ALLOWED_FETCH_SITES:
             raise CsrfFailed()
+        origin = request.headers.get("origin")
+        if origin is None or origin.strip().lower() == "null":
+            return
+        scheme, _, netloc = origin.strip().partition("://")
+        default_port = cls._DEFAULT_PORTS.get(scheme.lower())
+        claimed = cls._host_and_port(netloc, default_port)
+        if default_port is None or claimed[0] is None:
+            raise CsrfFailed()
+        for header in ("host", "x-forwarded-host"):
+            host = request.headers.get(header, "").split(",")[0].strip()
+            if host and cls._host_and_port(host, default_port) == claimed:
+                return
+        raise CsrfFailed()
+
+    @staticmethod
+    def _host_and_port(netloc: str, default_port: int | None) -> tuple[str | None, int | None]:
+        """Split `host[:port]`; a missing port means the default port of the Origin's scheme."""
+        try:
+            parts = urlsplit(f"//{netloc}")
+            if parts.path or parts.query or parts.fragment or parts.username is not None:
+                return None, None
+            return parts.hostname, parts.port or default_port
+        except ValueError:
+            return None, None
