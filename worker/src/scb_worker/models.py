@@ -38,7 +38,7 @@ class ModelDownloader:
         self.hf_dir.mkdir(parents=True, exist_ok=True)
         snapshot_download(
             KnowledgeEmbedder.MODEL_NAME,
-            cache_dir=self.hf_dir,
+            cache_dir=self.hf_dir / "hub",
             allow_patterns=[
                 "*.json",
                 "*.txt",
