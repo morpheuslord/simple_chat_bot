@@ -54,11 +54,11 @@ async def get(h: Harness, path: str, token: str | None) -> httpx.Response:
 
 
 class TestMiddleware:
-    async def test_valid_token_reaches_the_app(self, cf: Harness):
+    async def test_valid_token_reaches_the_app(self, cf: Harness) -> None:
         r = await get(cf, "/api/v1/auth/me", make_token())
         assert r.status_code == 401  # got through; the app wants a session
 
-    async def test_missing_token(self, cf: Harness):
+    async def test_missing_token(self, cf: Harness) -> None:
         r = await get(cf, "/api/v1/auth/me", None)
         assert r.status_code == 403 and r.json()["error"]["code"] == "access_denied"
 
@@ -71,27 +71,27 @@ class TestMiddleware:
             "x" * 5000,
         ],
     )
-    async def test_garbage_tokens(self, cf: Harness, token: str):
+    async def test_garbage_tokens(self, cf: Harness, token: str) -> None:
         assert (await get(cf, "/api/v1/auth/me", token)).status_code == 403
 
-    async def test_wrong_audience(self, cf: Harness):
+    async def test_wrong_audience(self, cf: Harness) -> None:
         assert (await get(cf, "/api/v1/auth/me", make_token(aud="other"))).status_code == 403
 
-    async def test_wrong_issuer(self, cf: Harness):
+    async def test_wrong_issuer(self, cf: Harness) -> None:
         assert (
             await get(cf, "/api/v1/auth/me", make_token(iss="https://evil.cloudflareaccess.com"))
         ).status_code == 403
 
-    async def test_expired(self, cf: Harness):
+    async def test_expired(self, cf: Harness) -> None:
         assert (await get(cf, "/api/v1/auth/me", make_token(exp_in=-10))).status_code == 403
 
-    async def test_signed_by_another_key(self, cf: Harness):
+    async def test_signed_by_another_key(self, cf: Harness) -> None:
         assert (await get(cf, "/api/v1/auth/me", make_token(OTHER_KEY))).status_code == 403
 
-    async def test_unknown_kid(self, cf: Harness):
+    async def test_unknown_kid(self, cf: Harness) -> None:
         assert (await get(cf, "/api/v1/auth/me", make_token(kid="nope"))).status_code == 403
 
-    async def test_alg_none_is_refused(self, cf: Harness):
+    async def test_alg_none_is_refused(self, cf: Harness) -> None:
         token = jwt.encode(
             {"aud": AUD, "iss": ISSUER, "exp": int(time.time()) + 99},
             None,
@@ -100,26 +100,26 @@ class TestMiddleware:
         )
         assert (await get(cf, "/api/v1/auth/me", token)).status_code == 403
 
-    async def test_hs256_signed_with_the_public_key_is_refused(self, cf: Harness):
+    async def test_hs256_signed_with_the_public_key_is_refused(self, cf: Harness) -> None:
         public_pem = KEY.public_key().public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo)
         claims = {"aud": AUD, "iss": ISSUER, "exp": int(time.time()) + 99}
         forged = _hs256(claims, public_pem)
         assert (await get(cf, "/api/v1/auth/me", forged)).status_code == 403
 
-    async def test_token_without_expiry_is_refused(self, cf: Harness):
+    async def test_token_without_expiry_is_refused(self, cf: Harness) -> None:
         token = jwt.encode(
             {"aud": AUD, "iss": ISSUER}, KEY, algorithm="RS256", headers={"kid": "kid1"}
         )
         assert (await get(cf, "/api/v1/auth/me", token)).status_code == 403
 
-    async def test_healthz_skips_the_check(self, cf: Harness):
+    async def test_healthz_skips_the_check(self, cf: Harness) -> None:
         assert (await get(cf, "/healthz", None)).status_code == 200
 
-    async def test_login_is_covered_too(self, cf: Harness):
+    async def test_login_is_covered_too(self, cf: Harness) -> None:
         r = await cf.client.post("/api/v1/auth/login", json={"email": "a@b.co", "password": "x"})  # type: ignore[union-attr]
         assert r.status_code == 403
 
-    async def test_not_enabled_means_no_check(self, harness: Harness):
+    async def test_not_enabled_means_no_check(self, harness: Harness) -> None:
         r = await harness.client.get("/api/v1/auth/me")  # type: ignore[union-attr]
         assert r.status_code == 401
 
@@ -157,7 +157,7 @@ class TestJwksSource:
         data = jwt.algorithms.RSAAlgorithm.to_jwk(KEY.public_key(), as_dict=True)
         return {**data, "kid": kid, "alg": "RS256", "use": "sig"}
 
-    async def test_fetches_and_caches(self):
+    async def test_fetches_and_caches(self) -> None:
         src, clock, calls = self.make(
             lambda r: httpx.Response(200, json={"keys": [self.jwk("k1")]})
         )
@@ -168,7 +168,7 @@ class TestJwksSource:
         await src.key_for("k1")
         assert len(calls) == 2
 
-    async def test_unknown_kid_refetches_at_most_once_a_minute(self):
+    async def test_unknown_kid_refetches_at_most_once_a_minute(self) -> None:
         src, clock, calls = self.make(
             lambda r: httpx.Response(200, json={"keys": [self.jwk("k1")]})
         )
@@ -189,11 +189,11 @@ class TestJwksSource:
             httpx.Response(200, json={"nothing": []}),
         ],
     )
-    async def test_failures_yield_no_key_and_no_crash(self, response: httpx.Response):
+    async def test_failures_yield_no_key_and_no_crash(self, response: httpx.Response) -> None:
         src, _, _ = self.make(lambda r: response)
         assert await src.key_for("k1") is None
 
-    async def test_network_error(self):
+    async def test_network_error(self) -> None:
         def boom(request: httpx.Request) -> httpx.Response:
             raise httpx.ConnectError("down")
 

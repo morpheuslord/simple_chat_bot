@@ -63,7 +63,7 @@ class TestKnowledgeFiles:
     )
     async def test_valid_files_are_accepted(
         self, signed_in: Harness, bot_id: str, name: str, data: bytes
-    ):
+    ) -> None:
         r = await signed_in.post(
             f"/bots/{bot_id}/sources/files", files=files((name, data, "application/octet-stream"))
         )
@@ -96,7 +96,7 @@ class TestKnowledgeFiles:
     )
     async def test_content_must_match_the_extension(
         self, signed_in: Harness, bot_id: str, name: str, data: bytes
-    ):
+    ) -> None:
         r = await signed_in.post(
             f"/bots/{bot_id}/sources/files", files=files((name, data, "image/png"))
         )
@@ -123,20 +123,24 @@ class TestKnowledgeFiles:
             "a.html.exe",
         ],
     )
-    async def test_disallowed_names(self, signed_in: Harness, bot_id: str, name: str):
+    async def test_disallowed_names(self, signed_in: Harness, bot_id: str, name: str) -> None:
         r = await signed_in.post(
             f"/bots/{bot_id}/sources/files", files=files((name or "x", PNG, "image/png"))
         )
         assert r.status_code == 415, (name, r.text)
 
-    async def test_the_claimed_content_type_is_ignored(self, signed_in: Harness, bot_id: str):
+    async def test_the_claimed_content_type_is_ignored(
+        self, signed_in: Harness, bot_id: str
+    ) -> None:
         r = await signed_in.post(
             f"/bots/{bot_id}/sources/files", files=files(("a.pdf", PDF, "text/html"))
         )
         assert r.status_code == 202
         assert signed_in.knowledge.files[-1][2] == "application/pdf"
 
-    async def test_path_tricks_in_filename_are_flattened(self, signed_in: Harness, bot_id: str):
+    async def test_path_tricks_in_filename_are_flattened(
+        self, signed_in: Harness, bot_id: str
+    ) -> None:
         r = await signed_in.post(
             f"/bots/{bot_id}/sources/files",
             files=files(
@@ -147,13 +151,15 @@ class TestKnowledgeFiles:
         assert r.status_code == 202
         assert [f[1] for f in signed_in.knowledge.files] == ["passwd.txt", "evil.txt"]
 
-    async def test_empty_file(self, signed_in: Harness, bot_id: str):
+    async def test_empty_file(self, signed_in: Harness, bot_id: str) -> None:
         r = await signed_in.post(
             f"/bots/{bot_id}/sources/files", files=files(("a.txt", b"", "text/plain"))
         )
         assert r.status_code == 400
 
-    async def test_exactly_at_the_limit_and_just_over(self, signed_in: Harness, bot_id: str):
+    async def test_exactly_at_the_limit_and_just_over(
+        self, signed_in: Harness, bot_id: str
+    ) -> None:
         ok = PDF + b"0" * (25 * MB - len(PDF))
         r = await signed_in.post(
             f"/bots/{bot_id}/sources/files", files=files(("big.pdf", ok, "application/pdf"))
@@ -166,7 +172,7 @@ class TestKnowledgeFiles:
         assert r.status_code == 413 and r.json()["error"]["code"] == "payload_too_large"
         assert len(signed_in.knowledge.files) == 1
 
-    async def test_one_bad_file_rejects_the_batch(self, signed_in: Harness, bot_id: str):
+    async def test_one_bad_file_rejects_the_batch(self, signed_in: Harness, bot_id: str) -> None:
         r = await signed_in.post(
             f"/bots/{bot_id}/sources/files",
             files=files(("good.txt", b"fine", "text/plain"), ("bad.pdf", PNG, "application/pdf")),
@@ -174,7 +180,7 @@ class TestKnowledgeFiles:
         assert r.status_code == 415
         assert not signed_in.knowledge.files
 
-    async def test_file_count_limits(self, signed_in: Harness, bot_id: str):
+    async def test_file_count_limits(self, signed_in: Harness, bot_id: str) -> None:
         many = files(*[(f"f{i}.txt", b"x", "text/plain") for i in range(11)])
         assert (
             await signed_in.post(f"/bots/{bot_id}/sources/files", files=many)
@@ -188,7 +194,7 @@ class TestKnowledgeFiles:
         ten = files(*[(f"f{i}.txt", b"x", "text/plain") for i in range(10)])
         assert (await signed_in.post(f"/bots/{bot_id}/sources/files", files=ten)).status_code == 202
 
-    async def test_zip_bomb_is_refused(self, signed_in: Harness, bot_id: str):
+    async def test_zip_bomb_is_refused(self, signed_in: Harness, bot_id: str) -> None:
         bomb = ooxml("word/document.xml", {"big.bin": b"\x00" * (60 * MB)})
         assert len(bomb) < 1 * MB
         r = await signed_in.post(
@@ -196,7 +202,7 @@ class TestKnowledgeFiles:
         )
         assert r.status_code == 415
 
-    async def test_needs_auth_and_csrf(self, harness: Harness):
+    async def test_needs_auth_and_csrf(self, harness: Harness) -> None:
         r = await harness.client.post(  # type: ignore[union-attr]
             f"/api/v1/bots/{uuid4()}/sources/files", files=files(("a.txt", b"x", "text/plain"))
         )
@@ -204,7 +210,7 @@ class TestKnowledgeFiles:
 
 
 class TestLogos:
-    async def test_valid_logo(self, signed_in: Harness, bot_id: str):
+    async def test_valid_logo(self, signed_in: Harness, bot_id: str) -> None:
         r = await signed_in.post(
             f"/bots/{bot_id}/media",
             data={"kind": "logo"},
@@ -226,7 +232,7 @@ class TestLogos:
     )
     async def test_only_real_raster_images(
         self, signed_in: Harness, bot_id: str, name: str, data: bytes
-    ):
+    ) -> None:
         r = await signed_in.post(
             f"/bots/{bot_id}/media",
             data={"kind": "logo"},
@@ -235,7 +241,7 @@ class TestLogos:
         assert r.status_code == 415
         assert not signed_in.bots.media
 
-    async def test_one_megabyte_cap(self, signed_in: Harness, bot_id: str):
+    async def test_one_megabyte_cap(self, signed_in: Harness, bot_id: str) -> None:
         ok = PNG + b"0" * (1 * MB - len(PNG))
         assert (
             await signed_in.post(
@@ -251,7 +257,7 @@ class TestLogos:
         )
         assert r.status_code == 413
 
-    async def test_bad_kind_and_missing_parts(self, signed_in: Harness, bot_id: str):
+    async def test_bad_kind_and_missing_parts(self, signed_in: Harness, bot_id: str) -> None:
         f = {"file": ("a.png", PNG, "image/png")}
         assert (
             await signed_in.post(f"/bots/{bot_id}/media", data={"kind": "favicon"}, files=f)
@@ -261,7 +267,7 @@ class TestLogos:
             await signed_in.post(f"/bots/{bot_id}/media", data={"kind": "logo"})
         ).status_code == 422
 
-    async def test_unknown_bot(self, signed_in: Harness):
+    async def test_unknown_bot(self, signed_in: Harness) -> None:
         r = await signed_in.post(
             f"/bots/{uuid4()}/media",
             data={"kind": "logo"},
@@ -278,7 +284,7 @@ class TestBodyLimit:
     ):
         calls: list[Message] = []
 
-        async def app(scope, receive, send):
+        async def app(scope, receive, send) -> None:
             while True:
                 msg = await receive()
                 if not msg.get("more_body"):
@@ -295,32 +301,32 @@ class TestBodyLimit:
         async def receive():
             return queue.pop(0)
 
-        async def send(m):
+        async def send(m) -> None:
             calls.append(m)
 
         await mw({"type": "http", "headers": headers, "method": "POST", "path": "/"}, receive, send)
         return calls
 
-    async def test_declared_length_too_big(self):
+    async def test_declared_length_too_big(self) -> None:
         calls = await self.run([b"x"], [(b"content-length", b"999")])
         assert calls[0]["status"] == 413
 
-    async def test_streamed_body_without_length_is_cut_off(self):
+    async def test_streamed_body_without_length_is_cut_off(self) -> None:
         calls = await self.run([b"x" * 6, b"x" * 6], [])
         assert calls[0]["status"] == 413
 
-    async def test_lying_content_length_is_cut_off(self):
+    async def test_lying_content_length_is_cut_off(self) -> None:
         calls = await self.run([b"x" * 20], [(b"content-length", b"3")])
         assert calls[0]["status"] == 413
 
-    async def test_garbage_content_length(self):
+    async def test_garbage_content_length(self) -> None:
         calls = await self.run([b"x"], [(b"content-length", b"-5")])
         assert calls[0]["status"] == 413
 
-    async def test_multipart_gets_the_larger_cap(self):
+    async def test_multipart_gets_the_larger_cap(self) -> None:
         calls = await self.run([b"x" * 50], [(b"content-type", b"multipart/form-data; boundary=x")])
         assert calls[0]["status"] == 200
 
-    async def test_small_body_passes(self):
+    async def test_small_body_passes(self) -> None:
         calls = await self.run([b"x" * 5], [])
         assert calls[0]["status"] == 200

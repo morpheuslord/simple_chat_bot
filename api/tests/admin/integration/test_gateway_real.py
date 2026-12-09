@@ -49,7 +49,7 @@ def gateway(real: RealHarness, redis_store: RedisStore) -> Gateway:
 class TestManualBans:
     async def test_a_ban_made_in_the_dashboard_blocks_the_visitor(
         self, admin: RealHarness, gateway: Gateway
-    ):
+    ) -> None:
         r = await admin.post(
             "/bans", json={"network": "198.51.100.7", "reason": "scraping", "duration_hours": 2}
         )
@@ -69,7 +69,7 @@ class TestManualBans:
 
     async def test_open_ended_cidr_and_bot_scope(
         self, admin: RealHarness, gateway: Gateway, bot: BotView, bot_factory
-    ):
+    ) -> None:
         other = await bot_factory()
         await admin.post("/bans", json={"network": "203.0.113.0/24", "reason": "net"})
         scoped = await admin.post(
@@ -93,7 +93,9 @@ class TestManualBans:
             {"network": "1.2.3.4", "reason": "x", "bot_id": "6b0a3a54-75f8-4e45-8d6c-1b2f3a4b5c6d"},
         ],
     )
-    async def test_unsafe_bans_are_refused(self, admin: RealHarness, gateway: Gateway, body):
+    async def test_unsafe_bans_are_refused(
+        self, admin: RealHarness, gateway: Gateway, body
+    ) -> None:
         r = await admin.post("/bans", json=body)
         assert r.status_code == 422, r.text
         async with admin.database.session() as s:
@@ -101,7 +103,7 @@ class TestManualBans:
 
     async def test_lift_unbans_at_once_and_clears_the_score(
         self, admin: RealHarness, gateway: Gateway
-    ):
+    ) -> None:
         ban = (await admin.post("/bans", json={"network": "198.51.100.7", "reason": "x"})).json()
         visitor = gateway.visitor("198.51.100.7")
         await gateway.scores.add(visitor.ip_hash, 50)
@@ -110,7 +112,7 @@ class TestManualBans:
         assert await gateway.scores.current(visitor.ip_hash) == 0.0
         assert (await admin.post(f"/bans/{uuid4()}/lift")).status_code == 404
 
-    async def test_permanent_review_flow(self, admin: RealHarness, gateway: Gateway):
+    async def test_permanent_review_flow(self, admin: RealHarness, gateway: Gateway) -> None:
         now = admin.clock.now()
         visitor = gateway.visitor("198.51.100.20")
         async with admin.database.session() as s:
@@ -156,12 +158,12 @@ class TestManualBans:
         for path in (f"/bans/{uuid4()}/confirm-permanent", f"/bans/{uuid4()}/dismiss-flag"):
             assert (await admin.post(path)).status_code == 404
 
-    async def test_a_lifted_ban_cannot_be_confirmed(self, admin: RealHarness):
+    async def test_a_lifted_ban_cannot_be_confirmed(self, admin: RealHarness) -> None:
         ban = (await admin.post("/bans", json={"network": "198.51.100.7", "reason": "x"})).json()
         await admin.post(f"/bans/{ban['id']}/lift")
         assert (await admin.post(f"/bans/{ban['id']}/confirm-permanent")).status_code == 404
 
-    async def test_bans_are_audited(self, admin: RealHarness):
+    async def test_bans_are_audited(self, admin: RealHarness) -> None:
         ban = (await admin.post("/bans", json={"network": "198.51.100.7", "reason": "x"})).json()
         await admin.post(f"/bans/{ban['id']}/lift")
         async with admin.database.session() as s:
@@ -174,7 +176,9 @@ class TestManualBans:
 
 
 class TestExemptions:
-    async def test_add_and_remove_reach_the_gateway(self, admin: RealHarness, gateway: Gateway):
+    async def test_add_and_remove_reach_the_gateway(
+        self, admin: RealHarness, gateway: Gateway
+    ) -> None:
         r = await admin.post("/exemptions", json={"network": "192.168.1.0/24", "note": "office"})
         assert r.status_code == 201, r.text
         assert r.json()["network"] == "192.168.1.0/24" and r.json()["note"] == "office"
@@ -188,7 +192,7 @@ class TestExemptions:
         assert (await admin.delete(f"/exemptions/{r.json()['id']}")).status_code == 404
 
     @pytest.mark.parametrize("network", ["0.0.0.0/0", "8.0.0.0/8", "nope", "::/0"])
-    async def test_bad_or_too_wide_networks(self, admin: RealHarness, network: str):
+    async def test_bad_or_too_wide_networks(self, admin: RealHarness, network: str) -> None:
         assert (
             await admin.post("/exemptions", json={"network": network, "note": "x"})
         ).status_code == 422
@@ -197,7 +201,7 @@ class TestExemptions:
 class TestScoresAndPolicy:
     async def test_current_score_comes_from_the_gateways_keeper(
         self, admin: RealHarness, gateway: Gateway, bot: BotView
-    ):
+    ) -> None:
         visitor = gateway.visitor("198.51.100.99")
         await gateway.scores.add(visitor.ip_hash, 12)
         async with admin.database.session() as s:
@@ -219,7 +223,7 @@ class TestScoresAndPolicy:
         admin.clock.advance(3600)
         assert (await admin.get(f"/scores/{visitor.ip_hash}")).json()["current_score"] == 6.0
 
-    async def test_policy_is_stored_in_the_gateways_format(self, admin: RealHarness):
+    async def test_policy_is_stored_in_the_gateways_format(self, admin: RealHarness) -> None:
         async with admin.database.session() as s:
             s.add(
                 SettingEntry(
@@ -263,7 +267,7 @@ class TestScoresAndPolicy:
 
     async def test_inconsistent_thresholds_are_refused_and_nothing_is_saved(
         self, admin: RealHarness
-    ):
+    ) -> None:
         r = await admin.patch(
             "/settings", json={"gateway_policy": {"warn_at": 50, "throttle_at": 20, "ban_at": 35}}
         )
@@ -272,7 +276,9 @@ class TestScoresAndPolicy:
             assert await s.get(SettingEntry, "gateway_policy") is None
 
 
-async def test_create_admin_app_builds_from_settings_and_cleans_up(settings, database, redis_store):
+async def test_create_admin_app_builds_from_settings_and_cleans_up(
+    settings, database, redis_store
+) -> None:
     from scb_api.admin import create_admin_app
 
     app = create_admin_app(settings)

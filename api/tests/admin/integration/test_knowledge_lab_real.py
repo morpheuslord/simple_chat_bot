@@ -84,7 +84,7 @@ async def seed_source(
 
 
 class TestSources:
-    async def test_file_upload_is_stored_and_queued(self, admin: RealHarness, bot: BotView):
+    async def test_file_upload_is_stored_and_queued(self, admin: RealHarness, bot: BotView) -> None:
         r = await admin.post(
             f"/bots/{bot.id}/sources/files",
             files=[("files", ("../guide.pdf", PDF, "application/pdf"))],
@@ -107,7 +107,7 @@ class TestSources:
             and row.settings["mime"] == "application/pdf"
         )  # type: ignore[union-attr]
 
-    async def test_url_and_crawl(self, admin: RealHarness, bot: BotView):
+    async def test_url_and_crawl(self, admin: RealHarness, bot: BotView) -> None:
         one = (
             await admin.post(f"/bots/{bot.id}/sources/urls", json={"url": "https://docs.test/a"})
         ).json()
@@ -122,7 +122,7 @@ class TestSources:
         assert admin.queue.enqueued == [UUID(one["id"]), UUID(crawl["id"])]
         assert (await admin.get(f"/bots/{bot.id}/sources")).json()["items"][0]["id"] == crawl["id"]
 
-    async def test_unknown_bot(self, admin: RealHarness):
+    async def test_unknown_bot(self, admin: RealHarness) -> None:
         r = await admin.post(f"/bots/{uuid4()}/sources/urls", json={"url": "https://docs.test"})
         assert r.status_code == 404
         r = await admin.post(
@@ -130,7 +130,7 @@ class TestSources:
         )
         assert r.status_code == 404 and not admin.queue.enqueued
 
-    async def test_reingest_and_delete(self, admin: RealHarness, bot: BotView):
+    async def test_reingest_and_delete(self, admin: RealHarness, bot: BotView) -> None:
         sid, chunk_ids, _ = await seed_source(admin, bot, status=SourceStatus.FAILED)
         async with admin.database.session() as s:
             (await s.get(KnowledgeSource, sid)).error = "boom"  # type: ignore[union-attr]
@@ -148,7 +148,9 @@ class TestSources:
         assert (await admin.get(f"/sources/{sid}")).status_code == 404
         assert (await admin.delete(f"/sources/{sid}")).status_code == 404
 
-    async def test_deleting_a_file_source_removes_its_file(self, admin: RealHarness, bot: BotView):
+    async def test_deleting_a_file_source_removes_its_file(
+        self, admin: RealHarness, bot: BotView
+    ) -> None:
         item = (
             await admin.post(
                 f"/bots/{bot.id}/sources/files",
@@ -162,7 +164,7 @@ class TestSources:
 
 
 class TestBrowserAndReview:
-    async def test_chunk_filters(self, admin: RealHarness, bot: BotView):
+    async def test_chunk_filters(self, admin: RealHarness, bot: BotView) -> None:
         sid, chunk_ids, image_ids = await seed_source(admin, bot)
         everything = (await admin.get(f"/bots/{bot.id}/chunks")).json()["items"]
         assert [c["ordinal"] for c in everything] == [0, 1, 2]
@@ -181,7 +183,7 @@ class TestBrowserAndReview:
             and imgs[0]["caption"] == "fig 0"
         )
 
-    async def test_image_file_is_served_locked_down(self, admin: RealHarness, bot: BotView):
+    async def test_image_file_is_served_locked_down(self, admin: RealHarness, bot: BotView) -> None:
         _, _, image_ids = await seed_source(admin, bot)
         async with admin.database.session() as s:
             media = await s.scalar(select(Media))
@@ -191,11 +193,11 @@ class TestBrowserAndReview:
         assert r.headers["x-content-type-options"] == "nosniff"
         assert (await admin.get(f"/images/{uuid4()}/file")).status_code == 404
 
-    async def test_image_with_a_missing_file_is_404(self, admin: RealHarness, bot: BotView):
+    async def test_image_with_a_missing_file_is_404(self, admin: RealHarness, bot: BotView) -> None:
         _, _, image_ids = await seed_source(admin, bot)
         assert (await admin.get(f"/images/{image_ids[0]}/file")).status_code == 404
 
-    async def test_review_queue_and_bulk_decisions(self, admin: RealHarness, bot: BotView):
+    async def test_review_queue_and_bulk_decisions(self, admin: RealHarness, bot: BotView) -> None:
         sid, chunk_ids, image_ids = await seed_source(admin, bot)
         queue = (await admin.get(f"/bots/{bot.id}/review")).json()
         assert {i["type"] for i in queue["items"]} == {"chunk", "image"} and len(
@@ -235,7 +237,7 @@ class TestBrowserAndReview:
 
     async def test_decisions_cannot_touch_another_bots_items(
         self, admin: RealHarness, bot: BotView, bot_factory
-    ):
+    ) -> None:
         other = await bot_factory()
         _, chunk_ids, _ = await seed_source(admin, other)
         r = await admin.post(
@@ -246,7 +248,7 @@ class TestBrowserAndReview:
         async with admin.database.session() as s:
             assert (await s.get(KnowledgeChunk, chunk_ids[0])).state is ItemState.HELD  # type: ignore[union-attr]
 
-    async def test_single_item_state_changes(self, admin: RealHarness, bot: BotView):
+    async def test_single_item_state_changes(self, admin: RealHarness, bot: BotView) -> None:
         _, chunk_ids, image_ids = await seed_source(admin, bot)
         r = await admin.patch(f"/chunks/{chunk_ids[0]}", json={"state": "approved"})
         assert r.json()["state"] == "approved" and r.json()["image_ids"] == [str(image_ids[0])]
@@ -280,7 +282,7 @@ class FakeRetrieval:
 class TestPreview:
     async def test_preview_joins_retrieval_with_stored_rows(
         self, admin: RealHarness, bot: BotView, bot_factory
-    ):
+    ) -> None:
         _, chunk_ids, image_ids = await seed_source(admin, bot)
         foreign_bot = await bot_factory()
         _, foreign_chunks, _ = await seed_source(admin, foreign_bot)
@@ -304,7 +306,7 @@ class TestPreview:
 
     async def test_preview_needs_the_retrieval_layer_and_a_bot(
         self, admin: RealHarness, bot: BotView
-    ):
+    ) -> None:
         r = await admin.post(f"/bots/{bot.id}/retrieval-preview", json={"question": "hi"})
         assert r.status_code == 503
         r = await admin.post(f"/bots/{uuid4()}/retrieval-preview", json={"question": "hi"})
@@ -319,7 +321,7 @@ class TestLab:
 
     CASE = {"question": "What is X?", "expected": "answered", "must_mention": ["X"]}
 
-    async def test_sets_and_cases(self, admin: RealHarness, bot: BotView):
+    async def test_sets_and_cases(self, admin: RealHarness, bot: BotView) -> None:
         set_id = await self.make_set(admin, bot)
         case = await admin.post(
             f"/test-sets/{set_id}/cases",
@@ -342,7 +344,7 @@ class TestLab:
         assert (await admin.delete(f"/test-sets/{set_id}")).status_code == 204
         assert (await admin.get(f"/test-sets/{set_id}/cases")).status_code == 404
 
-    async def test_unknown_ids(self, admin: RealHarness, bot: BotView):
+    async def test_unknown_ids(self, admin: RealHarness, bot: BotView) -> None:
         assert (
             await admin.post(f"/bots/{uuid4()}/test-sets", json={"name": "x"})
         ).status_code == 404
@@ -354,7 +356,7 @@ class TestLab:
         assert (await admin.patch(f"/test-sets/{uuid4()}", json={"name": "x"})).status_code == 404
         assert (await admin.post(f"/test-sets/{uuid4()}/runs", json={})).status_code == 404
 
-    async def test_case_limit(self, admin: RealHarness, bot: BotView):
+    async def test_case_limit(self, admin: RealHarness, bot: BotView) -> None:
         set_id = await self.make_set(admin, bot)
         for _ in range(200):
             await admin.services.test_lab.create_case(  # type: ignore[attr-defined]
@@ -366,7 +368,7 @@ class TestLab:
         r = await admin.post(f"/test-sets/{set_id}/cases", json=self.CASE)
         assert r.status_code == 409
 
-    async def test_run_lifecycle(self, admin: RealHarness, bot: BotView):
+    async def test_run_lifecycle(self, admin: RealHarness, bot: BotView) -> None:
         set_id = await self.make_set(admin, bot)
         empty = await admin.post(f"/test-sets/{set_id}/runs", json={})
         assert empty.status_code == 400  # nothing to run
@@ -404,7 +406,7 @@ class TestLab:
         assert [r["id"] for r in listing] == [str(run_id)]
         assert (await admin.get(f"/test-runs?bot_id={uuid4()}")).json()["items"] == []
 
-    async def test_cancel(self, admin: RealHarness, bot: BotView):
+    async def test_cancel(self, admin: RealHarness, bot: BotView) -> None:
         set_id = await self.make_set(admin, bot)
         await admin.post(f"/test-sets/{set_id}/cases", json=self.CASE)
         run_id = (await admin.post(f"/test-sets/{set_id}/runs", json={})).json()["id"]
@@ -415,7 +417,7 @@ class TestLab:
         assert (await admin.post(f"/test-runs/{uuid4()}/cancel")).status_code == 404
         assert (await admin.get(f"/test-runs/{uuid4()}")).status_code == 404
 
-    async def test_cannot_cancel_a_finished_run(self, admin: RealHarness, bot: BotView):
+    async def test_cannot_cancel_a_finished_run(self, admin: RealHarness, bot: BotView) -> None:
         set_id = await self.make_set(admin, bot)
         await admin.post(f"/test-sets/{set_id}/cases", json=self.CASE)
         run_id = UUID((await admin.post(f"/test-sets/{set_id}/runs", json={})).json()["id"])
@@ -424,7 +426,7 @@ class TestLab:
             await s.commit()
         assert (await admin.post(f"/test-runs/{run_id}/cancel")).json()["status"] == "done"
 
-    async def test_playground_needs_the_pipeline(self, admin: RealHarness, bot: BotView):
+    async def test_playground_needs_the_pipeline(self, admin: RealHarness, bot: BotView) -> None:
         body = {"bot_id": str(bot.id), "messages": [{"role": "user", "text": "hi"}]}
         assert (await admin.post("/playground/run", json=body)).status_code == 503
         compare = {**body, "setups": [{"label": "a"}]}
@@ -434,10 +436,10 @@ class TestLab:
 @pytest.mark.parametrize(
     "path", ["/bots", "/providers", "/settings", "/admins", "/bans", "/requests", "/overview"]
 )
-async def test_every_list_works_on_an_empty_install(admin: RealHarness, path: str):
+async def test_every_list_works_on_an_empty_install(admin: RealHarness, path: str) -> None:
     r = await admin.get(path)
     assert r.status_code == 200, r.text
 
 
-async def test_the_app_still_builds_from_runtime(real: RealHarness):
+async def test_the_app_still_builds_from_runtime(real: RealHarness) -> None:
     assert AdminAppFactory(real.runtime.config(), real.runtime.services()).build() is not None
