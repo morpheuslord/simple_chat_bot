@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import ClassVar
 
@@ -12,6 +12,7 @@ from genai_prices.types import TieredPrices
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
+from scb_core.clock import Clock
 from scb_core.db import Database
 from scb_core.db.enums import PriceSource, ProviderKind
 from scb_core.db.models import ModelPrice
@@ -178,8 +179,24 @@ class PriceTable:
     at the input price rather than for free.
     """
 
-    def __init__(self, database: Database) -> None:
+    def __init__(
+        self,
+        database: Database,
+        clock: Clock | None = None,
+        ttl: timedelta = timedelta(seconds=60),
+    ) -> None:
         self._database = database
+        self._clock = clock or Clock()
+        self._ttl = ttl
+        self._cached: tuple[datetime, PriceBook] | None = None
+
+    async def book(self) -> PriceBook:
+        """The current book, reloaded at most once per `ttl` so dashboard
+        edits reach the running pipeline without a restart."""
+        now = self._clock.now()
+        if self._cached is None or now - self._cached[0] >= self._ttl:
+            self._cached = (now, await self.load())
+        return self._cached[1]
 
     async def load(self, use_defaults: bool = True) -> PriceBook:
         async with self._database.session() as session:

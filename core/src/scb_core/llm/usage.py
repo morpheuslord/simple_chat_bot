@@ -4,11 +4,14 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from decimal import Decimal
+from uuid import UUID
 
 from pydantic import BaseModel, Field
 from pydantic_ai.messages import ModelMessage, ModelResponse
 
+from scb_core.db import Database
 from scb_core.db.enums import UsageStage
+from scb_core.db.models import StageUsage
 from scb_core.llm.factory import BuiltModel
 from scb_core.llm.prices import PriceBook, TokenCounts
 
@@ -49,6 +52,10 @@ class UsageRecorder:
     LOCAL = "local"
 
     def __init__(self, prices: PriceBook) -> None:
+        self._prices = prices
+
+    def update_prices(self, prices: PriceBook) -> None:
+        """Swap in a fresher price book (the dashboard's table may change)."""
         self._prices = prices
 
     def from_messages(
@@ -113,3 +120,42 @@ class UsageRecorder:
             latency_ms=max(latency_ms, 0),
             is_test=is_test,
         )
+
+
+class StageUsageWriter:
+    """Stores usage rows in `stage_usage`, tied to a request or a test result."""
+
+    def __init__(self, database: Database) -> None:
+        self._database = database
+
+    async def save(
+        self,
+        bot_id: UUID,
+        records: Sequence[StageUsageRecord],
+        request_id: int | None = None,
+        test_run_result_id: UUID | None = None,
+    ) -> None:
+        if not records:
+            return
+        async with self._database.session() as session:
+            session.add_all(
+                StageUsage(
+                    request_id=request_id,
+                    test_run_result_id=test_run_result_id,
+                    bot_id=bot_id,
+                    stage=r.stage,
+                    provider_kind=r.provider_kind[:32],
+                    model_name=r.model_name[:200],
+                    input_tokens=r.input_tokens,
+                    output_tokens=r.output_tokens,
+                    cache_read_tokens=r.cache_read_tokens,
+                    cache_write_tokens=r.cache_write_tokens,
+                    model_requests=r.model_requests,
+                    tool_calls=r.tool_calls,
+                    cost_usd=r.cost_usd,
+                    latency_ms=r.latency_ms,
+                    is_test=r.is_test,
+                )
+                for r in records
+            )
+            await session.commit()
