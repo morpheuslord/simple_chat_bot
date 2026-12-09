@@ -93,7 +93,7 @@ class SignedTokenCodec:
         if len(parts) != 4 or parts[0] != "v1" or parts[1] != "k1":
             raise TokenInvalid("format")
         body = ".".join(parts[:3])
-        if not hmac.compare_digest(self._mac(body), parts[3]):
+        if not hmac.compare_digest(self._mac(body).encode(), parts[3].encode()):
             raise TokenInvalid("signature")
         try:
             pad = "=" * (-len(parts[2]) % 4)

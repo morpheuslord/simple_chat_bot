@@ -14,12 +14,12 @@ class _StrictBody(BaseModel):
 
 
 class ChallengeRequest(_StrictBody):
-    ticket: str = Field(min_length=1, max_length=2048)
+    ticket: str = Field(min_length=1, max_length=2048, pattern=r"^[A-Za-z0-9._~+/=-]+$")
 
 
 class VerifyRequest(_StrictBody):
-    challenge_id: str = Field(min_length=1, max_length=64)
-    turnstile_token: str = Field(min_length=1, max_length=2048)
+    challenge_id: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
+    turnstile_token: str = Field(min_length=1, max_length=2048, pattern=r"^[\x21-\x7e]+$")
 
 
 class ChatRequest(_StrictBody):
