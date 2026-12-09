@@ -89,6 +89,7 @@ class AdminRuntime:
             bootstrap_password=s.admin_bootstrap_password,
             cf_access_team_domain=s.cf_access_team_domain,
             cf_access_aud=s.cf_access_aud,
+            trusted_proxies=s.admin_trusted_proxies,
         )
 
     def services(self) -> AdminServices:

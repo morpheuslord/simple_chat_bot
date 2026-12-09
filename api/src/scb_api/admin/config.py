@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr
+from pydantic import BaseModel, ConfigDict, Field, IPvAnyNetwork, SecretStr
+from scb_core.settings import DEFAULT_TRUSTED_PROXIES
 
 
 class AdminConfig(BaseModel):
@@ -17,15 +18,22 @@ class AdminConfig(BaseModel):
     bootstrap_password: SecretStr | None = None
     cf_access_team_domain: str | None = None
     cf_access_aud: str | None = None
-    # Header that carries the real client IP behind the tunnel, if any.
-    client_ip_header: str | None = None
+    # Header the dashboard's nginx sets to the caller's address. It is read only
+    # when the request comes straight from one of `trusted_proxies`.
+    client_ip_header: str | None = "x-forwarded-for"
+    trusted_proxies: tuple[IPvAnyNetwork, ...] = DEFAULT_TRUSTED_PROXIES
 
     session_ttl_s: int = 12 * 3600
     pending_ttl_s: int = 300
     login_window_s: int = 900
     login_max_failures_per_account: int = 5
     login_max_failures_per_ip: int = 20
-    totp_max_attempts: int = 5
+    totp_max_attempts: int = 5  # wrong codes per pending login before it is dropped
+    # Wrong codes per admin (across logins) before two-factor sign-in locks.
+    totp_max_failures: int = 5
+    totp_lock_s: int = 900  # first lock; each further lock doubles
+    totp_lock_max_s: int = 24 * 3600
+    totp_failure_memory_s: int = 2 * 24 * 3600  # how long failures and lock history count
 
     @property
     def docs_enabled(self) -> bool:
