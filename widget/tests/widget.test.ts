@@ -1,0 +1,196 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { HostBridge } from "../src/widget/HostBridge";
+import { Widget } from "../src/widget/Widget";
+import { FakeServer, installTurnstile, makeConfig, settle } from "./support";
+
+function setConfig(config: unknown, raw?: string): void {
+  document.getElementById("scb-config")?.remove();
+  const s = document.createElement("script");
+  s.type = "application/json";
+  s.id = "scb-config";
+  s.textContent = raw ?? JSON.stringify(config);
+  document.head.appendChild(s);
+}
+
+function setReferrer(value: string): void {
+  Object.defineProperty(document, "referrer", { value, configurable: true });
+}
+
+function fakeWin(opts: { ancestors?: string[] | null; search?: string; parent?: unknown } = {}): Window {
+  const win = {
+    document,
+    location: { search: opts.search ?? "", ancestorOrigins: opts.ancestors === null ? undefined : (opts.ancestors ?? []) },
+    addEventListener: vi.fn(),
+  } as unknown as { parent: unknown };
+  win.parent = opts.parent ?? win;
+  return win as unknown as Window;
+}
+
+const mount = (win: Window, server = new FakeServer()) => ({ controller: new Widget(win, server.fetch).mount(), server });
+
+beforeEach(() => {
+  document.body.replaceChildren();
+  document.head.replaceChildren();
+  window.sessionStorage.clear();
+  installTurnstile("pass");
+  setReferrer("");
+});
+
+describe("Widget origin checks", () => {
+  it("mounts when an allowed ancestor is present", () => {
+    setConfig(makeConfig());
+    expect(mount(fakeWin({ ancestors: ["https://www.example.com"] })).controller).not.toBeNull();
+    expect(document.querySelector(".scb-root")).not.toBeNull();
+  });
+
+  it("mounts without ancestorOrigins when the referrer is allowed", () => {
+    setConfig(makeConfig());
+    setReferrer("https://www.example.com/pricing");
+    expect(mount(fakeWin({ ancestors: null })).controller).not.toBeNull();
+  });
+
+  it.each([
+    ["lookalike ancestor", ["https://www.example.com.evil.com"], ""],
+    ["foreign ancestor", ["https://evil.com"], "https://www.example.com/"],
+    ["null ancestor", ["null"], ""],
+    ["no ancestor info and no referrer", null, ""],
+    ["lookalike referrer only", null, "https://www.example.com.evil.com/"],
+    ["empty ancestors and no referrer", [], ""],
+    ["foreign referrer", null, "https://evil.com/"],
+  ])("stays inert: %s", async (_n, ancestors, referrer) => {
+    setConfig(makeConfig());
+    setReferrer(referrer);
+    const { controller, server } = mount(fakeWin({ ancestors }));
+    await settle();
+    expect(controller).toBeNull();
+    expect(document.querySelector(".scb-root")).toBeNull();
+    expect(server.calls).toHaveLength(0);
+    expect(document.head.querySelectorAll("script[src]")).toHaveLength(0);
+  });
+
+  it("stays inert with no config, broken json, or wrong shape", () => {
+    for (const raw of [undefined, "{broken", "null", "[]", '{"bot_id":1}', '{"bot_id":"b","ticket":"t"}']) {
+      document.head.replaceChildren();
+      if (raw !== undefined) setConfig(null, raw);
+      expect(mount(fakeWin({ ancestors: ["https://www.example.com"] })).controller).toBeNull();
+    }
+  });
+});
+
+describe("Widget look and config", () => {
+  const open = (look: unknown, extra: Record<string, unknown> = {}, search = "") => {
+    document.body.replaceChildren();
+    setConfig({ ...makeConfig(), look, ...extra });
+    mount(fakeWin({ ancestors: ["https://www.example.com"], search }));
+    return document.querySelector<HTMLElement>(".scb-root")!;
+  };
+
+  it("applies valid colours, theme and text", () => {
+    const root = open({ title: "Acme", theme: "dark", placeholder: "Ask", colors: { accent: "#aabbcc", background: "rgb(1, 2, 3)", text: "hsl(10 20% 30%)" } });
+    expect(root.style.getPropertyValue("--scb-accent")).toBe("#aabbcc");
+    expect(root.style.getPropertyValue("--scb-bg")).toBe("rgb(1, 2, 3)");
+    expect(root.style.getPropertyValue("--scb-text")).toBe("hsl(10 20% 30%)");
+    expect(root.dataset.theme).toBe("dark");
+    expect(root.querySelector("textarea")?.placeholder).toBe("Ask");
+  });
+
+  it("rejects css injection in colours", () => {
+    const root = open({
+      colors: {
+        accent: "red; background: url(https://evil.example/x)",
+        background: "url(https://evil.example/x)",
+        text: "expression(alert(1))",
+      },
+    });
+    expect(root.style.getPropertyValue("--scb-accent")).toBe("");
+    expect(root.style.getPropertyValue("--scb-bg")).toBe("");
+    expect(root.style.getPropertyValue("--scb-text")).toBe("");
+    expect(root.getAttribute("style") ?? "").not.toContain("evil");
+  });
+
+  it("treats title, placeholder, greeting and privacy text as text only", () => {
+    const evil = '<img src=x onerror="alert(1)"><script>alert(1)</script>';
+    const root = open({ title: evil, placeholder: evil }, { messages: { greeting: evil, privacy_notice: evil } });
+    expect(root.querySelector("img, script")).toBeNull();
+    expect(root.querySelector(".scb-title")?.textContent).toBe(evil.slice(0, 80));
+    expect(root.querySelector(".scb-privacy")?.textContent).toBe(evil);
+    expect(root.querySelector(".scb-msg")?.textContent).toBe(evil);
+  });
+
+  it("falls back to auto theme and a default title for junk values", () => {
+    const root = open({ theme: "<x>", title: 42, colors: "nope", placeholder: {} });
+    expect(root.dataset.theme).toBe("auto");
+    expect(root.querySelector(".scb-title")?.textContent).toBe("Chat");
+  });
+
+  it("only uses logos served from the chat origin", () => {
+    expect(open({ logo_url: "javascript:alert(1)" }).querySelector(".scb-logo")).toBeNull();
+    expect(open({ logo_url: "https://evil.example/logo.png" }).querySelector(".scb-logo")).toBeNull();
+    expect(open({ logo_media_id: "m1" }).querySelector(".scb-logo")?.getAttribute("src")).toContain("/media/b_test/logo");
+  });
+
+  it("uses panel mode by default and bubble mode on request", () => {
+    expect(open({}).dataset.mode).toBe("panel");
+    document.body.replaceChildren();
+    const bubble = open({}, {}, "?mode=bubble");
+    expect(bubble.dataset.mode).toBe("bubble");
+    expect(bubble.querySelector(".scb-launcher")).not.toBeNull();
+    document.body.replaceChildren();
+    expect(open({}, {}, "?mode=<script>").dataset.mode).toBe("panel");
+  });
+
+  it.each([[-5, 1], [0, 1], ["abc", 500], [1e9, 2000], [1.5, 500], [null, 500]])("clamps max_message_chars %j to %j", (input, expected) => {
+    setConfig({ ...makeConfig(), max_message_chars: input });
+    expect(Widget.readConfig(document)?.max_message_chars).toBe(expected);
+  });
+
+  it("tolerates a missing look and missing messages", () => {
+    setConfig({ bot_id: "b", ticket: "t", allowed_origins: ["https://www.example.com"] });
+    const cfg = Widget.readConfig(document);
+    expect(cfg?.look).toEqual({});
+    expect(cfg?.messages).toEqual({ greeting: "", privacy_notice: "" });
+  });
+});
+
+describe("HostBridge", () => {
+  function bridgeWin() {
+    const parent = { postMessage: vi.fn() };
+    let handler: (e: MessageEvent) => void = () => undefined;
+    const win = {
+      parent,
+      addEventListener: (_t: string, h: (e: MessageEvent) => void) => {
+        handler = h;
+      },
+    } as unknown as Window;
+    return { parent, win, fire: (e: Partial<MessageEvent>) => handler(e as MessageEvent) };
+  }
+
+  it("posts to the exact parent origin, never a wildcard", () => {
+    const { parent, win } = bridgeWin();
+    new HostBridge("https://www.example.com", win).post("scb:open");
+    expect(parent.postMessage).toHaveBeenCalledWith({ type: "scb:open" }, "https://www.example.com");
+  });
+
+  it("does nothing when the parent origin is unknown or we are top level", () => {
+    const { parent, win } = bridgeWin();
+    new HostBridge(null, win).post("scb:open");
+    expect(parent.postMessage).not.toHaveBeenCalled();
+    const top = { addEventListener: vi.fn() } as unknown as { parent: unknown };
+    top.parent = top;
+    new HostBridge("https://x.com", top as unknown as Window).post("scb:close");
+  });
+
+  it("accepts toggle only from the parent at the exact origin", () => {
+    const { parent, win, fire } = bridgeWin();
+    const toggle = vi.fn();
+    new HostBridge("https://www.example.com", win).listen(toggle);
+    fire({ origin: "https://evil.com", source: parent as unknown as MessageEventSource, data: { type: "scb:toggle" } });
+    fire({ origin: "https://www.example.com.evil.com", source: parent as unknown as MessageEventSource, data: { type: "scb:toggle" } });
+    fire({ origin: "https://www.example.com", source: null, data: { type: "scb:toggle" } });
+    fire({ origin: "https://www.example.com", source: parent as unknown as MessageEventSource, data: "scb:toggle" });
+    fire({ origin: "https://www.example.com", source: parent as unknown as MessageEventSource, data: { type: "other" } });
+    expect(toggle).not.toHaveBeenCalled();
+    fire({ origin: "https://www.example.com", source: parent as unknown as MessageEventSource, data: { type: "scb:toggle" } });
+    expect(toggle).toHaveBeenCalledTimes(1);
+  });
+});
