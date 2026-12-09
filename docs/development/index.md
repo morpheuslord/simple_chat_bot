@@ -30,14 +30,14 @@ flowchart LR
 | Web | FastAPI, async everywhere on request paths |
 | Data | SQLAlchemy 2 async with asyncpg, Alembic, Postgres 17 with pgvector |
 | Cache and queue | Redis 8 via `redis.asyncio` |
-| Models | Pydantic AI (pinned exact v2 version), Pydantic v2, `pydantic-settings` |
-| Ingestion | Docling, RapidOCR |
+| Models | Pydantic AI 2.80.0 (pinned exactly, `pydantic-ai-slim` with the provider extras), Pydantic v2, `pydantic-settings` |
+| Ingestion | Docling 2.157.0 (pinned exactly), RapidOCR on ONNX Runtime, CPU-only torch from the PyTorch CPU index |
 | Embeddings | `sentence-transformers`, `BAAI/bge-small-en-v1.5` |
 | HTTP client | `httpx.AsyncClient` |
-| Widget | TypeScript with Vite |
+| Widget | TypeScript with Vite (Node 22 in the image build, Node 24 in CI) |
 | Dashboard | React and TypeScript with Vite, served by nginx |
 | Lint and types | ruff, mypy (strict, pydantic plugin) |
-| Tests | pytest, `asyncio_mode=auto` |
+| Tests | pytest, `asyncio_mode=auto`. Vitest for the widget and dashboard |
 
 ## Principles
 

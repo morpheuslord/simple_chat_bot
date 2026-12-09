@@ -48,7 +48,7 @@ For a pre-release add `--prerelease`.
 
 1. **version-check** compares the tag with every version file.
 2. **images** builds `api`, `worker` and `dashboard` for `linux/amd64` and `linux/arm64` and pushes `0.1.0`, `0.1` and `latest` to GHCR.
-3. **release-assets** uploads `compose.yaml` and `env.example` to the release, with `SCB_VERSION` defaulting to `0.1.0`.
+3. **release-assets** uploads `compose.yaml` and `env.example` to the release, with `SCB_VERSION` defaulting to `0.1.0`. It only runs after all three images were pushed.
 
 Watch it under **Actions**, workflow `release`. Multi-arch builds take a while, mostly the worker image (it bakes in the models).
 

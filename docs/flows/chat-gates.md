@@ -4,47 +4,53 @@ Every `POST /v1/chat` passes a fixed list of gates before the answer pipeline se
 
 ```mermaid
 flowchart TD
-    REQ["POST /v1/chat"] --> G1{"CF-Connecting-IP present?"}
-    G1 -->|no| X1["reject"]
-    G1 -->|yes| G2{"Content-Type JSON, body at most 2 KB?"}
-    G2 -->|no| X2["400 bad_request + protocol violation"]
-    G2 -->|yes| G3{"Exactly message string, strict schema?"}
-    G3 -->|no| X2
-    G3 -->|yes| G4{"Origin is chat domain, Sec-Fetch-Site same-origin?"}
-    G4 -->|no| X3["403 blocked + header mismatch"]
-    G4 -->|yes| G5{"Session key valid? signature, expiry, kid"}
-    G5 -->|no| X4["401 reverify + tampering"]
-    G5 -->|yes| G6{"Session exists, ip hash and ua hash match, bot matches?"}
-    G6 -->|no| X4
-    G6 -->|yes| G7{"X-Seq equals last plus 1?"}
-    G7 -->|no| X5["401 reverify + replay or bad sequence"]
-    G7 -->|yes| G8{"Message budget left?"}
-    G8 -->|no| X4
-    G8 -->|yes| G9{"Score below block threshold, address not banned?"}
-    G9 -->|no| X6["403 blocked"]
-    G9 -->|yes| G10{"Per-IP and per-bot rates ok, spend cap not reached?"}
-    G10 -->|rate| X7["429 slow_down + rate limit event"]
-    G10 -->|cap| X8["503 unavailable"]
-    G10 -->|ok| PIPE["Answer pipeline"]
+    REQ["POST /v1/chat"] --> G1{"Exactly one valid<br/>CF-Connecting-IP?"}
+    G1 -->|no| X1["400 bad_request, no score"]
+    G1 -->|yes| G2{"Address banned?"}
+    G2 -->|yes| X6["403 blocked"]
+    G2 -->|no| G3{"Origin is the chat origin and<br/>Sec-Fetch-Site same-origin?"}
+    G3 -->|no| X2["400 bad_request + header mismatch"]
+    G3 -->|yes| G4{"Session key present, signed,<br/>unexpired, same ip and ua hash?"}
+    G4 -->|no| X4["401 reverify<br/>(+ tampering or header mismatch when forged)"]
+    G4 -->|yes| G5{"X-Seq is one positive integer?"}
+    G5 -->|no| X3["400 bad_request + tampering"]
+    G5 -->|yes| G6{"JSON, 2 KB or less,<br/>exactly message, bot max length?"}
+    G6 -->|no| X5["400 bad_request + protocol violation"]
+    G6 -->|yes| G7{"Bot enabled?"}
+    G7 -->|no| X8["503 unavailable"]
+    G7 -->|yes| G8{"Throttle, per-address and<br/>per-bot rates ok?"}
+    G8 -->|no| X7["429 slow_down<br/>(+ rate limit event, except per-bot)"]
+    G8 -->|yes| G9{"Session advance: X-Seq is last + 1,<br/>budget left, not expired?"}
+    G9 -->|no| X9["401 reverify<br/>(+ tampering for bad sequence)"]
+    G9 -->|yes| PIPE["Answer pipeline"]
+    PIPE --> CAP["Spend cap or provider failure:<br/>200 with the unavailable message"]
 ```
 
 ## The gates in order
 
 | # | Gate | Failure | Score event |
 |---|---|---|---|
-| 1 | Trusted IP header present | reject | none |
-| 2 | `Content-Type: application/json`, body 2 KB or less | `400 bad_request` | protocol violation |
-| 3 | Body is exactly `{"message": "<str>"}` (strict model, `extra="forbid"`) | `400 bad_request` | protocol violation |
-| 4 | `Origin` is the chat domain itself and `Sec-Fetch-Site: same-origin` | `403 blocked` | header or origin mismatch |
-| 5 | Session key signature, expiry, `kid` | `401 reverify` | tampering (10) when the signature is wrong |
-| 6 | Session exists, IP hash and UA hash match, bot matches | `401 reverify` | tampering or failed verification |
-| 7 | `X-Seq` is exactly last plus 1 (atomic in Redis) | `401 reverify` | replay or bad sequence (10) |
-| 8 | Message budget left | `401 reverify` | none |
-| 9 | Score under the block threshold, address not banned | `403 blocked` | none |
-| 10 | Per-IP rate, per-bot rate, per-bot spend cap | `429 slow_down` or `503 unavailable` | rate limit (3) for rates |
+| 1 | Exactly one valid `CF-Connecting-IP` | `400 bad_request` | none (there is no visitor to score) |
+| 2 | Address not banned | `403 blocked` | none |
+| 3 | `Origin` is the chat origin itself and `Sec-Fetch-Site: same-origin` | `400 bad_request` | header mismatch (5) |
+| 4 | `Authorization: Bearer <session key>`: shape, signature, expiry, `kid` | `401 reverify` | none when the key is missing or expired. Tampering (10) when the shape or signature is wrong |
+| 5 | Key's IP hash and UA hash match this request | `401 reverify` | none for a changed IP. Header mismatch (5) for a changed user agent |
+| 6 | `X-Seq` appears once and is a positive integer | `400 bad_request` | tampering (10) |
+| 7 | `Content-Type: application/json`, body 2 KB or less, body is exactly `{"message": "<str>"}` (strict model, `extra="forbid"`) | `400 bad_request` | protocol violation (5) |
+| 8 | Bot exists and is enabled | `503 unavailable` | none |
+| 9 | Message no longer than the bot's `max_message_chars` | `400 bad_request` | protocol violation (5) |
+| 10 | Rates: one message per throttle interval while throttled, per-address messages, per-bot messages per minute | `429 slow_down` with `Retry-After` | rate limit (3) for the first two. The per-bot limit is not the visitor's fault and is not scored |
+| 11 | Session advance (one atomic Redis step): `X-Seq` is exactly last plus 1, session bound to this bot, IP hash and UA hash, message budget left, idle and absolute lifetime, not older than a forced re-verify | `401 reverify` | tampering (10) for a bad sequence or a binding mismatch. None for expiry, exhausted budget or a forced re-verify |
+| 12 | The bot still allows the page the session was created for | `503 unavailable` | none |
 
 !!! info "Coarse errors only"
     Responses never say which check failed. A client sees `reverify`, `slow_down`, `blocked`, `unavailable` or `bad_request`. This stops an attacker from probing the gates one at a time.
+
+!!! note "A refusal can turn into a ban"
+    Every refusal that carries a score is recorded and added to the address's score. If that crosses the ban threshold, the same response becomes `403 blocked` with a `Retry-After`.
+
+!!! note "Spend cap and provider trouble"
+    These are not gates. They are decided inside the pipeline, after every gate above has passed. The reply is `200` with the bot's `unavailable` message and `"label": "unavailable"`. No score is added.
 
 ## The sequence check, up close
 
@@ -74,12 +80,13 @@ sequenceDiagram
     participant P as Pipeline
     participant DB as Postgres
     W->>G: POST /v1/chat (Bearer key, X-Seq n, message)
-    G->>G: Schema, size, origin, signature
-    G->>R: Atomic: seq check, budget, rates, score, ban, spend cap
+    G->>G: IP, ban, origin, key signature, schema, size
+    G->>R: Rate counters
+    G->>R: Atomic session advance: seq, budget, expiry, binding
     R-->>G: all pass
     G->>P: ChatTurn (bot, session, message, history)
     P-->>G: ChatReply (text, label, images, events, usage)
-    G->>R: Apply scoring events, spend, history
+    G->>R: Apply scoring events, store this turn in the session history
     G->>DB: Write requests row and stage_usage rows
     G-->>W: reply, label, images, messages_left, notice
 ```

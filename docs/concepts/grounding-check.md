@@ -19,14 +19,14 @@ flowchart TD
 
 ## The four checks
 
-1. **Sentence similarity.** Each remaining sentence must be similar enough to at least one cited passage by embedding similarity (local model).
-2. **Word overlap.** It must also share enough content words with that passage.
+1. **Sentence similarity.** Each remaining sentence must be similar enough to at least one cited passage by embedding similarity (local model, cosine of at least 0.55).
+2. **Word overlap.** It must also share enough content words with that same passage (at least 35 percent of its content words).
 3. **Hard facts.** Numbers, percentages, prices, versions, dates, URLs, emails, product and feature names must appear in the cited passages, or in the bot's own config (for example the contact address).
 4. **Sensitivity scan.** Secret-like patterns (keys, tokens, private IPs, internal hostnames, file paths, stack traces), vulnerability language (CVE, exploit, bypass, misconfiguration and so on) and the bot's restricted keywords.
 
 ## The judge
 
-If anything is flagged, a cheap **judge agent** reviews the reply. It returns structured output `{verdict, problem_sentences}`.
+If anything is flagged, a cheap **judge agent** reviews the reply (the bot's `models.judge`, or the answer model when none is set; output capped at 200 tokens). It returns structured output `{verdict, problem_sentences}`. If the judge cannot be built or fails, the visitor gets the conservative reply: the deflection when the sensitivity scan flagged it, else "not in knowledge".
 
 | Verdict | Result |
 |---|---|
@@ -51,7 +51,7 @@ stateDiagram-v2
 
 ## Non-English answers
 
-Non-English answers **always** go to the judge. The local embedding model is English-only and cannot compare them to the sources.
+Non-English answers **always** go to the judge, judged by the answer's language label and by how much of it is plain ASCII letters. The local embedding model is English-only and cannot compare them to the sources. If the local embedding step itself fails, the answer goes to the judge too.
 
 ## Why this shape
 

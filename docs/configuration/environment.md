@@ -8,19 +8,20 @@ Read by `scb_core.settings.AppSettings` in every app container.
 
 | Variable | Required | Default | Description |
 |---|:---:|---|---|
-| `ENVIRONMENT` | no | `production` | `production`, `development` or `test`. Debug features and OpenAPI docs exist only outside production. |
-| `DATABASE_URL` | yes | built by compose | `postgresql+asyncpg://scb:<password>@postgres:5432/scb`. Compose builds it from `POSTGRES_PASSWORD`. |
-| `REDIS_URL` | yes | `redis://redis:6379/0` | Redis connection. |
+| `ENVIRONMENT` | no | `production` | `production`, `development` or `test` (case does not matter). Outside production the admin API serves `/docs`, `/redoc` and `/openapi.json`, and `http://localhost` bot origins are honoured. The public API never serves docs. |
+| `DATABASE_URL` | yes | built by compose | Must start with `postgresql+asyncpg://`. Compose builds `postgresql+asyncpg://scb:<password>@postgres:5432/scb` from `POSTGRES_PASSWORD` and sets it for every app container. |
+| `REDIS_URL` | yes | set by compose to `redis://redis:6379/0` | Must start with `redis://`, `rediss://` or `unix://`. |
 | `APP_MASTER_KEY` | yes | none | Base64 of 32 random bytes. All sub-keys derive from it with HKDF-SHA256, one per purpose. |
 | `CHAT_DOMAIN` | yes | none | Public chat hostname, host only: `chat.example.com`. Must match the tunnel hostname and the Turnstile widget hostname. |
 | `TURNSTILE_SITE_KEY` | yes | none | Public Turnstile key. Sent to browsers. |
 | `TURNSTILE_SECRET_KEY` | yes | none | Turnstile secret. Used server-side for siteverify. |
-| `RETENTION_DAYS` | no | `30` | Days to keep request logs and visitor messages. |
-| `MEDIA_DIR` | no | `/data/media` | Where uploaded and extracted images live. Backed by the shared `media` volume. |
-| `ADMIN_BOOTSTRAP_EMAIL` | first start | none | Email of the first admin. |
-| `ADMIN_BOOTSTRAP_PASSWORD` | first start | none | Password of the first admin. Remove after first login. |
+| `RETENTION_DAYS` | no | `30` | Days to keep request logs and visitor messages (1 to 3650). |
+| `MEDIA_DIR` | no | `/data/media` | Where uploads (logos, bubble icons, knowledge source files) and extracted images live. Backed by the shared `media` volume. Compose fixes it to `/data/media`. |
+| `ADMIN_BOOTSTRAP_EMAIL` | first start | none | Email of the first admin. Set together with the password or the app refuses to start. |
+| `ADMIN_BOOTSTRAP_PASSWORD` | first start | none | Password of the first admin (at least 12 characters). Remove after first login. |
 | `CF_ACCESS_TEAM_DOMAIN` | no | none | Cloudflare Access team domain, such as `yourteam.cloudflareaccess.com`. Set together with `CF_ACCESS_AUD`. |
 | `CF_ACCESS_AUD` | no | none | Cloudflare Access application AUD tag. |
+| `DASHBOARD_BIND` | no | `127.0.0.1` | Also a field of `AppSettings`, but only compose uses it (see below). |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | no | none | Enables OpenTelemetry tracing to an OTLP backend. Message content is excluded. |
 | `HF_HUB_OFFLINE` | no | `1` | Set by compose. Forces the embedding model to load from the image, never the network. |
 
@@ -37,7 +38,21 @@ Used by `compose.yaml`, not by the application.
 | `DASHBOARD_PORT` | no | `8090` | Host port for the dashboard. |
 | `WORKER_CPUS` | no | `2.0` | CPU limit for the worker container. |
 | `WORKER_MEMORY` | no | `4g` | Memory limit for the worker container. |
-| `WORKER_THREADS` | no | `2` | `OMP_NUM_THREADS` for embedding and OCR. Keep at or below `WORKER_CPUS`. |
+| `WORKER_THREADS` | no | `2` | Compose sets the worker's `OMP_NUM_THREADS` to this value (threads for the embedding model and OCR runtime). Keep it at or below `WORKER_CPUS`. |
+
+## Worker tunables
+
+Read by the worker process itself (`scb_worker.app.WorkerSettings`), not by the API. The compose file does **not** forward them, so to change one, add it to the `worker` service's `environment` in the stack.
+
+| Variable | Default | Description |
+|---|---|---|
+| `WORKER_CONCURRENCY` | `1` | How many ingestion jobs run at once (1 to 8). More jobs need more memory. |
+| `WORKER_JOB_TIMEOUT_S` | `1800` | Hard limit for one job, in seconds. A job that runs longer is stopped and its source is marked `failed` ("Ingestion took too long and was stopped."). |
+| `WORKER_THREADS` | `4` | Threads Docling uses for layout, tables and OCR. Compose's own `WORKER_THREADS` variable sets `OMP_NUM_THREADS` instead, and is not forwarded under this name. |
+| `WORKER_RECRAWL_CHECK_S` | `300` | How often the worker looks for URL and crawl sources whose `recrawl_every_hours` has passed. |
+| `WORKER_RETENTION_CHECK_S` | `3600` | How often the retention cleanup runs. |
+
+The worker image also sets `DOCLING_ARTIFACTS_PATH=/opt/models/docling`, `HF_HOME=/opt/models/huggingface` and `HF_HUB_OFFLINE=1`, so it runs offline. `scb-worker download-models` (used while the image is built) reads `SCB_MODELS_DIR` as the default for `--target`.
 
 ## Which container gets which
 
@@ -52,7 +67,7 @@ flowchart LR
     ENV --> CFD["cloudflared<br/>TUNNEL_TOKEN"]
 ```
 
-`ADMIN_BOOTSTRAP_*` and `CF_ACCESS_*` are passed only to `api-admin`.
+`ADMIN_BOOTSTRAP_*` and `CF_ACCESS_*` are passed only to `api-admin`. `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY` are required by compose, but the app starts without them: the embed page then has no site key and verification answers `503 unavailable`.
 
 ## Generating values
 
@@ -66,7 +81,7 @@ python -c "import secrets;print(secrets.token_urlsafe(24))"
 
 ## Validation at startup
 
-The apps refuse to start when a required variable is missing or malformed (for example a master key that is not 32 bytes of base64). Compose also refuses to start with a message such as `set TUNNEL_TOKEN` for required compose variables.
+The apps refuse to start when a required variable is missing or malformed (for example a master key that is not 32 bytes of base64, a `CHAT_DOMAIN` with a scheme or path, or only one of a paired setting). `scb-api` prints the problem field names without their values. Compose also refuses to start with a message such as `set TUNNEL_TOKEN` for required compose variables.
 
 ## What the dashboard shows
 

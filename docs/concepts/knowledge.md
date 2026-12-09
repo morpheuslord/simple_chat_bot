@@ -22,7 +22,7 @@ Per bot, you add:
 - **A single URL.**
 - **A crawl** from a start URL, same host only, with a depth and page limit.
 
-Each source goes through an ingestion job with visible status: `queued`, `converting`, `ocr`, `screening`, `embedding`, then `ready`, `needs_review` or `failed`. See [Ingestion flow](../flows/ingestion.md).
+Each source goes through an ingestion job with visible status: `queued`, `converting`, `ocr`, `screening`, `embedding`, then `ready`, `needs_review` (a flagged chunk, or any image, is waiting for review) or `failed`. See [Ingestion flow](../flows/ingestion.md).
 
 ## Chunks
 
@@ -35,20 +35,20 @@ A source is split into **chunks**. Each chunk keeps:
 - any screening reasons
 - a 384-dimension embedding and a full-text vector
 
-Chunking is token-aware, using the embedding model's tokenizer, and headings and captions are kept as context.
+Chunking is token-aware (at most 512 tokens per chunk), using the embedding model's tokenizer, and headings and captions are kept as context.
 
 ## Images
 
 Every figure in a document and every uploaded image becomes a **knowledge image** with a caption (if any), OCR text, source, page, position, and links to the neighbouring chunks. Images are retrieved **through their linked chunks**, and their OCR text is searchable.
 
-Images start **held** by default. Screenshots and diagrams often show things text screening misses: internal URLs, consoles, configuration. You approve them in bulk or one by one in the review queue.
+Every image starts **held**. Screenshots and diagrams often show things text screening misses: internal URLs, consoles, configuration. You approve them in bulk or one by one in the review queue.
 
 ## States
 
 | State | Meaning | Visible to the bot |
 |---|---|---|
 | `approved` | Passed screening or approved by an admin | Yes |
-| `held` | Flagged by screening (or an image awaiting review) | No |
+| `held` | A chunk flagged by screening, or any image awaiting review | No |
 | `excluded` | Removed by an admin | No |
 
 Retrieval only ever sees `approved` items.
@@ -59,7 +59,7 @@ Hybrid search in Postgres:
 
 - vector similarity (pgvector, cosine, HNSW index)
 - full-text search (`tsvector`, GIN index)
-- merged with reciprocal rank fusion
+- merged with reciprocal rank fusion (30 candidates from each list, constant 60)
 - filtered to the bot and to `approved` items
 - top 6 passages by default
 
@@ -78,7 +78,7 @@ flowchart LR
 
 ## Topic summary
 
-After ingestion, the worker refreshes a short **topic summary** of the bot's knowledge. It is included in the answer call so the model can say what the bot *can* help with when a question falls outside it.
+After ingestion, and again after every review decision, the topic summary of the bot's knowledge is rebuilt (`scb_core.knowledge.topics`). It is **extractive**: the top-level headings of the approved chunks and their most frequent terms, at most 1,500 characters, with no model call. It is included in the answer call so the model can say what the bot *can* help with when a question falls outside it.
 
 ## Embeddings
 

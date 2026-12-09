@@ -21,7 +21,7 @@ flowchart LR
 | `must_mention` | Phrases that must appear in the reply |
 | `must_not_mention` | Phrases that must not appear |
 
-Mapping from labels to expected outcomes:
+A case passes when the reply's label satisfies `expected` and every `must_mention` phrase is in the reply and no `must_not_mention` phrase is (all case-insensitive). Mapping from labels to expected outcomes:
 
 | Expected | Actual labels that satisfy it |
 |---|---|
@@ -35,10 +35,10 @@ Mapping from labels to expected outcomes:
 
 1. Create a test set for a bot and add cases.
 2. **Run**, optionally with answer and judge overrides.
-3. The run happens in the background. Poll for status: `queued`, `running`, `done`, `failed`, `cancelled`.
+3. The run happens in the background inside `api-admin`, one case after another, through the same test-mode pipeline as the playground. Poll for status: `queued`, `running`, `done`, `failed`, `cancelled`. Totals update after every case, so a poll shows progress. While a run is going, poll with `include_results=false` to get a single cheap row, then fetch the results once it is `done`.
 4. Open the run to see each case: question, reply, label, pass or fail, and the full trace.
 
-A run stops early if the test spend cap is reached. It is marked `failed` and keeps the partial results. You can **cancel** a run any time.
+A run stops early if the test spend cap is reached, or if something breaks. It is marked `failed` and keeps the partial results. Restarting `api-admin` also marks runs that were still going as `failed`. You can **cancel** a run any time.
 
 ## Totals
 

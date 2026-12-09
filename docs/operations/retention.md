@@ -4,7 +4,7 @@
 
 ```mermaid
 flowchart LR
-    S["Worker scheduler<br/>daily"] --> Q["Delete requests older than RETENTION_DAYS"]
+    S["Worker scheduler<br/>checks every hour"] --> Q["Delete requests older than RETENTION_DAYS<br/>in batches of 5,000"]
     Q --> U["stage_usage rows for them go too"]
     Q --> X["Bans: evidence kept while ban is active"]
 ```
@@ -13,13 +13,14 @@ flowchart LR
 |---|---|
 | `requests` rows (messages, replies, IPs, countries, details) | `RETENTION_DAYS` |
 | `stage_usage` rows tied to those requests | Deleted with them |
-| Ban evidence rows | Kept while the ban is active, even if older than the limit |
+| Ban evidence rows | Requests that an active ban points to as evidence are kept, even if older than the limit. Once the ban ends or is lifted, they go at the next run |
 | Redis state | TTLs: minutes to days. No raw IPs. |
+| `stage_usage` rows of playground and test runs | Not tied to a request, so retention does not delete them |
 | Bots, knowledge, prices, settings | Not subject to retention |
 
 ## Changing it
 
-Set `RETENTION_DAYS` in the environment and redeploy. The change applies on the next daily cleanup. Lowering it removes older rows then. Raising it only keeps rows from now on, and cannot bring back deleted ones.
+Set `RETENTION_DAYS` in the environment and redeploy (the value is 1 to 3650). The change applies on the next cleanup, which runs shortly after the worker starts and then every hour (`WORKER_RETENTION_CHECK_S`). Lowering it removes older rows then. Raising it only keeps rows from now on, and cannot bring back deleted ones.
 
 ## Choosing a value
 

@@ -14,14 +14,13 @@ sequenceDiagram
     H-->>B: HTML with the loader script tag
     B->>C: GET /loader.js
     C-->>B: Static loader (no secrets)
-    Note over B: Loader reads data-bot and draws a bubble button
-    V->>B: Clicks the bubble
+    Note over B: Loader reads data-bot and adds a bubble-sized iframe
     B->>C: GET /embed/b_xxx?mode=bubble (Sec-Fetch-Dest iframe, Referer)
     C-->>B: Embed HTML + CSP frame-ancestors + scb-config JSON
-    Note over B: Iframe starts bubble sized
     B->>C: GET /static/widget/widget.js and widget.css
     C-->>B: Versioned, immutable assets
-    Note over B: Widget checks ancestorOrigins and referrer
+    Note over B: Widget checks ancestorOrigins and referrer, draws the bubble
+    V->>B: Clicks the bubble
     B->>B: iframe posts scb:open to parent
     B->>B: Loader resizes iframe to panel size
 ```
@@ -34,18 +33,22 @@ sequenceDiagram
 
 The loader:
 
-- holds no secrets
-- creates the bubble button and the iframe pointing at `/embed/{public_id}?mode=bubble`
-- resizes the iframe between closed (bubble only) and open (panel)
-- accepts only `scb:open`, `scb:close` and `scb:resize` messages from the iframe's **exact origin**
-- sends `scb:toggle` to the iframe when the bubble is clicked
+- holds no secrets and makes no network calls of its own
+- reads `data-bot` (and the optional `data-position="left"`) and refuses an invalid bot id or a script URL that is not `https` (plain `http` only for `localhost` and `127.0.0.1`)
+- creates one iframe pointing at `/embed/{public_id}?mode=bubble`, bubble-sized, fixed to the bottom corner
+- resizes the iframe between closed (80 px bubble) and open (up to 392 px wide, 680 px high, full screen on narrow viewports)
+- accepts only `scb:open`, `scb:close` and `scb:resize` messages from the iframe's **exact origin**, and only from its own iframe
+
+The bubble button is not drawn by the loader. The widget inside the iframe draws it (and the panel), so the host page never sees them.
 
 ## Bubble mode and panel mode
 
 | Mode | When | Behaviour |
 |---|---|---|
-| `bubble` | The loader opens the iframe with `?mode=bubble` | The iframe starts bubble-sized and asks the parent to resize when opened |
+| `bubble` | The loader opens the iframe with `?mode=bubble` | The iframe starts bubble-sized and the widget asks the parent to resize it when opened |
 | `panel` | A plain `<iframe>` embed omits the parameter | The chat fills the iframe |
+
+The server ignores the `mode` parameter. The widget reads it from its own URL.
 
 ## postMessage protocol
 
@@ -53,7 +56,7 @@ The loader:
 sequenceDiagram
     participant P as Parent page loader
     participant I as Iframe widget
-    P->>I: scb:toggle (click on bubble)
+    Note over I: Visitor clicks the bubble inside the iframe
     I->>P: scb:open
     I->>P: scb:resize height
     I->>P: scb:close
@@ -63,7 +66,7 @@ sequenceDiagram
 | Direction | Message |
 |---|---|
 | iframe to parent | `{"type":"scb:open"}`, `{"type":"scb:close"}`, `{"type":"scb:resize","height":int}` |
-| parent to iframe | `{"type":"scb:toggle"}` |
+| parent to iframe | `{"type":"scb:toggle"}`. The widget accepts it, but the 0.1.0 loader never sends it. |
 
 ## Nothing happens until the chat opens
 

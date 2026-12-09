@@ -47,23 +47,23 @@ docker compose -p scb logs --tail 100 migrate api-public api-admin worker
 | Clock skew on the host | Fix NTP. Challenges and tokens are time-bound. |
 | Visitor changes network or user agent mid-session | Expected. They re-verify. |
 | Browser blocks `sessionStorage` in the iframe | Some strict settings. The widget falls back to verifying again per page. |
-| Not forwarding the real IP | `CF-Connecting-IP` missing: the tunnel is not the only path in. Check nothing else routes to `api-public`. |
+| Not forwarding the real IP | `CF-Connecting-IP` missing, so the API answers `400 bad_request` and the embed page says unavailable. Check you reach `api-public` only through the tunnel. |
 | Message budget used | Normal after 10 messages by default. Raise `messages_per_session` if too tight. |
 | Score at 20 or more | Forced re-verify. See the address in **Bans**. |
 
-## Dashboard login fails over LAN http
+## Dashboard over LAN http
 
-Symptom: you set `DASHBOARD_BIND` to a LAN address, open `http://192.168.x.x:8090`, enter the right password and are sent back to the login page.
+Symptom: you set `DASHBOARD_BIND` to a LAN address and open `http://192.168.x.x:8090`. The dashboard shows an "insecure connection" banner.
 
-Cause: the session cookies use the `__Host-` prefix and the `Secure` flag. Browsers refuse to store `Secure` cookies over plain `http://` on anything but localhost.
+Cause: on plain `http://` to anything but localhost, the admin API drops the `__Host-` prefix and the `Secure` flag from the session cookies, because browsers would refuse to store them. Sign-in works, but the cookies travel in clear text on your network. The server logs `admin served over plain http; cookies are not Secure` once.
 
 Fixes, best first:
 
 1. Reach it through `http://127.0.0.1:8090` using an SSH tunnel: `ssh -L 8090:127.0.0.1:8090 user@host`.
-2. Put an HTTPS reverse proxy (Caddy, Traefik, nginx) in front, with a certificate, and browse to `https://`.
+2. Put an HTTPS reverse proxy (Caddy, Traefik, nginx) in front, with a certificate, and browse to `https://`. The proxy must send `X-Forwarded-Proto: https`, so the cookies become `Secure` with the `__Host-` prefix again.
 3. Use a Cloudflare Tunnel route with Cloudflare Access (see [Cloudflare setup](../getting-started/cloudflare.md#optional-dashboard-behind-cloudflare-access)).
 
-Do not weaken the cookie flags.
+If login keeps sending you back to the sign-in page, a proxy in front is probably stripping cookies or the `X-CSRF-Token` header.
 
 ## Dashboard login: other problems
 
@@ -72,7 +72,7 @@ Do not weaken the cookie flags.
 | `invalid_credentials` for the right password | Wrong email, disabled account, or rate limit. Wait 15 minutes. |
 | `invalid_code` | Phone clock off. Sync it. Each code works once. |
 | `csrf_failed` | Cookies blocked, or a proxy strips headers. Check `X-CSRF-Token` reaches the API. |
-| `access_denied` | Cloudflare Access is configured but the JWT is missing. Reach it through Access. |
+| `access_denied` | Cloudflare Access is configured but the `Cf-Access-Jwt-Assertion` header is missing or invalid. Reach it through Access. |
 | Lost authenticator | Another admin resets TOTP, or clear it in the database ([First admin](../getting-started/first-admin.md#lost-your-authenticator)). |
 
 ## Answers are wrong or missing
@@ -84,7 +84,7 @@ Do not weaken the cookie flags.
 | Everything is `not_in_knowledge` | Knowledge not `ready`, or all held | Check source status and the review queue. |
 | Non-English answers always slow | Always judged (the embedding model is English) | Expected in 0.1.0. |
 | Bot refuses valid questions as off topic | Persona and purpose too narrow | Broaden purpose and topics. Re-run your test set. |
-| `unavailable` replies | Provider failure, wrong key, no price and wrong model name, or cap reached | Use **Test** on the provider. Check the spend cap. |
+| `unavailable` replies | Provider failure, wrong key or model name, a model that always thinks, a provider that is disabled, or the spend cap reached. These are `200` replies with label `unavailable`, not HTTP errors | Use **Test** on the provider. Check the spend cap. In the playground the run's notes say which it was. |
 
 ## Ingestion
 
@@ -92,7 +92,10 @@ Do not weaken the cookie flags.
 |---|---|
 | Source stuck in `queued` | Worker down or Redis queue lost. Check worker logs. Press **Re-ingest**. |
 | `failed` with a reason | Read the reason. Corrupt, password-protected or oversized files fail by design. |
-| Worker killed (OOM) | Raise `WORKER_MEMORY`, lower `WORKER_THREADS`, upload fewer or smaller files. |
+| Worker killed (OOM) | Raise `WORKER_MEMORY`, lower `WORKER_THREADS` (and keep `WORKER_CONCURRENCY` at 1), upload fewer or smaller files. A job lost this way is retried after 5 minutes, and fails after 3 attempts. |
+| `failed`: "Ingestion took too long" | The job ran past `WORKER_JOB_TIMEOUT_S` (30 minutes). Split the document, or raise the timeout on the worker. |
+| `failed`: "kept failing and was stopped" | Three attempts crashed. The file may be too large or damaged. Check the worker log. |
+| Compose shows `worker` unhealthy | The Redis heartbeat is missing. Check the worker logs and that Redis is reachable. |
 | OCR very slow | Expected on small ARM CPUs. Ingest scanned documents from a faster machine, or be patient. |
 | Crawl found nothing | `robots.txt` disallows, or the start URL resolves to a private address. |
 | Upload rejected `415` | Extension and file signature disagree, or the type is unsupported. Convert legacy Office files. |

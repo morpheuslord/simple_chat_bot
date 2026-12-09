@@ -45,7 +45,7 @@ flowchart LR
 | Mode | How |
 |---|---|
 | Default | `http://127.0.0.1:8090` on the Docker host |
-| LAN | Set `DASHBOARD_BIND` to the host's LAN IP. See the [login note](../operations/troubleshooting.md#dashboard-login-fails-over-lan-http). |
+| LAN | Set `DASHBOARD_BIND` to the host's LAN IP. See the [LAN http note](../operations/troubleshooting.md#dashboard-over-lan-http). |
 | Remote | VPN, or a Cloudflare Tunnel route behind Cloudflare Access ([setup](../getting-started/cloudflare.md#optional-dashboard-behind-cloudflare-access)) |
 
 Always on: password login, TOTP, HttpOnly SameSite=Strict cookies, CSRF protection, login rate limiting. See [Admin login](../flows/admin-login.md).

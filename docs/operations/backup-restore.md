@@ -15,10 +15,10 @@ flowchart LR
 | What | Why | Method |
 |---|---|---|
 | **Postgres** | Everything: bots, knowledge, vectors, request log, bans, settings | `pg_dump` |
-| **Media volume** | Logos and knowledge images (files on disk) | Archive the `scb_media` volume |
+| **Media volume** | Logos, bubble icons, uploaded knowledge files and extracted images (files on disk, with matching `media` rows in Postgres) | Archive the `scb_media` volume |
 | **`APP_MASTER_KEY`** | Without it, sealed provider keys, signing keys and TOTP secrets in a restored database are unreadable | Store in a password manager, **separately** from the dump |
 
-Redis holds only disposable state (sessions, counters, queues). Backing it up is optional. See [Redis keyspace](../architecture/redis-keyspace.md#what-is-durable-elsewhere).
+Redis holds only disposable state (sessions, counters, mirrors, the ingestion queue). Backing it up is optional. See [Redis keyspace](../architecture/redis-keyspace.md#what-is-durable-elsewhere).
 
 ## Postgres
 

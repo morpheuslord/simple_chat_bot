@@ -13,7 +13,7 @@ flowchart TD
     A --> A1["Edit the provider in the dashboard"]
     B --> B1["Change env var, redeploy"]
     C --> C1["Automatic daily, or Rotate now"]
-    D --> D1["Only with the re-seal procedure"]
+    D --> D1["No re-seal tool: treat as a reset"]
     E --> E1["ALTER USER, change env var, redeploy"]
     F --> F1["Roll the token in Cloudflare, change env var, redeploy"]
 ```
@@ -38,14 +38,14 @@ stateDiagram-v2
     Gone --> [*]
 ```
 
-Tokens carry a `kid`. New tokens use the current key. Old tokens still verify with their key until it is gone. Rotation happens lazily under a Postgres advisory lock, so two processes never rotate at once. Rotating never logs anyone out mid-session, except those whose key has been gone for over an hour.
+Tokens carry a `kid`. New tokens use the current key. Old tokens still verify with their key until it is gone. Rotation happens lazily under a Postgres advisory lock: the first API process that needs a signing key and finds the current one older than 24 hours creates a new one, so two processes never rotate at once. Keys are cached in memory for a minute. No worker job is involved. Rotating never logs anyone out mid-session, except those whose key has been gone for over an hour.
 
-If you suspect a signing key leaked, press **Rotate now**, and consider that sessions signed with the old key stay valid for up to 25 hours. Sessions are bound to IP and user agent hashes and expire in 30 minutes anyway.
+If you suspect a signing key leaked, press **Rotate now**, and consider that tokens signed with the old key still verify for up to 25 hours. Sessions are bound to IP and user agent hashes and expire in 30 minutes anyway.
 
 ## `APP_MASTER_KEY`
 
 !!! danger "Do not just change it"
-    Changing the master key makes every sealed value unreadable: provider credentials, TOTP secrets, signing keys. Rotate it only with the application's re-seal procedure (open every sealed value with the old key and seal with the new one), and keep the old key until that completes and you have a fresh backup.
+    Changing the master key makes every sealed value unreadable: provider credentials, TOTP secrets, signing keys. The platform has no built-in re-seal command in 0.1.0, so a master key change is a reset (see below). If you must rotate for hygiene, keep the old key and a fresh backup, then expect to re-enter provider credentials and reset TOTP for every admin.
 
 If you lose it and have no copy, treat it as a reset: set a new key, re-enter provider credentials, reset TOTP for every admin (via database, see [First admin](../getting-started/first-admin.md#lost-your-authenticator)), and let signing keys regenerate. Delete the old `signing_keys` rows first.
 
