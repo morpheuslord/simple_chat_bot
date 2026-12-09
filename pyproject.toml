@@ -58,7 +58,6 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "session"
 asyncio_default_test_loop_scope = "session"
 addopts = ["--import-mode=importlib"]
-pythonpath = ["worker/tests"]
 testpaths = ["core/tests", "api/tests", "worker/tests"]
 # Worker tests share sample builders between modules; importlib mode needs their folder on the path.
 pythonpath = ["worker/tests"]
