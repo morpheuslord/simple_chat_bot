@@ -16,7 +16,7 @@ from pydantic_ai.models.mistral import MistralModel
 from pydantic_ai.models.ollama import OllamaModel
 from pydantic_ai.models.openai import OpenAIChatModel, OpenAIResponsesModel
 from pydantic_ai.models.openrouter import OpenRouterModel
-from scb_core.llm._interim import ModelRef
+from scb_core.bots import ModelRef
 from scb_core.llm.factory import (
     ModelCallLimits,
     ModelFactory,
@@ -221,7 +221,7 @@ async def test_disabled_provider_is_unavailable() -> None:
         await factory.build(_ref(config, "gpt-4.1-mini"), ModelCallLimits())
 
 
-@pytest.mark.parametrize("name", ["", "   "])
+@pytest.mark.parametrize("name", ["   ", "\t"])
 async def test_blank_model_name_is_unavailable(name: str) -> None:
     config = _config(ProviderKind.OPENAI)
     factory, _ = _factory(config)
@@ -270,3 +270,15 @@ def test_secret_never_shows_in_config_repr() -> None:
     config = _config(ProviderKind.OPENAI)
     assert "test-key" not in repr(config)
     assert "test-key" not in config.model_dump_json()
+
+
+async def test_catalog_pricing_decides_whether_cost_limits_apply() -> None:
+    priced = _config(ProviderKind.ANTHROPIC)
+    local = _config(ProviderKind.OLLAMA, base_url="http://ollama:11434/v1")
+    factory, _ = _factory(priced, local)
+    built = await factory.build(_ref(priced, "claude-haiku-4-5"), ModelCallLimits())
+    assert built.cost_limit_enforceable
+    mixed = await factory.build(
+        _ref(priced, "claude-haiku-4-5"), ModelCallLimits(), fallback=_ref(local, "llama3.2")
+    )
+    assert not mixed.cost_limit_enforceable

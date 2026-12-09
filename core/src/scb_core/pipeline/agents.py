@@ -20,7 +20,6 @@ from pydantic_ai.exceptions import (
     UsageLimitExceeded,
 )
 from pydantic_ai.messages import ModelMessage
-
 from scb_core.llm.factory import BuiltModel, ModelCallLimits
 from scb_core.llm.usage import StageUsageRecord, UsageRecorder, UsageStage
 
@@ -60,7 +59,9 @@ class SingleCallAgent[DepsT, OutT]:
     `CallFailure`, and usage is recorded from the captured messages either way.
     """
 
-    def __init__(self, agent: Agent[DepsT, OutT], recorder: UsageRecorder, stage: UsageStage) -> None:
+    def __init__(
+        self, agent: Agent[DepsT, OutT], recorder: UsageRecorder, stage: UsageStage
+    ) -> None:
         self._agent = agent
         self._recorder = recorder
         self._stage = stage
@@ -83,7 +84,8 @@ class SingleCallAgent[DepsT, OutT]:
             request_limit=attempts,
             input_tokens_limit=budget.input_tokens_limit,
             output_tokens_limit=limits.max_output_tokens * attempts,
-            cost_limit=budget.cost_limit_usd,
+            # Only set when Pydantic AI can price the model, else it can't be enforced.
+            cost_limit=budget.cost_limit_usd if built.cost_limit_enforceable else None,
         )
         output: OutT | None = None
         failure: CallFailure | None = None
