@@ -18,7 +18,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 from scb_api.public.app import PublicAppFactory
-from scb_api.public.responder import ChatReply, ChatTurn, PlaceholderResponder
+from scb_api.public.responder import ChatReply, ChatTurn, PlaceholderResponder, Responder
 from scb_core.abuse import ActiveBan, ClientIdentity, IdentityResolver, ScoreKeeper
 from scb_core.bots import BotConfig, BotRepository, BotView
 from scb_core.clock import FrozenClock
@@ -42,9 +42,13 @@ class ScriptedResponder:
     def __init__(self) -> None:
         self.queue: list[ChatReply | Exception] = []
         self.turns: list[ChatTurn] = []
+        # Set to a real responder (the answer pipeline) for end-to-end tests.
+        self.delegate: Responder | None = None
 
     async def respond(self, turn: ChatTurn) -> ChatReply:
         self.turns.append(turn)
+        if self.delegate is not None:
+            return await self.delegate.respond(turn)
         if self.queue:
             item = self.queue.pop(0)
             if isinstance(item, Exception):
