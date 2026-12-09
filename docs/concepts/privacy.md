@@ -9,7 +9,7 @@ flowchart TD
     V["Visitor message"] --> PGR[("Postgres: requests table<br/>raw IP, country, message, reply")]
     V --> RH[("Redis<br/>keyed IP hash only")]
     V --> LOGS["Application logs<br/>no messages, no tokens"]
-    PGR -->|"deleted after RETENTION_DAYS"| GONE["Deleted by worker daily"]
+    PGR -->|"deleted after RETENTION_DAYS"| GONE["Deleted by the worker"]
     RH -->|"TTLs"| GONE
 ```
 
@@ -18,7 +18,7 @@ flowchart TD
 | Visitor message and bot reply | `requests` table | `RETENTION_DAYS` (default 30) |
 | Raw IP address and country | `requests` table | `RETENTION_DAYS` |
 | Keyed IP hash and UA hash | Redis (sessions, scores, challenges) | TTLs, minutes to days |
-| Conversation history for context | Redis, last K turns | until the session ends |
+| Conversation history for context | Redis, last K turns (message and reply text) | until the session ends |
 | Ban evidence (linked request rows) | Postgres | while the ban is active |
 | Provider, Turnstile and signing keys | Postgres sealed, or environment | until rotated |
 
@@ -36,7 +36,7 @@ The widget shows the bot's **privacy notice** under the input box. Edit it per b
 
 ## Retention
 
-The worker deletes request rows older than `RETENTION_DAYS` once a day. Lower the value to keep less. The change applies on the next cleanup run. See [Retention](../operations/retention.md).
+The worker deletes request rows older than `RETENTION_DAYS` in batches, checking once an hour. Lower the value to keep less. The change applies on the next cleanup run. See [Retention](../operations/retention.md).
 
 ## Third parties
 
