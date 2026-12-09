@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 from pydantic import BaseModel, ConfigDict
 
 from scb_core.abuse.bans import ActiveBan
-from scb_core.abuse.events import ScoreWeights, ScoringEvent
+from scb_core.abuse.events import EventWeights, ScoringEvent
 from scb_core.abuse.policy import GatewayPolicy, PolicySource, ScoreState
 
 if TYPE_CHECKING:
@@ -95,7 +95,7 @@ class AbuseGuard:
                 event=event, points=0, score=0.0, state=ScoreState.CLEAR, exempt=True
             )
         policy = await self._policies.current()
-        points = ScoreWeights(bot.config.score_weights if bot else None).points(event)
+        points = EventWeights(bot.config.score_weights if bot else None).points(event)
         if points == 0:
             score = await self._scores.current(identity.ip_hash, policy.score_half_life_s)
         else:

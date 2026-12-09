@@ -1,10 +1,11 @@
-"""Scoring events and the points each one is worth."""
+"""Scoring events and the points each one is worth for a given bot."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping
 from enum import StrEnum
-from types import MappingProxyType
+
+from scb_core.bots import ScoreWeights
 
 
 class ScoringEvent(StrEnum):
@@ -22,31 +23,17 @@ class ScoringEvent(StrEnum):
     TAMPERING = "tampering"
 
 
-class ScoreWeights:
-    """Points per event: the spec defaults, overridden per bot.
+class EventWeights:
+    """Points per event: the spec defaults (``ScoreWeights``), overridden per bot.
 
-    Bot overrides are clamped to 0..MAX_POINTS so a bad config can never
-    lower a score, and junk keys or values are ignored.
+    Overrides are clamped to 0..MAX_POINTS so a bad config can never lower
+    a score, and unknown event names or non-integer values are ignored.
     """
 
-    MAX_POINTS = 100
-    DEFAULTS: Mapping[ScoringEvent, int] = MappingProxyType(
-        {
-            ScoringEvent.OFF_TOPIC: 2,
-            ScoringEvent.SENSITIVE: 3,
-            ScoringEvent.NOT_IN_KNOWLEDGE: 0,
-            ScoringEvent.RATE_LIMITED: 3,
-            ScoringEvent.FAILED_VERIFICATION: 4,
-            ScoringEvent.HEADER_MISMATCH: 5,
-            ScoringEvent.PROTOCOL_VIOLATION: 5,
-            ScoringEvent.ABUSIVE: 6,
-            ScoringEvent.INJECTION: 8,
-            ScoringEvent.TAMPERING: 10,
-        }
-    )
+    MAX_POINTS = 1000
 
     def __init__(self, overrides: Mapping[str, object] | None = None) -> None:
-        self._points = dict(self.DEFAULTS)
+        self._points = {event: ScoreWeights.DEFAULTS[event.value] for event in ScoringEvent}
         for name, value in (overrides or {}).items():
             try:
                 event = ScoringEvent(name)

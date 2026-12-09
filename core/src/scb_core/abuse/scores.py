@@ -43,7 +43,7 @@ return string.format('%.6f', score)
         """Add points (after decaying what is there) and return the new score."""
         if points < 0 or half_life_s <= 0:
             raise ValueError("points cannot be negative and half-life must be positive")
-        args = [
+        args: list[str | int | float] = [
             repr(self._clock.now().timestamp()),
             half_life_s,
             repr(float(points)),
