@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import timedelta
 
 import pytest
 from scb_core.abuse.rate_limit import RateLimiter
@@ -105,7 +106,7 @@ class TestScoreKeeper:
     ) -> None:
         keeper = ScoreKeeper(redis_store, clock)
         await keeper.add("ip", 10)
-        clock.advance(-3600)
+        clock.set(clock.now() - timedelta(hours=1))
         assert await keeper.add("ip", 0) == pytest.approx(10)
 
     async def test_concurrent_adds_are_atomic(

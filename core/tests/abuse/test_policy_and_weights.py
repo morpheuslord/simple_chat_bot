@@ -4,13 +4,14 @@ from datetime import timedelta
 
 import pytest
 from pydantic import ValidationError
-from scb_core.abuse.events import ScoreWeights, ScoringEvent
+from scb_core.abuse.events import EventWeights, ScoringEvent
 from scb_core.abuse.policy import GatewayPolicy, ScoreState
+from scb_core.bots import ScoreWeights
 
 
-class TestScoreWeights:
+class TestEventWeights:
     def test_defaults_match_the_spec(self) -> None:
-        weights = ScoreWeights()
+        weights = EventWeights()
         expected = {
             "off_topic": 2,
             "sensitive": 3,
@@ -26,13 +27,13 @@ class TestScoreWeights:
         assert {e.value: weights.points(e) for e in ScoringEvent} == expected
 
     def test_bot_overrides_apply(self) -> None:
-        assert ScoreWeights({"off_topic": 7}).points(ScoringEvent.OFF_TOPIC) == 7
+        assert EventWeights({"off_topic": 7}).points(ScoringEvent.OFF_TOPIC) == 7
 
     @pytest.mark.parametrize(
         ("overrides", "event", "expected"),
         [
             ({"off_topic": -50}, ScoringEvent.OFF_TOPIC, 0),
-            ({"off_topic": 10_000}, ScoringEvent.OFF_TOPIC, 100),
+            ({"off_topic": 10_000}, ScoringEvent.OFF_TOPIC, 1000),
             ({"off_topic": "9"}, ScoringEvent.OFF_TOPIC, 2),
             ({"off_topic": True}, ScoringEvent.OFF_TOPIC, 2),
             ({"off_topic": 2.5}, ScoringEvent.OFF_TOPIC, 2),
@@ -43,11 +44,15 @@ class TestScoreWeights:
     def test_bad_overrides_are_ignored_or_clamped(
         self, overrides: dict[str, object], event: ScoringEvent, expected: int
     ) -> None:
-        assert ScoreWeights(overrides).points(event) == expected
+        assert EventWeights(overrides).points(event) == expected
 
-    def test_defaults_cannot_be_mutated(self) -> None:
-        with pytest.raises(TypeError):
-            ScoreWeights.DEFAULTS[ScoringEvent.OFF_TOPIC] = 0  # type: ignore[index]
+    def test_overrides_do_not_leak_into_shared_defaults(self) -> None:
+        EventWeights({"off_topic": 99})
+        assert ScoreWeights.DEFAULTS["off_topic"] == 2
+        assert EventWeights().points(ScoringEvent.OFF_TOPIC) == 2
+
+    def test_defaults_cover_every_event(self) -> None:
+        assert set(ScoreWeights.DEFAULTS) == {event.value for event in ScoringEvent}
 
 
 class TestGatewayPolicy:

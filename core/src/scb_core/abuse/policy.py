@@ -2,11 +2,20 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+import logging
+from datetime import datetime, timedelta
 from enum import StrEnum
-from typing import ClassVar, Protocol, Self
+from typing import TYPE_CHECKING, ClassVar, Protocol, Self
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+
+from scb_core.db.models import SettingEntry
+
+if TYPE_CHECKING:
+    from scb_core.clock import Clock
+    from scb_core.db import Database
+
+logger = logging.getLogger(__name__)
 
 
 class ScoreState(StrEnum):
@@ -91,4 +100,35 @@ class StaticPolicySource:
         self._policy = policy or GatewayPolicy()
 
     async def current(self) -> GatewayPolicy:
+        return self._policy
+
+
+class GatewayPolicyStore:
+    """Reads the policy from the ``settings`` table, cached for a short while.
+
+    A missing or invalid stored value falls back to the defaults (and says
+    so in the app log) rather than taking the gateway down.
+    """
+
+    def __init__(
+        self, database: Database, clock: Clock, cache_for: timedelta = timedelta(seconds=30)
+    ) -> None:
+        self._database = database
+        self._clock = clock
+        self._cache_for = cache_for
+        self._policy = GatewayPolicy()
+        self._loaded_at: datetime | None = None
+
+    async def current(self) -> GatewayPolicy:
+        now = self._clock.now()
+        if self._loaded_at is not None and now - self._loaded_at < self._cache_for:
+            return self._policy
+        async with self._database.session() as session:
+            row = await session.get(SettingEntry, GatewayPolicy.SETTINGS_KEY)
+        try:
+            self._policy = GatewayPolicy.model_validate(row.value if row else {})
+        except ValidationError:
+            logger.warning("stored gateway_policy is invalid; using defaults")
+            self._policy = GatewayPolicy()
+        self._loaded_at = now
         return self._policy

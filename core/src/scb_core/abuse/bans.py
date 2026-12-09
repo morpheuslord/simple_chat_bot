@@ -1,27 +1,36 @@
-"""Bans: durable in Postgres, mirrored in Redis for the hot path."""
+"""Bans: durable in Postgres, mirrored in Redis, matched in-process."""
 
 from __future__ import annotations
 
-from datetime import datetime
-from enum import StrEnum
+import ipaddress
+from datetime import datetime, timedelta
+from typing import TYPE_CHECKING
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, ValidationError
+from sqlalchemy import func, or_, select
+
+from scb_core.db.enums import BanKind, BanScope
+from scb_core.db.models import Ban
+
+if TYPE_CHECKING:
+    from scb_core.abuse.identity import ClientIdentity
+    from scb_core.abuse.policy import PolicySource
+    from scb_core.bots import BotView
+    from scb_core.clock import Clock
+    from scb_core.db import Database
+    from scb_core.redis_store import RedisStore
+    from scb_core.request_log import RequestLog
+
+__all__ = ["ActiveBan", "BanKind", "BanNotFound", "BanScope", "BanService"]
 
 
-class BanKind(StrEnum):
-    TEMPORARY = "temporary"
-    MANUAL = "manual"
-    PERMANENT = "permanent"
-
-
-class BanScope(StrEnum):
-    INSTALL = "install"
-    BOT = "bot"
+class BanNotFound(LookupError):
+    """No ban with that id."""
 
 
 class ActiveBan(BaseModel):
-    """A ban currently in force for some network."""
+    """A ban as the hot path sees it."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -31,9 +40,205 @@ class ActiveBan(BaseModel):
     scope: BanScope
     bot_id: UUID | None = None
     ends_at: datetime | None = None
+    flagged_for_permanent: bool = False
 
     def retry_after_s(self, now: datetime) -> int | None:
         """Seconds until the ban ends, or None for open-ended bans."""
         if self.ends_at is None:
             return None
         return max(1, int((self.ends_at - now).total_seconds()))
+
+    def in_force(self, now: datetime) -> bool:
+        return self.ends_at is None or now < self.ends_at
+
+    def covers(self, ip: str, bot: BotView | None) -> bool:
+        if self.scope is BanScope.BOT and (bot is None or bot.id != self.bot_id):
+            return False
+        try:
+            address = ipaddress.ip_address(ip)
+            network = ipaddress.ip_network(self.network, strict=False)
+        except ValueError:
+            return False
+        return address.version == network.version and address in network
+
+
+class BanService:
+    """Imposes, lifts and checks bans.
+
+    Every active ban is mirrored into one Redis hash plus a version counter.
+    Each process keeps the parsed list in memory and reloads it whenever the
+    version moves, so a new ban or a lift applies on the very next request
+    in every process, and CIDR bans are matched without a database query.
+    """
+
+    EVIDENCE_WINDOW = timedelta(hours=24)
+
+    def __init__(
+        self,
+        database: Database,
+        store: RedisStore,
+        clock: Clock,
+        policies: PolicySource,
+        request_log: RequestLog,
+    ) -> None:
+        self._database = database
+        self._store = store
+        self._clock = clock
+        self._policies = policies
+        self._log = request_log
+        self._bans: list[ActiveBan] = []
+        self._version: str | bytes | None = None
+
+    async def check(self, identity: ClientIdentity, bot: BotView | None) -> ActiveBan | None:
+        """The ban in force for this visitor (and bot), if any. Longest-lasting wins."""
+        await self._refresh()
+        now = self._clock.now()
+        found = [ban for ban in self._bans if ban.in_force(now) and ban.covers(identity.ip, bot)]
+        if not found:
+            return None
+        return max(found, key=lambda ban: ban.ends_at or datetime.max.replace(tzinfo=now.tzinfo))
+
+    async def impose_temporary(
+        self, identity: ClientIdentity, reason: str, bot: BotView | None = None
+    ) -> ActiveBan:
+        """Automatic ban for crossing the threshold; escalates with repeat offences."""
+        policy = await self._policies.current()
+        now = self._clock.now()
+        network = ipaddress.ip_network(identity.network, strict=False)
+        window_start = now - timedelta(days=policy.permanent_flag_window_days)
+        async with self._database.session() as session:
+            prior = await session.scalar(
+                select(func.count())
+                .select_from(Ban)
+                .where(
+                    Ban.network == network,
+                    Ban.kind == BanKind.TEMPORARY,
+                    Ban.starts_at >= window_start,
+                )
+            )
+        prior = int(prior or 0)
+        evidence = await self._log.recent_security_ids(identity.ip_hash, now - self.EVIDENCE_WINDOW)
+        row = Ban(
+            network=network,
+            ip_hash=identity.ip_hash,
+            scope=BanScope.BOT if bot else BanScope.INSTALL,
+            bot_id=bot.id if bot else None,
+            kind=BanKind.TEMPORARY,
+            reason=reason[:500],
+            starts_at=now,
+            ends_at=now + policy.ban_duration(prior),
+            flagged_for_permanent=prior + 1 >= policy.permanent_flag_bans,
+            evidence_request_ids=evidence,
+        )
+        return await self._save(row)
+
+    async def impose_manual(
+        self,
+        network: str,
+        reason: str,
+        created_by: UUID | None = None,
+        ends_at: datetime | None = None,
+        bot_id: UUID | None = None,
+    ) -> ActiveBan:
+        """An admin ban on an address or CIDR, open-ended unless ``ends_at`` is given."""
+        parsed = ipaddress.ip_network(network.strip(), strict=False)
+        now = self._clock.now()
+        if ends_at is not None and ends_at <= now:
+            raise ValueError("a ban must end in the future")
+        row = Ban(
+            network=parsed,
+            ip_hash=None,
+            scope=BanScope.BOT if bot_id else BanScope.INSTALL,
+            bot_id=bot_id,
+            kind=BanKind.MANUAL,
+            reason=reason[:500],
+            starts_at=now,
+            ends_at=ends_at,
+            created_by=created_by,
+        )
+        return await self._save(row)
+
+    async def lift(self, ban_id: UUID) -> None:
+        async with self._database.session() as session:
+            row = await session.get(Ban, ban_id, with_for_update=True)
+            if row is None:
+                raise BanNotFound(str(ban_id))
+            row.lifted_at = self._clock.now()
+            await session.commit()
+        await self.rebuild_mirror()
+
+    async def confirm_permanent(self, ban_id: UUID, admin_id: UUID | None = None) -> ActiveBan:
+        """Turn a ban flagged for permanence into a permanent one (admin decision)."""
+        async with self._database.session() as session:
+            row = await session.get(Ban, ban_id, with_for_update=True)
+            if row is None or row.lifted_at is not None:
+                raise BanNotFound(str(ban_id))
+            row.kind = BanKind.PERMANENT
+            row.ends_at = None
+            row.flagged_for_permanent = False
+            if admin_id is not None:
+                row.created_by = admin_id
+            await session.commit()
+            ban = self._active(row)
+        await self.rebuild_mirror()
+        return ban
+
+    async def rebuild_mirror(self) -> None:
+        """Copy every ban in force from Postgres into Redis (startup and after changes)."""
+        now = self._clock.now()
+        async with self._database.session() as session:
+            rows = await session.scalars(
+                select(Ban).where(
+                    Ban.lifted_at.is_(None), or_(Ban.ends_at.is_(None), Ban.ends_at > now)
+                )
+            )
+            bans = [self._active(row) for row in rows]
+        async with self._store.client.pipeline(transaction=True) as pipe:
+            pipe.delete(self._key())
+            if bans:
+                pipe.hset(self._key(), mapping={str(b.id): b.model_dump_json() for b in bans})
+            pipe.incr(self._version_key())
+            await pipe.execute()
+
+    async def _save(self, row: Ban) -> ActiveBan:
+        async with self._database.session() as session:
+            session.add(row)
+            await session.commit()
+        ban = self._active(row)
+        async with self._store.client.pipeline(transaction=True) as pipe:
+            pipe.hset(self._key(), str(ban.id), ban.model_dump_json())
+            pipe.incr(self._version_key())
+            await pipe.execute()
+        return ban
+
+    async def _refresh(self) -> None:
+        version = await self._store.client.get(self._version_key())
+        if version == self._version and self._version is not None:
+            return
+        raw = await self._store.client.hgetall(self._key())
+        bans: list[ActiveBan] = []
+        for value in raw.values():
+            try:
+                bans.append(ActiveBan.model_validate_json(value))
+            except ValidationError:
+                continue
+        self._bans = bans
+        self._version = version
+
+    @staticmethod
+    def _active(row: Ban) -> ActiveBan:
+        return ActiveBan(
+            id=row.id,
+            network=str(row.network),
+            kind=row.kind,
+            scope=row.scope,
+            bot_id=row.bot_id,
+            ends_at=row.ends_at,
+            flagged_for_permanent=row.flagged_for_permanent,
+        )
+
+    def _key(self) -> str:
+        return self._store.key("bans")
+
+    def _version_key(self) -> str:
+        return self._store.key("bans", "version")
