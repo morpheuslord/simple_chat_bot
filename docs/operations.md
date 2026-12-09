@@ -1,83 +1,68 @@
 # Operations
 
+Day-to-day running of the stack. The deployment itself is covered in [Getting started](getting-started/index.md).
+
+```mermaid
+flowchart LR
+    D["Deploy"] --> R["Run"]
+    R --> M["Monitor"]
+    M --> U["Upgrade"]
+    U --> R
+    R --> B["Back up"]
+    B --> RE["Restore when needed"]
+    R --> K["Rotate keys"]
+    R --> T["Troubleshoot"]
+```
+
+| Page | Covers |
+|---|---|
+| [Upgrades](operations/upgrades.md) | Bumping `SCB_VERSION`, rollback, migrations |
+| [Backup and restore](operations/backup-restore.md) | Postgres, media volume, master key |
+| [Key rotation](operations/key-rotation.md) | Provider keys, Turnstile, signing keys, master key, database password |
+| [Retention](operations/retention.md) | How long data is kept and how to change it |
+| [Monitoring and logs](operations/monitoring.md) | Health checks, logs, what to watch |
+| [Troubleshooting](operations/troubleshooting.md) | Symptoms, causes, fixes |
+
 ## Komodo stack
 
-1. Add the repo (or a file) as a Komodo resource and create a Stack with the
-   compose path `deploy/compose.yaml`.
-2. Paste the variables from `deploy/.env.example` into the stack environment.
-   Generate the master key once:
+1. Add the repo (or a file) as a Komodo resource and create a Stack with the compose path `deploy/compose.yaml`.
+2. Paste the variables from `deploy/.env.example` into the stack environment. Generate the master key once:
 
-   ```bash
-   python -c "import base64,secrets;print(base64.b64encode(secrets.token_bytes(32)).decode())"
-   ```
+    ```bash
+    python -c "import base64,secrets;print(base64.b64encode(secrets.token_bytes(32)).decode())"
+    ```
 
-3. Deploy. Startup order is automatic: Postgres, then `migrate` (one-shot),
-   then `api-public`, `api-admin` and `worker`. If `migrate` fails, nothing
-   else starts; check its logs.
+3. Deploy. Startup order is automatic: Postgres, then `migrate` (one-shot), then `api-public`, `api-admin` and `worker`. If `migrate` fails, nothing else starts. Check its logs.
 
-Only the dashboard publishes a host port (`DASHBOARD_BIND:DASHBOARD_PORT`).
+Only the dashboard publishes a host port (`DASHBOARD_BIND:DASHBOARD_PORT`). The full walkthrough is [Komodo stack](getting-started/komodo.md).
 
 ## First admin
 
-Set `ADMIN_BOOTSTRAP_EMAIL` and `ADMIN_BOOTSTRAP_PASSWORD` before the first
-start. The account is created once. After you can sign in, remove the password
-from the environment and redeploy. Set up TOTP from the dashboard.
+Set `ADMIN_BOOTSTRAP_EMAIL` and `ADMIN_BOOTSTRAP_PASSWORD` before the first start. The account is created once. After you can sign in, remove the password from the environment and redeploy. Set up TOTP from the dashboard. See [First admin](getting-started/first-admin.md).
 
 ## Tunnel and Turnstile
 
-Follow [deploy/cloudflared/README.md](../deploy/cloudflared/README.md). The
-tunnel hostname must match `CHAT_DOMAIN`, and the Turnstile widget hostname
-must be that same domain. Add the keys as `TURNSTILE_SITE_KEY` and
-`TURNSTILE_SECRET_KEY`.
+Follow [Cloudflare setup](getting-started/cloudflare.md). The tunnel hostname must match `CHAT_DOMAIN`, and the Turnstile widget hostname must be that same domain. Add the keys as `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY`.
 
-## Backups
+## A routine
 
-Back up three things:
+| When | Do |
+|---|---|
+| Daily (first week), then weekly | Look at [Overview](dashboard/overview.md): spend, blocks, pending review |
+| Weekly | Read the `not_in_knowledge` rows and add knowledge |
+| Monthly | Check the [backup](operations/backup-restore.md) restores. Check for a new release |
+| After a model or prompt change | Re-run your [test sets](dashboard/test-sets.md) |
+| After each release | Read the [changelog](changelog.md), then [upgrade](operations/upgrades.md) |
 
-- **Postgres** (all bots, knowledge, logs):
+## Docker cheat sheet
 
-  ```bash
-  docker compose exec -T postgres pg_dump -U scb -Fc scb > scb-$(date +%F).dump
-  ```
+```bash
+docker compose -p scb ps                      # health of every service
+docker compose -p scb logs -f api-public      # follow a service
+docker compose -p scb logs migrate            # why did migrations fail?
+docker compose -p scb exec api-admin scb-api healthcheck --port 8081
+docker compose -p scb restart worker
+docker volume ls | grep scb_                  # named volumes
+```
 
-  Restore into an empty database with `pg_restore -U scb -d scb --clean`.
-- **Media volume** (logos, knowledge images). Archive the `scb_media` volume:
-
-  ```bash
-  docker run --rm -v scb_media:/data:ro -v "$PWD":/out alpine tar czf /out/media-$(date +%F).tgz -C /data .
-  ```
-
-- **`APP_MASTER_KEY`**, stored somewhere safe and separate. Without it,
-  encrypted provider keys and signing keys in a restored database are useless.
-
-Volume names carry the compose project prefix (`scb_`); check with `docker volume ls`.
-
-## Upgrades
-
-Set `SCB_VERSION` to the new version (for example `1.3.0`) and redeploy the
-stack. Images are pulled, `migrate` runs first, then services restart. To roll
-back, set the old version; downgrading across a schema migration needs a
-database restore. Use `edge` only for testing.
-
-## Key rotation
-
-- **Provider and Turnstile keys:** change the environment variable, redeploy.
-- **Session and media signing keys:** rotated by the worker on schedule; old
-  keys stay valid until they retire.
-- **`APP_MASTER_KEY`:** changing it makes sealed data unreadable. Do this only
-  with the app's re-seal procedure, and keep the old key until it completes.
-- **Postgres password:** change it in the database
-  (`ALTER USER scb PASSWORD '...'`) and in `POSTGRES_PASSWORD`, then redeploy.
-
-## Retention
-
-`RETENTION_DAYS` (default 30) controls how long request logs and visitor
-messages are kept. The worker deletes older rows daily. Lower it to keep less
-data; the change applies on the next cleanup run.
-
-## Troubleshooting
-
-- `docker compose ps` shows health for each service.
-- `api-public` unhealthy: check `migrate` logs and `DATABASE_URL` credentials.
-- Chat works locally but not publicly: check the tunnel hostname points to
-  `http://api-public:8080` and `CHAT_DOMAIN` matches.
+The compose project name is `scb`, so networks and volumes carry the `scb_` prefix.
