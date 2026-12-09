@@ -3,7 +3,15 @@ name = "scb-worker"
 version = "0.1.0"
 requires-python = ">=3.12,<3.14"
 dependencies = [
+    "docling==2.157.0",
+    "httpx>=0.29.0",
+    "onnxruntime>=1.32.0",
+    "openpyxl>=3.1.5",
+    "python-docx>=1.2.0",
+    "rapidocr>=3.10.1",
     "scb-core",
+    "torchvision>=0.29.2",
+    "typer>=0.27.3",
 ]
 
 [build-system]
@@ -15,3 +23,15 @@ packages = ["src/scb_worker"]
 
 [tool.uv.sources]
 scb-core = { workspace = true }
+
+[tool.uv.sources.torchvision]
+index = "pytorch-cpu"
+
+[dependency-groups]
+dev = [
+    "python-pptx>=1.0.2",
+    "types-openpyxl>=3.1.5.20261204",
+]
+
+[project.scripts]
+scb-worker = "scb_worker.cli:app"

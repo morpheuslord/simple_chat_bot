@@ -13,6 +13,11 @@ members = ["core", "api", "worker"]
 [tool.uv.sources]
 scb-core = { workspace = true }
 
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
 [dependency-groups]
 dev = [
     "pytest>=8",
@@ -44,9 +49,14 @@ python_version = "3.12"
 strict = true
 plugins = ["pydantic.mypy"]
 
+[[tool.mypy.overrides]]
+module = ["docling.*", "docling_core.*"]
+implicit_reexport = true
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "session"
 asyncio_default_test_loop_scope = "session"
 addopts = ["--import-mode=importlib"]
 testpaths = ["core/tests", "api/tests", "worker/tests"]
+markers = ["slow: needs real local models (embeddings, Docling, OCR)"]
