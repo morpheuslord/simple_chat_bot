@@ -77,13 +77,13 @@ sequenceDiagram
 
 ### 1. Input guard (no model call)
 
-- Unicode NFKC normalisation, strip control and zero-width characters, collapse whitespace, enforce the length cap (default 500 characters).
-- Rule-based detectors: role or system tags, "ignore previous instructions" phrases, requests for the prompt, long base64 or hex blobs, code blocks, excessive URLs. There are built-in rules plus a per-bot list (`extra_injection_patterns`).
+- Unicode NFKC normalisation, strip control and zero-width characters, collapse whitespace, enforce the length cap (the bot's `max_message_chars`, default 500). The gateway refuses over-long messages before they get here, so a message that is still too long (for example after normalisation) is answered with the refusal text and scored as a protocol violation.
+- Rule-based detectors: role or system tags, "ignore previous instructions" phrases, requests for the prompt, persona switches ("you are now", "jailbreak"), long base64 or hex blobs, code blocks, more than three URLs. There are built-in rules plus a per-bot list (`extra_injection_patterns`, regular expressions; an invalid one is matched as plain text).
 - A simple pleasantry matcher that returns the bot's canned reply with no model call.
 
 ### 2. Retrieve
 
-Hybrid search over `approved` chunks with the current message plus the previous visitor turn. Returns the top 6 passages with IDs, and the IDs of approved images linked to them. Query embedding is a recorded stage (`embed_query`) at zero provider cost.
+Hybrid search over `approved` chunks with the current message plus the previous visitor turn. Returns the top 6 passages with IDs, and the IDs of approved images linked to them. Query embedding is a recorded stage (`embed_query`) at zero provider cost. Each passage also carries its place in the vector and full-text lists, which the dashboard's retrieval preview shows. The local embedding model loads on the first message after a start.
 
 ### 3. One model call
 
@@ -91,7 +91,7 @@ The model receives the instructions (persona, purpose, sales CTAs, restricted to
 
 ### 4. Output validation
 
-For `answered`: citations non-empty and a subset of retrieved IDs, images linked to cited passages, length within the cap. Default output retries are 0, so a failure sends the "not in knowledge" reply.
+For `answered`: citations non-empty and a subset of retrieved IDs, and images linked to cited passages. Default output retries are 0, so a failure sends the "not in knowledge" reply (not scored, because the visitor did not cause it).
 
 ### 5. Routing
 
@@ -103,20 +103,23 @@ See [Grounding check](../concepts/grounding-check.md).
 
 ### 8. Usage recording
 
-Every model stage writes a `stage_usage` row: stage, provider, model, input, output and cache tokens, model requests, tool calls, cost and latency. Pleasantries and rule-based refusals record a **zero-cost row**, so cost per message includes the cheap paths.
+Every stage writes a `stage_usage` row: stage, provider, model, input, output and cache tokens, model requests, tool calls, cost and latency. Pleasantries and rule-based refusals record a **zero-cost row** with provider kind `none`, and the query embedding records one with provider kind `local`, so cost per message includes the cheap paths. A run that hit a limit is still counted.
 
 ## Errors and timeouts
 
 | Situation | Result | Score |
 |---|---|---|
 | Provider error or timeout | `unavailable` message (fallback model tried first, if configured) | none |
+
+All of these are `200` replies from `POST /v1/chat` with `"label": "unavailable"`, not HTTP errors.
 | Output validation failure | `not_in_knowledge` reply | none |
-| Usage or cost limit hit | `unavailable` message | none |
+| Daily spend cap reached, no answer model configured, model refused or provider disabled, retrieval failure | `unavailable` message | none |
+| Per-call limit hit (16,000 input tokens, 0.05 USD when the model is catalog-priced, output token cap) | `unavailable` message | none |
 
 ## Test mode
 
-The dashboard's [Model playground](../dashboard/playground.md) runs the **same** pipeline with optional per-stage model overrides, skips gateway checks (the admin is signed in), returns the full trace, and records usage as test spend (`is_test`).
+The dashboard's [Model playground](../dashboard/playground.md) and test sets run the **same** pipeline (built by the same `AnswerPipelineAssembly` as the public app) with optional per-stage model overrides, skip gateway checks (the admin is signed in), return the full trace, and record usage as test spend (`is_test`).
 
 ## Conversation history
 
-The last K turns (default 4) are kept per session in Redis as serialised Pydantic AI messages, sanitised on load and trimmed by a history processor. They are deleted when the session ends. Durable copies exist only in the request log, under retention.
+The last K turns (the bot's `history_turns`, default 4) are kept per session in Redis as plain pairs of the visitor's message and the reply that was sent. They are turned into Pydantic AI messages when the next message arrives, sanitised (only plain text turns survive) and trimmed to K pairs. They are deleted when the session ends. Durable copies exist only in the request log, under retention.
