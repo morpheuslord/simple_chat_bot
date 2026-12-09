@@ -1,0 +1,64 @@
+# Grounding check
+
+A model can sound sure and still be wrong. The grounding check makes sure every `answered` reply is backed by the passages it cited. It runs with **no model call first**.
+
+```mermaid
+flowchart TD
+    A["answered reply"] --> S["Split into sentences<br/>skip pleasantry and CTA sentences"]
+    S --> C1{"Each sentence similar enough<br/>to a cited passage?"}
+    C1 -->|no| FLAG["Flagged"]
+    C1 -->|yes| C2{"Shares enough content words?"}
+    C2 -->|no| FLAG
+    C2 -->|yes| C3{"Hard facts all present<br/>in cited passages or bot config?"}
+    C3 -->|no| FLAG
+    C3 -->|yes| C4{"Sensitivity scan clean?"}
+    C4 -->|no| FLAG
+    C4 -->|yes| PASS["Send the answer"]
+    FLAG --> J["Judge agent"]
+```
+
+## The four checks
+
+1. **Sentence similarity.** Each remaining sentence must be similar enough to at least one cited passage by embedding similarity (local model).
+2. **Word overlap.** It must also share enough content words with that passage.
+3. **Hard facts.** Numbers, percentages, prices, versions, dates, URLs, emails, product and feature names must appear in the cited passages, or in the bot's own config (for example the contact address).
+4. **Sensitivity scan.** Secret-like patterns (keys, tokens, private IPs, internal hostnames, file paths, stack traces), vulnerability language (CVE, exploit, bypass, misconfiguration and so on) and the bot's restricted keywords.
+
+## The judge
+
+If anything is flagged, a cheap **judge agent** reviews the reply. It returns structured output `{verdict, problem_sentences}`.
+
+| Verdict | Result |
+|---|---|
+| `ok` | Send the answer |
+| `unsupported` | Drop the problem sentences if the rest still answers the question. Otherwise send the "not in knowledge" reply |
+| `sensitive` | Send the deflection message |
+
+```mermaid
+stateDiagram-v2
+    [*] --> CheapCheck
+    CheapCheck --> Sent: all clear
+    CheapCheck --> Judge: flagged
+    Judge --> Sent: ok
+    Judge --> Trimmed: unsupported
+    Trimmed --> Sent: rest still answers
+    Trimmed --> NotInKnowledge: nothing useful left
+    Judge --> Deflected: sensitive
+    Sent --> [*]
+    NotInKnowledge --> [*]
+    Deflected --> [*]
+```
+
+## Non-English answers
+
+Non-English answers **always** go to the judge. The local embedding model is English-only and cannot compare them to the sources.
+
+## Why this shape
+
+- Most answers are fine. A free check on every reply keeps the common path to one model call.
+- A second model call happens only when there is a reason.
+- Thresholds are tuned against test cases. Use [test sets](../dashboard/test-sets.md) to verify behaviour after you change a model or prompt.
+
+## Cost implication
+
+The judge call is recorded as the `judge` stage in `stage_usage`. A bot with many flagged replies will show a higher judge share in [Cost analysis](../dashboard/cost-analysis.md). A very high share usually means the knowledge base is thin or the answer model is paraphrasing too freely. See [Writing good knowledge](../knowledge/writing-knowledge.md).

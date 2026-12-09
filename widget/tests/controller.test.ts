@@ -1,0 +1,398 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import { FakeServer, buildHarness, jsonResponse, settle } from "./support";
+
+const reply = (text: string, extra: Record<string, unknown> = {}) =>
+  jsonResponse({ reply: text, label: "answered", images: [], messages_left: 8, notice: null, ...extra });
+const err = (error: string, status: number, headers: Record<string, string> = {}) =>
+  jsonResponse({ error, request_id: "r1" }, status, headers);
+
+beforeEach(() => {
+  window.sessionStorage.clear();
+  document.head.replaceChildren();
+});
+
+describe("verification", () => {
+  it("shows the greeting and verifies at once in panel mode", async () => {
+    const h = buildHarness();
+    await settle();
+    expect(h.texts()[0]).toBe("Hello there");
+    expect(h.server.count("/v1/session/challenge")).toBe(1);
+    expect(h.server.calls[0]?.body).toEqual({ ticket: "ticket-1" });
+    expect(h.turnstile.calls[0]?.options).toMatchObject({ action: "chat", cData: "nonce-1", sitekey: "site-key" });
+    expect(h.server.calls[1]?.body).toEqual({ challenge_id: "c1", turnstile_token: "ts-token" });
+    expect(h.session.current()?.session_key).toBe("key-1");
+  });
+
+  it("is lazy in bubble mode: nothing happens until the first open", async () => {
+    const h = buildHarness({ mode: "bubble" });
+    await settle();
+    expect(h.server.calls).toHaveLength(0);
+    h.host.querySelector<HTMLButtonElement>(".scb-launcher")?.click();
+    await settle();
+    expect(h.server.count("/v1/session/challenge")).toBe(1);
+    expect(h.server.count("/v1/session/verify")).toBe(1);
+    h.panel.close();
+    h.panel.open();
+    await settle();
+    expect(h.server.count("/v1/session/challenge")).toBe(1);
+  });
+
+  it("reuses a stored session without a new challenge", async () => {
+    const first = buildHarness();
+    await settle();
+    await first.send("one");
+    const second = buildHarness({ server: first.server });
+    await settle();
+    expect(first.server.count("/v1/session/challenge")).toBe(1);
+    await second.send("two");
+    const chats = first.server.calls.filter((c) => c.path === "/v1/chat");
+    expect(chats.map((c) => c.headers["X-Seq"])).toEqual(["1", "2"]);
+    expect(chats[1]?.headers.Authorization).toBe("Bearer key-1");
+  });
+
+  it("restores earlier messages after navigation", async () => {
+    const first = buildHarness();
+    await settle();
+    await first.send("question");
+    const second = buildHarness({ server: first.server });
+    expect(second.texts()).toEqual(["Hello there", "question", "Sure."]);
+  });
+
+  it("reports a failed Turnstile and allows trying again", async () => {
+    const h = buildHarness({ turnstile: "fail" });
+    await settle();
+    expect(h.texts().at(-1)).toMatch(/could not confirm/i);
+    await h.send("hello");
+    expect(h.server.count("/v1/chat")).toBe(0);
+    expect(h.texts().at(-1)).toMatch(/could not confirm/i);
+    expect(h.host.querySelector<HTMLTextAreaElement>("textarea")?.disabled).toBe(false);
+  });
+
+  it("asks for a reload when the page ticket is stale", async () => {
+    const server = new FakeServer();
+    server.challengeHandler = () => err("reverify", 401);
+    const h = buildHarness({ server });
+    await settle();
+    expect(h.texts().at(-1)).toMatch(/reload/i);
+  });
+
+  it("applies blocked from the challenge step", async () => {
+    const server = new FakeServer();
+    server.challengeHandler = () => err("blocked", 403);
+    const h = buildHarness({ server });
+    await settle();
+    expect(h.host.querySelector<HTMLTextAreaElement>("textarea")?.disabled).toBe(true);
+  });
+
+  it("does not stack challenges when verification is already running", async () => {
+    const h = buildHarness({ mode: "bubble" });
+    h.panel.open();
+    h.panel.close();
+    h.panel.open();
+    await settle();
+    expect(h.server.count("/v1/session/challenge")).toBe(1);
+  });
+});
+
+describe("sending", () => {
+  it("increments X-Seq and sends bearer auth", async () => {
+    const h = buildHarness();
+    await settle();
+    await h.send("a");
+    await h.send("b");
+    await h.send("c");
+    const chats = h.server.calls.filter((c) => c.path === "/v1/chat");
+    expect(chats.map((c) => c.headers["X-Seq"])).toEqual(["1", "2", "3"]);
+    expect(chats[0]?.headers.Authorization).toBe("Bearer key-1");
+    expect(chats[0]?.body).toEqual({ message: "a" });
+    expect(h.session.current()?.seq).toBe(3);
+  });
+
+  it("renders the reply, thumbnails and clears the input", async () => {
+    const h = buildHarness();
+    await settle();
+    h.server.queueChat(() => reply("Here you go", { images: [{ url: "/v1/media/i1?sig=x", caption: "Diagram" }] }));
+    h.host.querySelector<HTMLTextAreaElement>("textarea")!.value = "show me";
+    await h.send("show me");
+    expect(h.texts().at(-1)).toContain("Here you go");
+    expect(h.host.querySelector("figcaption")?.textContent).toBe("Diagram");
+    expect(h.panel.readInput()).toBe("");
+    expect(h.host.querySelector(".scb-typing")).toBeNull();
+  });
+
+  it("shows a warning notice and clears it on the next clean reply", async () => {
+    const h = buildHarness();
+    await settle();
+    h.server.queueChat(() => reply("careful", { notice: "warning" }));
+    await h.send("x");
+    expect(h.host.querySelector(".scb-warning")?.textContent).toMatch(/misuse/i);
+    await h.send("y");
+    expect(h.host.querySelector(".scb-warning")?.textContent).toBe("");
+  });
+
+  it("ignores empty and whitespace-only input", async () => {
+    const h = buildHarness();
+    await settle();
+    await h.send("");
+    await h.send("   \n\t ");
+    expect(h.server.count("/v1/chat")).toBe(0);
+  });
+
+  it("trims the message before sending", async () => {
+    const h = buildHarness();
+    await settle();
+    await h.send("  hi  ");
+    expect(h.server.calls.at(-1)?.body).toEqual({ message: "hi" });
+  });
+
+  it("enforces the length limit client-side and keeps the input", async () => {
+    const h = buildHarness({ config: { max_message_chars: 10 } });
+    await settle();
+    h.host.querySelector<HTMLTextAreaElement>("textarea")!.value = "x".repeat(11);
+    await h.send("x".repeat(11));
+    expect(h.server.count("/v1/chat")).toBe(0);
+    expect(h.host.querySelector(".scb-status")?.textContent).toMatch(/10/);
+    expect(h.panel.readInput()).toBe("x".repeat(11));
+    await h.send("x".repeat(10));
+    expect(h.server.count("/v1/chat")).toBe(1);
+  });
+
+  it("counts characters, not UTF-16 units", async () => {
+    const h = buildHarness({ config: { max_message_chars: 5 } });
+    await settle();
+    await h.send("😀".repeat(5));
+    expect(h.server.count("/v1/chat")).toBe(1);
+    await h.send("😀".repeat(6));
+    expect(h.server.count("/v1/chat")).toBe(1);
+  });
+
+  it("sends unicode and RTL text unchanged", async () => {
+    const h = buildHarness();
+    await settle();
+    await h.send("مرحبا 你好 👩‍💻");
+    expect(h.server.calls.at(-1)?.body).toEqual({ message: "مرحبا 你好 👩‍💻" });
+  });
+
+  it("drops a second send while one is in flight", async () => {
+    const h = buildHarness();
+    await settle();
+    let release: () => void = () => undefined;
+    h.server.queueChat(
+      () =>
+        new Promise((resolve) => {
+          release = () => resolve(reply("done"));
+        }),
+    );
+    const first = h.send("one");
+    await settle();
+    await h.send("two");
+    release();
+    await first;
+    expect(h.server.count("/v1/chat")).toBe(1);
+  });
+
+  it("renders hostile and huge replies safely", async () => {
+    const h = buildHarness();
+    await settle();
+    h.server.queueChat(() => reply('<img src=x onerror=alert(1)><script>alert(1)</script>'));
+    await h.send("a");
+    h.server.queueChat(() => reply("z".repeat(3_000_000)));
+    await h.send("b");
+    h.server.queueChat(() => reply(""));
+    await h.send("c");
+    expect(h.host.querySelector("script")).toBeNull();
+    expect(h.host.querySelector(".scb-bot img")).toBeNull();
+    expect(h.texts().some((t) => t.includes("<script>"))).toBe(true);
+  });
+
+  it("renders hostile captions and urls from the server safely", async () => {
+    const h = buildHarness();
+    await settle();
+    h.server.queueChat(() =>
+      reply("pics", {
+        images: [
+          { url: "javascript:alert(1)", caption: "x" },
+          { url: "/v1/media/i?sig=s", caption: '"><img src=x onerror=alert(1)>' },
+        ],
+      }),
+    );
+    await h.send("a");
+    expect(h.host.querySelectorAll(".scb-images img")).toHaveLength(1);
+    expect(h.host.querySelector("[onerror]")).toBeNull();
+  });
+});
+
+describe("error codes", () => {
+  it("reverify: re-verifies silently once and retries the message", async () => {
+    const h = buildHarness();
+    await settle();
+    await h.send("first");
+    h.server.queueChat(() => err("reverify", 401), () => reply("after retry"));
+    await h.send("second");
+    expect(h.server.count("/v1/session/challenge")).toBe(2);
+    const chats = h.server.calls.filter((c) => c.path === "/v1/chat");
+    expect(chats).toHaveLength(3);
+    expect(chats[1]?.headers.Authorization).toBe("Bearer key-1");
+    expect(chats[1]?.headers["X-Seq"]).toBe("2");
+    expect(chats[2]?.headers.Authorization).toBe("Bearer key-2");
+    expect(chats[2]?.headers["X-Seq"]).toBe("1");
+    expect(chats[2]?.body).toEqual({ message: "second" });
+    expect(h.texts().at(-1)).toContain("after retry");
+    expect(h.texts().filter((t) => t === "second")).toHaveLength(1);
+  });
+
+  it("reverify twice: gives up with a friendly message and no loop", async () => {
+    const h = buildHarness();
+    await settle();
+    h.server.queueChat(() => err("reverify", 401), () => err("reverify", 401));
+    await h.send("x");
+    expect(h.server.count("/v1/chat")).toBe(2);
+    expect(h.texts().at(-1)).toMatch(/expired/i);
+    expect(h.session.current()).toBeNull();
+  });
+
+  it("re-verifies before sending when the message budget is used up", async () => {
+    const h = buildHarness();
+    await settle();
+    h.server.queueChat(() => reply("last one", { messages_left: 0 }));
+    await h.send("a");
+    await h.send("b");
+    expect(h.server.count("/v1/session/challenge")).toBe(2);
+    const chats = h.server.calls.filter((c) => c.path === "/v1/chat");
+    expect(chats.map((c) => c.headers["X-Seq"])).toEqual(["1", "1"]);
+  });
+
+  it("slow_down: shows the wait, blocks sending, then unlocks", async () => {
+    const h = buildHarness();
+    await settle();
+    h.server.queueChat(() => err("slow_down", 429, { "Retry-After": "7" }));
+    await h.send("a");
+    expect(h.texts().at(-1)).toContain("7 seconds");
+    expect(h.host.querySelector<HTMLButtonElement>(".scb-send")?.disabled).toBe(true);
+    await h.send("b");
+    expect(h.server.count("/v1/chat")).toBe(1);
+    h.timers.forEach((t) => t());
+    expect(h.host.querySelector<HTMLButtonElement>(".scb-send")?.disabled).toBe(false);
+    await h.send("c");
+    expect(h.server.count("/v1/chat")).toBe(2);
+  });
+
+  it("slow_down: defaults and clamps the wait", async () => {
+    const h = buildHarness();
+    await settle();
+    h.server.queueChat(() => err("slow_down", 429));
+    await h.send("a");
+    expect(h.texts().at(-1)).toContain("30 seconds");
+    h.timers.forEach((t) => t());
+    h.server.queueChat(() => err("slow_down", 429, { "Retry-After": "999999" }));
+    await h.send("b");
+    expect(h.texts().at(-1)).toContain("300 seconds");
+    h.timers.forEach((t) => t());
+    h.server.queueChat(() => err("slow_down", 429, { "Retry-After": "0" }));
+    await h.send("c");
+    expect(h.texts().at(-1)).toContain("1 seconds");
+  });
+
+  it("blocked: friendly message and input disabled for good", async () => {
+    const h = buildHarness();
+    await settle();
+    h.server.queueChat(() => err("blocked", 403));
+    await h.send("a");
+    expect(h.texts().at(-1)).toMatch(/not available/i);
+    expect(h.host.querySelector<HTMLTextAreaElement>("textarea")?.disabled).toBe(true);
+    expect(h.host.querySelector<HTMLButtonElement>(".scb-send")?.disabled).toBe(true);
+  });
+
+  it("unavailable: friendly message, input stays usable", async () => {
+    const h = buildHarness();
+    await settle();
+    h.server.queueChat(() => err("unavailable", 503));
+    await h.send("a");
+    expect(h.texts().at(-1)).toMatch(/unavailable/i);
+    expect(h.host.querySelector<HTMLTextAreaElement>("textarea")?.disabled).toBe(false);
+    await h.send("b");
+    expect(h.server.count("/v1/chat")).toBe(2);
+  });
+
+  it("bad_request: asks to rephrase", async () => {
+    const h = buildHarness();
+    await settle();
+    h.server.queueChat(() => err("bad_request", 400));
+    await h.send("a");
+    expect(h.texts().at(-1)).toMatch(/rephrase/i);
+  });
+
+  it("network failure and garbage responses read as unavailable", async () => {
+    const h = buildHarness();
+    await settle();
+    h.server.queueChat(() => Promise.reject(new TypeError("offline")));
+    await h.send("a");
+    expect(h.texts().at(-1)).toMatch(/unavailable/i);
+    h.server.queueChat(() => new Response("<html>oops</html>", { status: 502 }));
+    await h.send("b");
+    expect(h.texts().at(-1)).toMatch(/unavailable/i);
+    h.server.queueChat(() => jsonResponse({ surprise: true }));
+    await h.send("c");
+    expect(h.texts().at(-1)).toMatch(/unavailable/i);
+  });
+});
+
+describe("accessibility and keyboard", () => {
+  it("has a live log, labelled dialog and labelled input", async () => {
+    const h = buildHarness();
+    await settle();
+    expect(h.host.querySelector(".scb-log")?.getAttribute("role")).toBe("log");
+    expect(h.host.querySelector(".scb-log")?.getAttribute("aria-live")).toBe("polite");
+    expect(h.host.querySelector("[role=dialog]")?.getAttribute("aria-label")).toBe("Acme Bot");
+    expect(h.host.querySelector("textarea")?.getAttribute("aria-label")).toBeTruthy();
+  });
+
+  it("bubble: open focuses the input, Escape closes and refocuses the launcher", async () => {
+    const h = buildHarness({ mode: "bubble" });
+    const launcher = h.host.querySelector<HTMLButtonElement>(".scb-launcher")!;
+    expect(h.host.querySelector<HTMLElement>(".scb-panel")?.hidden).toBe(true);
+    expect(launcher.getAttribute("aria-expanded")).toBe("false");
+    launcher.click();
+    expect(launcher.getAttribute("aria-expanded")).toBe("true");
+    expect(document.activeElement).toBe(h.host.querySelector("textarea"));
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    expect(h.host.querySelector<HTMLElement>(".scb-panel")?.hidden).toBe(true);
+    expect(document.activeElement).toBe(launcher);
+  });
+
+  it("Enter sends, Shift+Enter does not", async () => {
+    const h = buildHarness();
+    await settle();
+    const input = h.host.querySelector<HTMLTextAreaElement>("textarea")!;
+    input.value = "hello";
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", shiftKey: true, bubbles: true, cancelable: true }));
+    await settle();
+    expect(h.server.count("/v1/chat")).toBe(0);
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await settle();
+    expect(h.server.count("/v1/chat")).toBe(1);
+  });
+
+  it("panel mode has no close button and ignores Escape", async () => {
+    const h = buildHarness();
+    await settle();
+    expect(h.host.querySelector(".scb-close")).toBeNull();
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    expect(h.host.querySelector<HTMLElement>(".scb-panel")?.hidden).toBe(false);
+  });
+
+  it("enlarges an image and Escape closes only the lightbox first", async () => {
+    const h = buildHarness({ mode: "bubble" });
+    h.panel.open();
+    await settle();
+    h.server.queueChat(() => reply("pic", { images: [{ url: "/v1/media/i?sig=s", caption: "Cap" }] }));
+    await h.send("x");
+    h.host.querySelector<HTMLButtonElement>(".scb-thumb")?.click();
+    expect(h.host.querySelector(".scb-lightbox img")).not.toBeNull();
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    expect(h.host.querySelector(".scb-lightbox")).toBeNull();
+    expect(h.host.querySelector<HTMLElement>(".scb-panel")?.hidden).toBe(false);
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    expect(h.host.querySelector<HTMLElement>(".scb-panel")?.hidden).toBe(true);
+  });
+});

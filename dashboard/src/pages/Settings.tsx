@@ -1,0 +1,178 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
+import type { Settings } from "../api/types";
+import { useApi } from "../app/context";
+import { Badge, Banner, Card, ConfirmButton, ErrorNote, Loading, PageHead, SelectField, TextField } from "../components/ui";
+import { Format } from "../lib/format";
+
+type Policy = Settings["gateway_policy"];
+const POLICY_FIELDS: { key: Exclude<keyof Policy, "ban_escalation_hours">; label: string; min: number; max: number }[] = [
+  { key: "score_half_life_minutes", label: "Score half-life (minutes)", min: 1, max: 100000 },
+  { key: "warn_at", label: "Warn at score", min: 1, max: 100000 },
+  { key: "throttle_at", label: "Throttle at score", min: 1, max: 100000 },
+  { key: "ban_at", label: "Temporary ban at score", min: 1, max: 100000 },
+  { key: "throttle_seconds", label: "Throttle: seconds between messages", min: 1, max: 3600 },
+  { key: "permanent_flag_after", label: "Flag for permanent ban after N temporary bans", min: 1, max: 100 },
+  { key: "permanent_flag_window_days", label: "…within this many days", min: 1, max: 3650 },
+];
+const LIMIT_FIELDS = ["max_message_chars", "messages_per_session", "bot_messages_per_minute", "daily_spend_cap_usd", "history_turns", "max_output_tokens", "answer_timeout_s"] as const;
+
+export interface SettingsDraft {
+  policy: Record<string, string>;
+  escalation: string;
+  answerMode: Settings["answer_mode"];
+  testCap: string;
+  limits: Record<string, string>;
+}
+
+/** Settings form logic: validation and conversion kept out of the component. */
+export class SettingsForm {
+  static fromSettings(s: Settings): SettingsDraft {
+    return {
+      policy: Object.fromEntries(POLICY_FIELDS.map((f) => [f.key, String(s.gateway_policy[f.key])])),
+      escalation: s.gateway_policy.ban_escalation_hours.join(", "),
+      answerMode: s.answer_mode,
+      testCap: s.test_spend_cap_usd,
+      limits: Object.fromEntries(LIMIT_FIELDS.map((k) => [k, String(s.defaults.limits[k])])),
+    };
+  }
+
+  static parseEscalation(text: string): number[] | null {
+    const parts = text.split(",").map((p) => p.trim()).filter(Boolean);
+    if (parts.length < 1 || parts.length > 10) return null;
+    const nums = parts.map(Number);
+    return nums.every((n) => Number.isInteger(n) && n >= 1 && n <= 87600) ? nums : null;
+  }
+
+  static validate(d: SettingsDraft): Record<string, string> {
+    const e: Record<string, string> = {};
+    for (const f of POLICY_FIELDS) {
+      const n = Number(d.policy[f.key]);
+      if (d.policy[f.key]!.trim() === "" || !Number.isInteger(n) || n < f.min || n > f.max) e[f.key] = `Whole number ${f.min} to ${f.max}.`;
+    }
+    const w = Number(d.policy.warn_at), t = Number(d.policy.throttle_at), b = Number(d.policy.ban_at);
+    if (!e.warn_at && !e.throttle_at && !(w < t)) e.throttle_at = "Must be above the warn score.";
+    if (!e.throttle_at && !e.ban_at && !(t < b)) e.ban_at = "Must be above the throttle score.";
+    if (!SettingsForm.parseEscalation(d.escalation)) e.escalation = "Comma separated hours, such as 1, 24, 168.";
+    if (!/^\d{1,6}(\.\d{1,6})?$/.test(d.testCap.trim())) e.testCap = "An amount such as 1.00 (0 turns tests off).";
+    for (const k of LIMIT_FIELDS) {
+      const text = d.limits[k]!.trim();
+      if (k === "daily_spend_cap_usd" ? !/^\d{1,6}(\.\d{1,6})?$/.test(text) || Number(text) <= 0 : !/^\d{1,7}$/.test(text) || Number(text) < 1) e[`limits.${k}`] = "Enter a positive number.";
+    }
+    return e;
+  }
+
+  static toPatch(d: SettingsDraft, current: Settings) {
+    return {
+      gateway_policy: {
+        ...current.gateway_policy,
+        ...Object.fromEntries(POLICY_FIELDS.map((f) => [f.key, Number(d.policy[f.key])])),
+        ban_escalation_hours: SettingsForm.parseEscalation(d.escalation) ?? current.gateway_policy.ban_escalation_hours,
+      },
+      answer_mode: d.answerMode,
+      test_spend_cap_usd: Number(d.testCap).toFixed(2),
+      defaults: {
+        limits: {
+          max_message_chars: Number(d.limits.max_message_chars),
+          messages_per_session: Number(d.limits.messages_per_session),
+          bot_messages_per_minute: Number(d.limits.bot_messages_per_minute),
+          daily_spend_cap_usd: Number(d.limits.daily_spend_cap_usd).toFixed(2),
+          history_turns: Number(d.limits.history_turns),
+          max_output_tokens: Number(d.limits.max_output_tokens),
+          answer_timeout_s: Number(d.limits.answer_timeout_s),
+        },
+      },
+    };
+  }
+}
+
+export function SettingsPage() {
+  const api = useApi();
+  const q = useQuery({ queryKey: ["settings"], queryFn: () => api.settings() });
+  if (q.isPending) return <Loading />;
+  if (!q.data) return <ErrorNote error={q.error} />;
+  return <SettingsEditor settings={q.data} />;
+}
+
+function EnvStatus({ label, set, value }: { label: string; set?: boolean; value?: string }) {
+  return (
+    <>
+      <dt>{label}</dt>
+      <dd>{value !== undefined ? <span className="mono">{value || Format.dash}</span> : set ? <Badge tone="ok">set</Badge> : <Badge tone="bad">not set</Badge>}</dd>
+    </>
+  );
+}
+
+function SettingsEditor({ settings }: { settings: Settings }) {
+  const api = useApi();
+  const qc = useQueryClient();
+  const [d, setD] = useState<SettingsDraft>(() => SettingsForm.fromSettings(settings));
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [saved, setSaved] = useState(false);
+  const save = useMutation({
+    mutationFn: () => {
+      const e = SettingsForm.validate(d);
+      setErrors(e);
+      if (Object.keys(e).length) throw new Error("invalid");
+      return api.updateSettings(SettingsForm.toPatch(d, settings));
+    },
+    onSuccess: (s) => { qc.setQueryData(["settings"], s); setSaved(true); },
+  });
+  const rotate = useMutation({ mutationFn: () => api.rotateKeys() });
+  const env = settings.environment;
+  const setPolicy = (k: string, v: string) => { setSaved(false); setD((x) => ({ ...x, policy: { ...x.policy, [k]: v } })); };
+  return (
+    <>
+      <PageHead title="Settings" subtitle="Install-wide behaviour.">
+        <button className="primary" disabled={save.isPending} onClick={() => save.mutate()}>Save settings</button>
+      </PageHead>
+      {saved && <Banner tone="ok">Saved.</Banner>}
+      {save.error instanceof Error && save.error.message === "invalid" ? <Banner tone="bad">Fix the highlighted fields.</Banner> : <ErrorNote error={save.error} />}
+
+      <Card title="Environment (read only)">
+        <dl className="kv">
+          <EnvStatus label="Chat domain" value={env.chat_domain} />
+          <EnvStatus label="Retention (days)" value={String(env.retention_days)} />
+          <EnvStatus label="Turnstile site key" value={env.turnstile_site_key} />
+          <EnvStatus label="Turnstile secret" set={env.turnstile_secret_set} />
+          <EnvStatus label="Master key" set={env.master_key_set} />
+          <EnvStatus label="Cloudflare Access" set={env.cloudflare_access_enabled} />
+        </dl>
+        <div className="hint">These come from the server environment. Secret values are never sent to the dashboard.</div>
+      </Card>
+
+      <Card title="Answer mode and test spend">
+        <div className="grid cols-2">
+          <SelectField label="Answer mode" value={d.answerMode} onChange={(v) => { setSaved(false); setD({ ...d, answerMode: v as Settings["answer_mode"] }); }} options={[{ value: "single_pass", label: "Single pass (one model call, cheapest)" }, { value: "two_pass", label: "Two pass (separate drafting step)" }]} />
+          <TextField label="Daily test spend cap (USD)" inputMode="decimal" value={d.testCap} onChange={(v) => { setSaved(false); setD({ ...d, testCap: v }); }} error={errors.testCap} />
+        </div>
+      </Card>
+
+      <Card title="Scoring and bans">
+        <div className="grid cols-3">
+          {POLICY_FIELDS.map((f) => (
+            <TextField key={f.key} label={f.label} inputMode="numeric" value={d.policy[f.key] ?? ""} onChange={(v) => setPolicy(f.key, v)} error={errors[f.key]} />
+          ))}
+          <TextField label="Ban escalation (hours, repeat offences)" value={d.escalation} onChange={(v) => { setSaved(false); setD({ ...d, escalation: v }); }} error={errors.escalation} />
+        </div>
+      </Card>
+
+      <Card title="Default limits for new bots">
+        <div className="grid cols-3">
+          {LIMIT_FIELDS.map((k) => (
+            <TextField key={k} label={k.replace(/_/g, " ")} inputMode="decimal" value={d.limits[k] ?? ""} onChange={(v) => { setSaved(false); setD({ ...d, limits: { ...d.limits, [k]: v } }); }} error={errors[`limits.${k}`]} />
+          ))}
+        </div>
+      </Card>
+
+      <Card title="Signing keys">
+        <div className="hint">Embed tickets and session keys are signed with rotating keys. Rotating now keeps the old key valid for verification for a short grace period.</div>
+        <div className="row" style={{ marginTop: 8 }}>
+          <ConfirmButton className="small" label="Rotate signing key now" confirmLabel="Confirm rotate" onConfirm={() => rotate.mutate()} />
+          {rotate.data && <span>Rotated {Format.dateTime(rotate.data.rotated_at)}</span>}
+        </div>
+        <ErrorNote error={rotate.error} />
+      </Card>
+    </>
+  );
+}
