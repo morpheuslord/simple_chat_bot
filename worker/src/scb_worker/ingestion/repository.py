@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import uuid
-from typing import Any
+from typing import Any, ClassVar
 
 from pydantic import BaseModel, Field
 from scb_core.db import Database
@@ -41,6 +42,44 @@ class StoredImage(BaseModel):
 
     path: str
     sha256: str
+
+
+class PriorReview(BaseModel):
+    """Review decisions on a source's old content, so identical new content keeps them.
+
+    Chunks are matched by the hash of their text and images by the hash of their bytes.
+    When identical content appears more than once, the most cautious old state wins.
+    """
+
+    _CAUTION: ClassVar[dict[ItemState, int]] = {
+        ItemState.APPROVED: 0,
+        ItemState.HELD: 1,
+        ItemState.EXCLUDED: 2,
+    }
+
+    chunks: dict[str, ItemState] = Field(default_factory=dict)
+    images: dict[str, ItemState] = Field(default_factory=dict)
+
+    @staticmethod
+    def text_hash(text: str) -> str:
+        return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+    def remember_chunk(self, text: str, state: ItemState) -> None:
+        self._remember(self.chunks, self.text_hash(text), state)
+
+    def remember_image(self, sha256: str, state: ItemState) -> None:
+        self._remember(self.images, sha256, state)
+
+    def chunk_state(self, text: str, fresh: ItemState) -> ItemState:
+        return self.chunks.get(self.text_hash(text), fresh)
+
+    def image_state(self, sha256: str, fresh: ItemState) -> ItemState:
+        return self.images.get(sha256, fresh)
+
+    @classmethod
+    def _remember(cls, known: dict[str, ItemState], key: str, state: ItemState) -> None:
+        if key not in known or cls._CAUTION[state] > cls._CAUTION[known[key]]:
+            known[key] = state
 
 
 class KnowledgeRepository:
@@ -104,20 +143,23 @@ class KnowledgeRepository:
     ) -> tuple[SourceStatus, list[str]]:
         """Swap the source's old chunks and images for the new ones in one transaction.
 
-        Returns the final status and the file paths that nothing references any more.
+        Content identical to what was there before keeps its review state, so an
+        automatic re-crawl never undoes an admin's exclude or approve decision. New
+        content follows the normal rules. Returns the final status and the file paths
+        that nothing references any more.
         """
         chunk_ids = [uuid.uuid4() for _ in converted.chunks]
         image_ids = [uuid.uuid4() for _ in converted.images]
-        status = (
-            SourceStatus.NEEDS_REVIEW
-            if converted.held_count or converted.images
-            else SourceStatus.READY
-        )
+        held = False
         async with self._database.session() as session:
-            old_paths = await self._remove_old(session, source.id)
+            old_paths, prior = await self._remove_old(session, source.id)
             for chunk, chunk_id, vector in zip(
                 converted.chunks, chunk_ids, embeddings, strict=True
             ):
+                state = prior.chunk_state(
+                    chunk.text, ItemState.HELD if chunk.flagged else ItemState.APPROVED
+                )
+                held = held or state is ItemState.HELD
                 session.add(
                     KnowledgeChunk(
                         id=chunk_id,
@@ -127,7 +169,7 @@ class KnowledgeRepository:
                         text=chunk.text,
                         headings=chunk.headings,
                         location=chunk.location.model_dump(exclude_none=True),
-                        state=ItemState.HELD if chunk.flagged else ItemState.APPROVED,
+                        state=state,
                         screen_reasons=chunk.screen_reasons,
                         embedding=vector,
                     )
@@ -145,6 +187,8 @@ class KnowledgeRepository:
                 )
                 session.add(media)
                 await session.flush()
+                image_state = prior.image_state(stored.sha256, ItemState.HELD)
+                held = held or image_state is ItemState.HELD
                 session.add(
                     KnowledgeImage(
                         id=image_id,
@@ -154,7 +198,7 @@ class KnowledgeRepository:
                         caption=image.caption,
                         ocr_text=image.ocr_text,
                         location=image.location.model_dump(exclude_none=True),
-                        state=ItemState.HELD,
+                        state=image_state,
                         screen_reasons=image.screen_reasons,
                     )
                 )
@@ -166,6 +210,7 @@ class KnowledgeRepository:
                 for ordinal in dict.fromkeys(image.nearby_chunk_ordinals):
                     if ordinal in by_ordinal:
                         session.add(ChunkImage(chunk_id=by_ordinal[ordinal], image_id=image_id))
+            status = SourceStatus.NEEDS_REVIEW if held else SourceStatus.READY
             row = await session.get(KnowledgeSource, source.id)
             if row is not None:
                 row.status = status
@@ -201,18 +246,29 @@ class KnowledgeRepository:
             await session.commit()
         return summary
 
-    async def _remove_old(self, session: Any, source_id: uuid.UUID) -> set[str]:
+    async def _remove_old(self, session: Any, source_id: uuid.UUID) -> tuple[set[str], PriorReview]:
+        """Delete the old chunks and images. Returns their file paths and review states."""
+        prior = PriorReview()
+        chunks = await session.execute(
+            select(KnowledgeChunk.text, KnowledgeChunk.state).where(
+                KnowledgeChunk.source_id == source_id
+            )
+        )
+        for chunk_text, chunk_state in chunks.all():
+            prior.remember_chunk(chunk_text, chunk_state)
         old = await session.execute(
-            select(Media.id, Media.path)
+            select(Media.id, Media.path, Media.sha256, KnowledgeImage.state)
             .join(KnowledgeImage, KnowledgeImage.media_id == Media.id)
             .where(KnowledgeImage.source_id == source_id)
         )
-        pairs = old.all()
+        rows = old.all()
+        for _, _, sha256, image_state in rows:
+            prior.remember_image(sha256, image_state)
         await session.execute(delete(KnowledgeChunk).where(KnowledgeChunk.source_id == source_id))
         await session.execute(delete(KnowledgeImage).where(KnowledgeImage.source_id == source_id))
-        if pairs:
-            await session.execute(delete(Media).where(Media.id.in_([p[0] for p in pairs])))
-        return {p[1] for p in pairs}
+        if rows:
+            await session.execute(delete(Media).where(Media.id.in_([r[0] for r in rows])))
+        return {r[1] for r in rows}, prior
 
     @staticmethod
     async def _unreferenced(session: Any, paths: set[str]) -> list[str]:
