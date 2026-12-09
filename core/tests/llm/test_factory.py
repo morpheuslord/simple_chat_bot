@@ -57,8 +57,8 @@ def _ref(config: ProviderConfig, name: str) -> ModelRef:
             "anthropic.claude-3-haiku-20240307-v1:0",
             {
                 "credentials": ProviderCredentials(
-                    aws_access_key_id="AKIDTEST",
-                    aws_secret_access_key=SecretStr("secret"),
+                    access_key_id="AKIDTEST",
+                    secret_access_key=SecretStr("secret"),
                     region="us-east-1",
                 )
             },
