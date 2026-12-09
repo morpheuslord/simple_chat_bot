@@ -1,0 +1,158 @@
+"""Install-wide configuration, read only from environment variables.
+
+Secrets live in the environment and nowhere else. They are held as SecretStr
+so they never show up in reprs, dumps, logs, or validation errors.
+"""
+
+import base64
+import binascii
+import re
+from enum import StrEnum
+from functools import cache
+from pathlib import Path
+from typing import ClassVar, Self
+
+from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Environment(StrEnum):
+    PRODUCTION = "production"
+    DEVELOPMENT = "development"
+    TEST = "test"
+
+
+class HostName:
+    """Rules for a bare DNS host name such as ``chat.example.com``.
+
+    Only ASCII is accepted, so internationalised names must be given in their
+    punycode form (``xn--...``). This keeps look-alike characters out.
+    """
+
+    _LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", re.ASCII)
+    MAX_LENGTH = 253
+
+    @classmethod
+    def is_valid(cls, value: str) -> bool:
+        if not value or len(value) > cls.MAX_LENGTH or not value.isascii():
+            return False
+        return all(cls._LABEL.fullmatch(label) for label in value.split("."))
+
+    @classmethod
+    def normalise(cls, value: str) -> str:
+        """Lower-case a host name, or raise ValueError if it is not one."""
+        # Check before lower-casing: some unicode letters lower-case to ASCII.
+        if not value.isascii():
+            raise ValueError("must be a plain ASCII host name")
+        host = value.lower()
+        if not cls.is_valid(host):
+            raise ValueError("must be a plain host name, e.g. chat.example.com")
+        return host
+
+
+class AppSettings(BaseSettings):
+    """All settings from the environment. Variable names match field names in upper case."""
+
+    model_config = SettingsConfigDict(
+        frozen=True,
+        extra="ignore",
+        case_sensitive=False,
+        hide_input_in_errors=True,
+    )
+
+    MASTER_KEY_BYTES: ClassVar[int] = 32
+    MIN_BOOTSTRAP_PASSWORD: ClassVar[int] = 12
+
+    environment: Environment = Environment.PRODUCTION
+    database_url: str
+    redis_url: str
+    app_master_key: SecretStr
+    chat_domain: str
+    turnstile_site_key: str | None = None
+    turnstile_secret_key: SecretStr | None = None
+    retention_days: int = Field(default=30, ge=1, le=3650)
+    media_dir: Path = Path("/data/media")
+    admin_bootstrap_email: str | None = None
+    admin_bootstrap_password: SecretStr | None = None
+    cf_access_team_domain: str | None = None
+    cf_access_aud: str | None = None
+    dashboard_bind: str = "127.0.0.1"
+    otel_exporter_otlp_endpoint: str | None = None
+
+    @field_validator("environment", mode="before")
+    @classmethod
+    def _environment_lowercase(cls, value: object) -> object:
+        return value.lower() if isinstance(value, str) else value
+
+    @field_validator("database_url")
+    @classmethod
+    def _database_url_is_asyncpg(cls, value: str) -> str:
+        if not value.startswith("postgresql+asyncpg://"):
+            raise ValueError("DATABASE_URL must start with postgresql+asyncpg://")
+        return value
+
+    @field_validator("redis_url")
+    @classmethod
+    def _redis_url_is_redis(cls, value: str) -> str:
+        if not value.startswith(("redis://", "rediss://", "unix://")):
+            raise ValueError("REDIS_URL must start with redis://, rediss:// or unix://")
+        return value
+
+    @field_validator("app_master_key")
+    @classmethod
+    def _master_key_is_32_bytes(cls, value: SecretStr) -> SecretStr:
+        cls._decode_master_key(value)
+        return value
+
+    @field_validator("chat_domain")
+    @classmethod
+    def _chat_domain_is_a_host(cls, value: str) -> str:
+        try:
+            return HostName.normalise(value)
+        except ValueError:
+            raise ValueError(
+                "CHAT_DOMAIN must be a host name only, e.g. chat.example.com"
+            ) from None
+
+    @model_validator(mode="after")
+    def _paired_values(self) -> Self:
+        email, password = self.admin_bootstrap_email, self.admin_bootstrap_password
+        if (email is None) != (password is None):
+            raise ValueError("ADMIN_BOOTSTRAP_EMAIL and ADMIN_BOOTSTRAP_PASSWORD go together")
+        if email is not None and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+            raise ValueError("ADMIN_BOOTSTRAP_EMAIL must be an email address")
+        if password is not None and len(password.get_secret_value()) < self.MIN_BOOTSTRAP_PASSWORD:
+            raise ValueError("ADMIN_BOOTSTRAP_PASSWORD is too short")
+        if (self.cf_access_team_domain is None) != (self.cf_access_aud is None):
+            raise ValueError("CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUD go together")
+        return self
+
+    @property
+    def master_key(self) -> bytes:
+        """The decoded 32-byte master key. Never log or return this anywhere."""
+        return self._decode_master_key(self.app_master_key)
+
+    @property
+    def is_production(self) -> bool:
+        return self.environment is Environment.PRODUCTION
+
+    @property
+    def cf_access_enabled(self) -> bool:
+        return self.cf_access_team_domain is not None and self.cf_access_aud is not None
+
+    @classmethod
+    def _decode_master_key(cls, value: SecretStr) -> bytes:
+        text = value.get_secret_value().strip()
+        try:
+            raw = base64.b64decode(text.replace("-", "+").replace("_", "/"), validate=True)
+        except (binascii.Error, ValueError):
+            raw = b""
+        if len(raw) != cls.MASTER_KEY_BYTES:
+            raise ValueError("APP_MASTER_KEY must be base64 of exactly 32 random bytes")
+        return raw
+
+
+@cache
+def get_settings() -> AppSettings:
+    """Load settings once per process."""
+    return AppSettings()
