@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import hmac
-from ipaddress import ip_address
+from ipaddress import IPv4Address, IPv6Address, ip_address
+from typing import ClassVar
 from urllib.parse import urlsplit
 
 from fastapi import Request
@@ -18,24 +19,47 @@ SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 
 
 class ClientIp:
-    """Finds the caller's address, using a trusted proxy header when configured."""
+    """Finds the caller's address for throttling and the audit trail.
+
+    The direct peer is normally the dashboard's nginx, so every admin would
+    share one address. When (and only when) the peer is a trusted proxy, the
+    address it reports is used instead: `Cf-Connecting-IP` first if Cloudflare
+    Access is on, then `client_ip_header` (X-Forwarded-For). From any other
+    peer those headers are ignored, because anyone can send them.
+    """
+
+    MAX_HEADER_LENGTH = 256
 
     def __init__(self, config: AdminConfig) -> None:
-        self._header = config.client_ip_header
+        headers = ["cf-connecting-ip"] if config.cloudflare_access_enabled else []
+        if config.client_ip_header:
+            headers.append(config.client_ip_header.lower())
+        self._headers = tuple(headers)
+        self._trusted = config.trusted_proxies
 
     def of(self, request: Request) -> str | None:
         """A valid IP address string, or None when the caller's address is unknown."""
-        candidates = []
-        if self._header:
-            candidates.append(request.headers.get(self._header, "").split(",")[0].strip())
-        if request.client:
-            candidates.append(request.client.host)
-        for value in candidates:
-            try:
-                return str(ip_address(value))
-            except ValueError:
-                continue
-        return None
+        peer = self._parse(request.client.host if request.client else None)
+        if peer is None or not any(peer in net for net in self._trusted):
+            return str(peer) if peer else None
+        for header in self._headers:
+            # The trusted proxy sets this header; its value is the last entry.
+            reported = self._parse(request.headers.get(header, "").split(",")[-1])
+            if reported is not None:
+                return str(reported)
+        return str(peer)
+
+    @classmethod
+    def _parse(cls, value: str | None) -> IPv4Address | IPv6Address | None:
+        if not value or len(value) > cls.MAX_HEADER_LENGTH:
+            return None
+        try:
+            address = ip_address(value.strip())
+        except ValueError:
+            return None
+        if isinstance(address, IPv6Address) and address.ipv4_mapped is not None:
+            return address.ipv4_mapped
+        return address
 
 
 class AuthGuard:
@@ -83,8 +107,8 @@ class AuthGuard:
         if not (hmac.compare_digest(header, cookie) and hmac.compare_digest(header, expected)):
             raise CsrfFailed()
 
-    _DEFAULT_PORTS = {"http": 80, "https": 443}
-    _ALLOWED_FETCH_SITES = {"same-origin", "none"}
+    _DEFAULT_PORTS: ClassVar[dict[str, int]] = {"http": 80, "https": 443}
+    _ALLOWED_FETCH_SITES: ClassVar[frozenset[str]] = frozenset({"same-origin", "none"})
 
     @classmethod
     def _check_origin(cls, request: Request) -> None:

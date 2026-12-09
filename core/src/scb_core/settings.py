@@ -9,11 +9,27 @@ import binascii
 import re
 from enum import StrEnum
 from functools import cache
+from ipaddress import IPv4Network, IPv6Network, ip_network
 from pathlib import Path
-from typing import ClassVar, Self
+from typing import Annotated, ClassVar, Self
 
-from pydantic import Field, SecretStr, field_validator, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import Field, IPvAnyNetwork, SecretStr, field_validator, model_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+# Who may tell the admin API the caller's address (X-Forwarded-For). The admin
+# API is only reachable from the dashboard container, so private and loopback
+# networks cover the docker bridge without trusting anything on the internet.
+DEFAULT_TRUSTED_PROXIES: tuple[IPv4Network | IPv6Network, ...] = tuple(
+    ip_network(n)
+    for n in (
+        "127.0.0.0/8",
+        "10.0.0.0/8",
+        "172.16.0.0/12",
+        "192.168.0.0/16",
+        "::1/128",
+        "fc00::/7",
+    )
+)
 
 
 class Environment(StrEnum):
@@ -77,12 +93,21 @@ class AppSettings(BaseSettings):
     cf_access_team_domain: str | None = None
     cf_access_aud: str | None = None
     dashboard_bind: str = "127.0.0.1"
+    # Comma-separated networks, e.g. "172.18.0.0/16"; an empty value trusts no proxy.
+    admin_trusted_proxies: Annotated[tuple[IPvAnyNetwork, ...], NoDecode] = DEFAULT_TRUSTED_PROXIES
     otel_exporter_otlp_endpoint: str | None = None
 
     @field_validator("environment", mode="before")
     @classmethod
     def _environment_lowercase(cls, value: object) -> object:
         return value.lower() if isinstance(value, str) else value
+
+    @field_validator("admin_trusted_proxies", mode="before")
+    @classmethod
+    def _trusted_proxies_from_text(cls, value: object) -> object:
+        if isinstance(value, str):
+            return tuple(part.strip() for part in value.split(",") if part.strip())
+        return value
 
     @field_validator("database_url")
     @classmethod
