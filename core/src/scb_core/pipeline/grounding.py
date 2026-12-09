@@ -7,6 +7,7 @@ import math
 import re
 
 from pydantic import BaseModel, ConfigDict, Field
+
 from scb_core.bots import BotView
 from scb_core.pipeline.models import (
     GroundingReport,
