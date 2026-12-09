@@ -31,9 +31,21 @@ header. The cost calculator is computed server-side (`POST /cost/calculator`).
 **CSRF (double submit).** Every `POST`, `PUT`, `PATCH`, `DELETE` must send header
 `X-CSRF-Token: <value of the __Host-scb_csrf cookie>`. The server checks the header
 equals the cookie and is the token bound to the session. If an `Origin` header is
-present it must match the request host. Missing or wrong token: `403 csrf_failed`.
+present it must name the request's host and port (`Host` or `X-Forwarded-Host`; nginx
+forwards the browser's `Host` with its port). `Origin: null` or no `Origin` is not a
+failure on its own; the token decides. A `Sec-Fetch-Site` other than `same-origin` or
+`none` is refused. Missing or wrong token, or a foreign origin: `403 csrf_failed`. The
+SPA is served with `Referrer-Policy: same-origin` so its requests carry a real `Origin`.
 `POST /auth/login` is the only exempt call (no session exists yet; SameSite=Strict covers it). The TOTP calls need the header (the login response carries the token).
 Use `credentials: "same-origin"` on every `fetch`.
+
+**Caller address.** Login throttling and audit rows use the caller's IP. The direct peer
+is the dashboard's nginx, so the API reads `X-Forwarded-For` (nginx sets it to
+`$remote_addr`, replacing anything the client sent) and, when `CF_ACCESS_*` is set,
+prefers `Cf-Connecting-IP`. Those headers are honoured only when the peer is in
+`ADMIN_TRUSTED_PROXIES` (comma-separated networks; default loopback and private ranges:
+`127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, ::1/128, fc00::/7`; empty
+trusts nothing). From any other peer they are ignored and the peer address is used.
 
 **Error envelope** (every non-2xx):
 
@@ -116,15 +128,21 @@ Needs the pending cookie. Body `{ code: string }` (6 digits). If the admin has a
 secret, the code is checked against it (window of one step either side; a code is
 accepted once, a replay gives `401 invalid_code`). If not (`totp_setup_required`), the
 code is checked against the secret from `/auth/totp/setup` and, if right, stored sealed.
-Five wrong codes burn the pending login. Success sets the session cookie, rotates the
-CSRF cookie, clears pending:
+Five wrong codes burn the pending login. Wrong codes are also counted per admin, across
+logins: a correct password does not reset that count, only a correct code does. The
+attempt after five wrong codes locks this step and `/auth/totp/setup` for the admin with
+`429 rate_limited` (`Retry-After`), even for a right code: 15 min, doubling on each new
+lock up to 24 h; the history is forgotten 48 h after the last lock. Failures and locks
+are audited (`admin.auth.totp_failed`, `admin.auth.totp_locked`). Success sets the session
+cookie, rotates the CSRF cookie, clears pending:
 
 ```ts
 type SessionResponse = { admin: Admin; csrf_token: string; insecure_transport: boolean };
 ```
 
 ### `POST /auth/totp/setup`
-Needs the pending cookie of an admin with no TOTP yet (else `409`). Returns the secret
+Needs the pending cookie of an admin with no TOTP yet (else `409`; `429` while the
+admin's two-factor step is locked). Returns the secret
 once; scan the URI as a QR code:
 
 ```ts
