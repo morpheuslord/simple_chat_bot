@@ -56,4 +56,4 @@ Every state-changing admin action writes a `security` row to the request log wit
 
 ## Security headers
 
-The dashboard's nginx sends a strict Content-Security-Policy (`default-src 'self'`, no inline scripts), `X-Frame-Options: DENY`, `nosniff`, `no-referrer`, and caches API responses never. It does not send HSTS because it does not terminate TLS. Add HSTS at your HTTPS proxy if you put one in front.
+The dashboard's nginx sends a strict Content-Security-Policy (`default-src 'self'`, no inline scripts), `X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy: same-origin` (so the browser still sends an `Origin` header on same-origin writes, which the CSRF check uses), and caches API responses never. It does not send HSTS because it does not terminate TLS. Add HSTS at your HTTPS proxy if you put one in front.
