@@ -25,4 +25,4 @@ flowchart LR
 | [Answer mode](answer-mode.md) | `single_pass` and the reserved mode |
 
 !!! info "Secrets never come from the database"
-    Provider API keys are the one exception, because they are entered in the dashboard. They are sealed with AES-256-GCM using a key derived from `APP_MASTER_KEY`. Turnstile keys, the master key, the database password and the tunnel token come **only** from the environment.
+    Provider API keys are the one exception, because they are entered in the dashboard. They are sealed with AES-256-GCM using a key derived from `APP_MASTER_KEY`, and bound to their provider row. Turnstile keys, the master key, the database password and the tunnel token come **only** from the environment.
