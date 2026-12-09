@@ -43,3 +43,4 @@ plugins = ["pydantic.mypy"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "session"
 testpaths = ["core/tests", "api/tests", "worker/tests"]
+markers = ["slow: needs real local models (embeddings, Docling, OCR)"]
