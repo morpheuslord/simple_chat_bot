@@ -57,4 +57,4 @@ flowchart TD
 - Do not run `edge` in production.
 - Upgrade one minor version at a time if you skipped several.
 - After upgrading, sign in to the dashboard and confirm bots and knowledge are intact.
-- The Pydantic AI and Docling libraries are pinned to exact versions in each release, so behaviour changes only when you change `SCB_VERSION`.
+- The Pydantic AI (2.80.0) and Docling (2.157.0) libraries are pinned to exact versions in each release, so behaviour changes only when you change `SCB_VERSION`.
