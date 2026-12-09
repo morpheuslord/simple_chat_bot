@@ -22,7 +22,7 @@ flowchart LR
     C -->|no| STOP["version-check fails<br/>nothing is pushed"]
 ```
 
-The release workflow's `version-check` job refuses a release whose tag does not match **all** of them, so an image can never carry a different version than its tag.
+The release workflow's `version-check` job refuses a release whose tag does not match **all** of them (the tag must look like `vX.Y.Z`), so an image can never carry a different version than its tag. The two `package.json` files are only compared when they exist.
 
 ## Bumping
 

@@ -39,10 +39,10 @@ flowchart TD
 | `bots/` | `BotConfig`, `BotView`, `BotRepository`, `OriginPolicy` |
 | `abuse/` | `ScoringEvent`, `AbuseGuard`, `BanService`, `ExemptionList` |
 | `request_log.py` | Writing `requests` rows |
-| `knowledge/` | `KnowledgeEmbedder`, models, retrieval, images |
+| `knowledge/` | `KnowledgeEmbedder`, models, retrieval, images, `topics` (topic summary), `jobs` (`IngestionQueue`) |
 | `screening/` | `SensitivityScanner` |
-| `llm/` | `ModelFactory`, usage records, `CostCalculator` |
-| `pipeline/` | `AnswerPipeline`, `Responder`, `ChatTurn`, `ChatReply` |
+| `llm/` | `ModelFactory`, credential sealer and provider store, `PriceBook`, usage records |
+| `pipeline/` | `AnswerPipeline`, `AnswerPipelineAssembly`, `ChatTurn`, `ChatReply`, spend ledger, `CostCalculator` |
 | `testing.py` | Shared pytest fixtures |
 
 ## `scb_api`
@@ -51,10 +51,12 @@ flowchart TD
 |---|---|
 | `public/` | The internet-facing routes |
 | `admin/` | The dashboard's routes |
-| `security/` | IP trust, headers, CSP, tickets |
+| `security/` | Challenges, sessions, signed token claims, Turnstile, headers and CSP, middleware |
 | `templates/` | Embed and unavailable pages |
 | `static/` | `loader.js` and `widget/widget.js`, `widget.css` (built from `widget/`) |
 | `cli.py` | `scb-api serve`, `migrate`, `healthcheck`, `bots create` |
+
+The worker's CLI is `worker/src/scb_worker/cli.py` (`scb-worker run`, `healthcheck`, `download-models`).
 
 ## Workstream map
 

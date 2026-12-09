@@ -36,7 +36,7 @@ sequenceDiagram
 |---|---|
 | Push to `main` | `:edge` images (no version check, no assets) |
 | Release **published** | `:X.Y.Z`, `:X.Y` and `:latest` images, plus deploy files on the release |
-| Manual run (`workflow_dispatch`) | Builds and pushes per the ref it runs on |
+| Manual run (`workflow_dispatch`) | Builds and pushes images. Tags follow the ref: `:edge` only on `main` (no version tags, because the version check and the release tags need a release event) |
 
 `:latest` is skipped for pre-releases.
 
@@ -51,7 +51,7 @@ Any mismatch stops the release before an image is pushed. See [Versioning](../re
 
 ## Job 2: images
 
-A matrix of three images, built with QEMU and Buildx for `linux/amd64` and `linux/arm64`, pushed to GHCR with a GitHub Actions layer cache scoped per image.
+A matrix of three images, built with QEMU and Buildx for `linux/amd64` and `linux/arm64`, pushed to GHCR with a GitHub Actions layer cache scoped per image. The job needs `version-check`, and runs when it succeeded or was skipped (every non-release run skips it), so a failed check stops every image.
 
 | Matrix entry | Image | Dockerfile |
 |---|---|---|
@@ -59,14 +59,14 @@ A matrix of three images, built with QEMU and Buildx for `linux/amd64` and `linu
 | `worker` | `ghcr.io/morpheuslord/simple-chat-bot-worker` | `worker/Dockerfile` |
 | `dashboard` | `ghcr.io/morpheuslord/simple-chat-bot-dashboard` | `dashboard/Dockerfile` |
 
-`fail-fast` is off, so one failing image does not cancel the others.
+`fail-fast` is off, so one failing image does not cancel the others. `release-assets` needs all three images, so a failed image means no assets are attached.
 
 ## Job 3: release-assets
 
-After the images exist, the job attaches to the GitHub Release:
+After the images exist, the job (release events only) attaches to the GitHub Release, using `gh release upload --clobber`:
 
-- `compose.yaml`: the production compose file with `SCB_VERSION` defaulting to the release version
-- `env.example`: the environment template with `SCB_VERSION` set to the release version
+- `compose.yaml`: `deploy/compose.yaml` with every `${SCB_VERSION:-latest}` rewritten to `${SCB_VERSION:-<release version>}`
+- `env.example`: `deploy/.env.example` with the `SCB_VERSION=` line set to the release version
 
 So a Komodo stack created from the release files pulls matching images by default.
 
