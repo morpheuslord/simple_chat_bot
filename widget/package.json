@@ -6,7 +6,9 @@
   "scripts": {
     "lint": "tsc --noEmit && eslint .",
     "test": "vitest run",
-    "build": "vite build --config vite.loader.config.ts && vite build --config vite.widget.config.ts"
+    "build": "vite build --config vite.loader.config.ts && vite build --config vite.widget.config.ts",
+    "preview": "vite --config vite.preview.config.ts",
+    "build:preview": "vite build --config vite.preview.config.ts"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
