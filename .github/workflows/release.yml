@@ -16,9 +16,11 @@ on:
 permissions:
   contents: read
 
+# A newer push to main replaces an older edge build still in progress;
+# published releases always run to the end.
 concurrency:
   group: release-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 
 env:
   REGISTRY: ghcr.io
@@ -60,29 +62,29 @@ jobs:
               sys.exit(f"Version mismatch with tag {tag}: {wrong}")
           EOF
 
+  # Each architecture builds natively on its own runner (no slow emulation),
+  # pushes an untagged image by digest, and the merge job below joins the
+  # digests into one multi-arch image with the real tags.
   images:
     needs: [ci, version-check]
     if: always() && needs.ci.result == 'success' && (needs.version-check.result == 'success' || needs.version-check.result == 'skipped')
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.arch.runner }}
+    timeout-minutes: 90
     permissions:
       contents: read
       packages: write
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: api
-            image: simple-chat-bot-api
-            dockerfile: api/Dockerfile
-          - name: worker
-            image: simple-chat-bot-worker
-            dockerfile: worker/Dockerfile
-          - name: dashboard
-            image: simple-chat-bot-dashboard
-            dockerfile: dashboard/Dockerfile
+        target:
+          - { name: api, image: simple-chat-bot-api, dockerfile: api/Dockerfile }
+          - { name: worker, image: simple-chat-bot-worker, dockerfile: worker/Dockerfile }
+          - { name: dashboard, image: simple-chat-bot-dashboard, dockerfile: dashboard/Dockerfile }
+        arch:
+          - { platform: linux/amd64, runner: ubuntu-24.04, pair: amd64 }
+          - { platform: linux/arm64, runner: ubuntu-24.04-arm, pair: arm64 }
     steps:
       - uses: actions/checkout@v4
-      - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
@@ -92,7 +94,60 @@ jobs:
       - id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ${{ env.REGISTRY }}/${{ env.OWNER }}/${{ matrix.image }}
+          images: ${{ env.REGISTRY }}/${{ env.OWNER }}/${{ matrix.target.image }}
+      - id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.target.dockerfile }}
+          platforms: ${{ matrix.arch.platform }}
+          labels: ${{ steps.meta.outputs.labels }}
+          outputs: type=image,name=${{ env.REGISTRY }}/${{ env.OWNER }}/${{ matrix.target.image }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=${{ matrix.target.name }}-${{ matrix.arch.pair }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.target.name }}-${{ matrix.arch.pair }}
+      - name: Keep the digest for the merge job
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          mkdir -p /tmp/digests
+          touch "/tmp/digests/${DIGEST#sha256:}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: digests-${{ matrix.target.name }}-${{ matrix.arch.pair }}
+          path: /tmp/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  manifests:
+    needs: images
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - { name: api, image: simple-chat-bot-api }
+          - { name: worker, image: simple-chat-bot-worker }
+          - { name: dashboard, image: simple-chat-bot-dashboard }
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: /tmp/digests
+          pattern: digests-${{ matrix.target.name }}-*
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.OWNER }}/${{ matrix.target.image }}
           flavor: latest=false
           tags: |
             type=semver,pattern={{version}},enable=${{ github.event_name == 'release' }}
@@ -100,22 +155,25 @@ jobs:
             type=raw,value=latest,enable=${{ github.event_name == 'release' && !github.event.release.prerelease }}
             type=raw,value=edge,enable=${{ github.ref == 'refs/heads/main' }}
             type=sha,prefix=sha-,enable=${{ github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' }}
-      - uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: ${{ matrix.dockerfile }}
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha,scope=${{ matrix.name }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+      - name: Join both architectures under the tags
+        working-directory: /tmp/digests
+        env:
+          IMAGE: ${{ env.REGISTRY }}/${{ env.OWNER }}/${{ matrix.target.image }}
+        run: |
+          docker buildx imagetools create \
+            $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
+            $(printf "${IMAGE}@sha256:%s " *)
+      - name: Show the result
+        env:
+          IMAGE: ${{ env.REGISTRY }}/${{ env.OWNER }}/${{ matrix.target.image }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: docker buildx imagetools inspect "${IMAGE}:${VERSION}"
 
   release-assets:
     # Attach deploy files to the release, with the compose file defaulting to
     # this exact version so Komodo pulls matching images.
     if: github.event_name == 'release'
-    needs: images
+    needs: manifests
     runs-on: ubuntu-latest
     permissions:
       contents: write
