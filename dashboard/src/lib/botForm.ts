@@ -162,6 +162,7 @@ export class BotForm {
     else if (new Set(keys).size !== keys.length) e.pleasantry = "Pleasantry names must be unique.";
     const picks = [draft.models.answer, draft.models.judge, draft.models.fallback];
     if (picks.slice(0, 2).some(Boolean) && !(draft.models.answer && draft.models.judge)) e.models = "Pick both an answer and a judge model, or neither.";
+    else if (picks.some((p) => p && !BotForm.decodeModel(p))) e.models = "Every chosen provider needs a model name.";
     return e;
   }
 
