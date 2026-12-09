@@ -56,6 +56,7 @@ class ConvertedSource(BaseModel):
     images: list[ImageDraft] = Field(default_factory=list)
     topic_hints: list[str] = Field(default_factory=list)
     title: str | None = None
+    warnings: list[str] = Field(default_factory=list)
 
     @property
     def held_count(self) -> int:
