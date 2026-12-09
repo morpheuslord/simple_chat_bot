@@ -70,3 +70,17 @@ def test_requests_without_text_and_dangling_requests_are_dropped() -> None:
 
 def test_empty_strings_are_kept_as_turns() -> None:
     assert H.transcript(H.from_turns([("", "")]), 4) == [("visitor", ""), ("assistant", "")]
+
+
+def test_dashboard_lines_become_messages_and_unpaired_turns_are_trimmed() -> None:
+    lines = [("user", "first"), ("assistant", "one"), ("user", "dangling"), ("user", "second")]
+    messages = ConversationHistory.from_lines(lines)
+    assert len(messages) == 4
+    assert ConversationHistory.transcript(messages, 4) == [
+        ("visitor", "first"),
+        ("assistant", "one"),
+    ]
+    assert ConversationHistory.from_lines([]) == []
+    turns = ConversationHistory.from_turns([("a", "b")])
+    paired = ConversationHistory.from_lines([("user", "a"), ("assistant", "b")])
+    assert ConversationHistory.transcript(turns, 4) == ConversationHistory.transcript(paired, 4)
