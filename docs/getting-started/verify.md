@@ -66,7 +66,7 @@ From a machine that is **not** your host, try to reach `http://<host>:8090` (sho
 
 ## 9. Spend cap
 
-Set a bot's `daily_spend_cap_usd` very low in a test bot and watch it switch to the `unavailable` message once the cap is hit. Set it back afterwards.
+Set a bot's `daily_spend_cap_usd` very low in a test bot and watch it switch to the `unavailable` message once the cap is hit (the reply is still HTTP `200`, with label `unavailable`). Set it back afterwards.
 
 ## Done
 

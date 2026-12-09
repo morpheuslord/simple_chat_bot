@@ -12,7 +12,7 @@
 Defaults for everything else are filled in. You can also create one from the command line:
 
 ```bash
-docker compose exec api-admin scb-api bots create --name "Acme sales assistant" --origin https://www.acme.com
+docker compose -p scb exec api-admin scb-api bots create --name "Acme sales assistant" --origin https://www.acme.com
 ```
 
 It prints the **public ID** (`b_...`).
@@ -31,11 +31,13 @@ On the bot page set:
 ## 3. Choose models and limits
 
 - **Models**: pick the answer model and the judge model. They can be the same cheap model. Add a fallback if you want one.
-- **Limits**: start with the defaults (500 characters, 10 messages per session, 60 messages per minute per bot, 2.00 USD per day, 400 output tokens, 15 s timeout) and adjust after you see real traffic.
+- **Limits**: start with the defaults (500 characters, 10 messages per session, 60 messages per minute per bot, 2.00 USD per day, 4 history turns, 400 output tokens, 15 s timeout) and adjust after you see real traffic.
+
+A model that cannot turn thinking off (for example `gpt-5` or a Gemini 2.5 model) is refused when you save the bot.
 
 ## 4. Add knowledge
 
-**Knowledge**, then upload files, add a URL or start a crawl. Watch the status move to `ready` or `needs_review`. Then open the **review queue** and approve or exclude held items. Images are held by default.
+**Knowledge**, then upload files, add a URL or start a crawl. Watch the status move to `ready` or `needs_review`. Then open the **review queue** and approve or exclude held items. Every image is held until you approve it.
 
 See the [Knowledge guide](../knowledge/index.md).
 
