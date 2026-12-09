@@ -332,13 +332,21 @@ export function RunDrawer({ id, onClose }: { id: string; botId: string; onClose:
   const api = useApi();
   const qc = useQueryClient();
   const [trace, setTrace] = useState<string | null>(null);
-  const q = useQuery({
-    queryKey: ["test-run", id],
-    queryFn: () => api.testRun(id),
-    refetchInterval: (query) => (query.state.data && ACTIVE.includes(query.state.data.status) ? 2000 : false),
+  // Poll the cheap run row while it is queued or running; fetch the results once it has finished.
+  const status = useQuery({
+    queryKey: ["test-run-status", id],
+    queryFn: () => api.testRun(id, false),
+    refetchInterval: (query) => (query.state.data && !ACTIVE.includes(query.state.data.status) ? false : 2500),
   });
-  const cancel = useMutation({ mutationFn: () => api.cancelTestRun(id), onSuccess: () => qc.invalidateQueries({ queryKey: ["test-run", id] }) });
-  const run: TestRunDetail | undefined = q.data;
+  const finished = !!status.data && !ACTIVE.includes(status.data.status);
+  const detail = useQuery({
+    queryKey: ["test-run", id, status.data?.status],
+    queryFn: () => api.testRun(id, true),
+    enabled: finished,
+  });
+  const cancel = useMutation({ mutationFn: () => api.cancelTestRun(id), onSuccess: () => qc.invalidateQueries({ queryKey: ["test-run-status", id] }) });
+  const q = finished ? detail : status;
+  const run: TestRunDetail | undefined = finished ? detail.data ?? status.data : status.data;
   const selected = run?.results.find((r) => r.id === trace);
   return (
     <Drawer title="Test run" onClose={onClose}>
