@@ -1,0 +1,39 @@
+# Build-from-source override for lab testing. Not for production.
+#
+#   docker compose -f deploy/compose.yaml -f deploy/compose.build.yaml up -d --build
+#
+# The api image is built once (on api-public) and reused by migrate and
+# api-admin through the same local tag. The worker image bakes in the OCR and
+# embedding models, so its first build is slow and large.
+# Paths in `build:` are relative to the first compose file (deploy/), so ".."
+# is the repository root, which is what all three Dockerfiles expect.
+
+services:
+  migrate:
+    image: scb-api:local
+    pull_policy: never
+
+  api-public:
+    image: scb-api:local
+    build:
+      context: ..
+      dockerfile: api/Dockerfile
+    pull_policy: never
+
+  api-admin:
+    image: scb-api:local
+    pull_policy: never
+
+  worker:
+    image: scb-worker:local
+    build:
+      context: ..
+      dockerfile: worker/Dockerfile
+    pull_policy: never
+
+  dashboard:
+    image: scb-dashboard:local
+    build:
+      context: ..
+      dockerfile: dashboard/Dockerfile
+    pull_policy: never
