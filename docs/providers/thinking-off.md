@@ -40,7 +40,9 @@ A model that cannot disable thinking is refused in single-pass mode. The factory
 Pick a non-reasoning model instead (for example a small "mini", "haiku", "flash-lite" or "instruct" class model). The list above follows the profiles in the pinned Pydantic AI version (2.80.0), so it can change when that version is bumped.
 
 !!! note "Where the refusal shows up"
-    The check runs when the answer or judge model is built, not when you save the bot. The dashboard does not grey such models out. A bot pointed at a refused model answers every question with its `unavailable` message. In the [Model playground](../dashboard/playground.md) the run's notes say `answer model unavailable`. Send one test question after you choose a model.
+    The check runs in two places. When you save a bot, the admin API asks `ModelFactory.describe` about the answer, judge and fallback models and answers `422 validation_error` with a field error `config.models.<stage>: not single-pass capable`, so the bot is not saved. The same check runs again whenever the answer or judge model is built, so a model that became refused later (for example after a Pydantic AI upgrade) gives the visitor the `unavailable` message instead. In the [Model playground](../dashboard/playground.md) such a run's notes say `answer model unavailable`.
+
+    A provider that is disabled or cannot be built is allowed at save time. The bot answers `unavailable` until it is fixed. The provider **Test** button reports the model it used and adds "(can't turn thinking off)" when that model is refused.
 
 ## Why not just let it think
 

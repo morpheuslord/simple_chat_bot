@@ -42,10 +42,10 @@ sequenceDiagram
 Spend tracking and caps need prices. Open **Prices** and either:
 
 - add or edit rows by hand: input, output, cache-read and cache-write price per million tokens, or
-- click **Import defaults** to copy built-in prices without overwriting your manual rows. In this build that button returns `503 unavailable`, because the built-in price source is not wired.
+- click **Import defaults** to copy the built-in catalog prices into the table without overwriting your manual rows.
 
 Models the built-in `genai-prices` catalog knows are priced automatically even without a row, and a row always overrides the catalog. A model that is in neither (local, custom or brand new) costs `0` in reports and is listed as *unpriced*, so a cap cannot protect you from it. **Add a row for every custom or local model you use.** See [Pricing table](../providers/pricing.md).
 
 ## Pick the models
 
-Choose a cheap model that can run with thinking off. See [Choosing cheap models](../providers/choosing-models.md). In single-pass mode a model that cannot turn thinking off (for example `gpt-5`, o-series, `gpt-oss`, Gemini 2.5 and Gemini 3) is refused when the bot answers, and the visitor sees the `unavailable` message. The dashboard does not block the choice, so send a test question after you pick a model.
+Choose a cheap model that can run with thinking off. See [Choosing cheap models](../providers/choosing-models.md). In single-pass mode a model that cannot turn thinking off (for example `gpt-5`, o-series, `gpt-oss`, Gemini 2.5 and Gemini 3) is refused: saving the bot fails with a `422` field error on that model (`not single-pass capable`).

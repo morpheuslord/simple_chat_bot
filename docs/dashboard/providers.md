@@ -30,7 +30,7 @@ The price table feeds spend tracking, spend caps and the calculator.
 Actions:
 
 - **Add or edit a row** (an upsert by provider kind and model name, result becomes `manual`).
-- **Import defaults**: copies built-in prices without overwriting manual rows and reports how many rows were added, updated and kept. In this build the built-in price source is not wired, so it answers `503 unavailable`. Add rows by hand. Models in the `genai-prices` catalog are still priced at run time without a row.
+- **Import defaults**: copies built-in prices without overwriting manual rows and reports how many rows were added, updated and kept. The built-in prices are the `genai-prices` catalog. Models in it are priced at run time even without a row.
 - **Delete** a row.
 
 ```mermaid
