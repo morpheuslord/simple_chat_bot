@@ -4,7 +4,13 @@ from __future__ import annotations
 
 from decimal import Decimal
 
-from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, UserPromptPart
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    TextPart,
+    UserPromptPart,
+)
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.usage import RequestUsage
 from scb_core.db.enums import ProviderKind, UsageStage
@@ -47,7 +53,7 @@ def _response(name: str | None, inp: int, out: int, cost: Decimal | None = None)
 
 
 def test_row_sums_tokens_and_counts_requests() -> None:
-    messages = [
+    messages: list[ModelMessage] = [
         ModelRequest(parts=[UserPromptPart("q")]),
         _response("main-model", 1_000_000, 500_000),
     ]
@@ -97,7 +103,11 @@ def test_negative_latency_is_clamped() -> None:
 def test_no_model_and_local_rows_are_free() -> None:
     recorder = UsageRecorder(_book())
     none_row = recorder.no_model(UsageStage.ANSWER, is_test=False)
-    assert (none_row.provider_kind, none_row.model_name, none_row.cost_usd) == ("none", "none", 0)
+    assert (none_row.provider_kind, none_row.model_name, none_row.cost_usd) == (
+        "none",
+        "none",
+        Decimal(0),
+    )
     local = recorder.local(UsageStage.EMBED_QUERY, "bge-small", 7, is_test=True)
-    assert (local.provider_kind, local.cost_usd, local.latency_ms) == ("local", 0, 7)
+    assert (local.provider_kind, local.cost_usd, local.latency_ms) == ("local", Decimal(0), 7)
     assert local.model_requests == 0

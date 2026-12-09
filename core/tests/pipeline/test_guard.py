@@ -22,7 +22,7 @@ def _bot(**config: object) -> BotView:
         name="Test",
         enabled=True,
         allowed_origins=[],
-        config=BotConfig(**config),  # type: ignore[arg-type]
+        config=BotConfig(**config),
     )
 
 
