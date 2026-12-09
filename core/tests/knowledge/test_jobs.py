@@ -1,6 +1,7 @@
 import asyncio
 import uuid
 from datetime import timedelta
+from typing import Any
 
 import pytest
 from scb_core.clock import FrozenClock
@@ -8,6 +9,7 @@ from scb_core.db import Database
 from scb_core.db.enums import SourceKind, SourceStatus
 from scb_core.knowledge.jobs import IngestionQueue
 from scb_core.redis_store import RedisStore
+from scb_core.testing import BotFactory
 
 from .conftest import SourceFactory
 
@@ -19,7 +21,7 @@ def queue(redis_store: RedisStore, database: Database, clock: FrozenClock) -> In
 
 class TestEnqueueAndClaim:
     async def test_enqueue_marks_queued_and_claims_once(
-        self, queue: IngestionQueue, bot_factory, make_source: SourceFactory
+        self, queue: IngestionQueue, bot_factory: BotFactory, make_source: SourceFactory
     ) -> None:
         bot = await bot_factory()
         source = await make_source(bot, status=SourceStatus.FAILED)
@@ -29,7 +31,11 @@ class TestEnqueueAndClaim:
         assert await queue.claim() is None
 
     async def test_enqueue_clears_old_error(
-        self, queue: IngestionQueue, bot_factory, make_source: SourceFactory, database: Database
+        self,
+        queue: IngestionQueue,
+        bot_factory: BotFactory,
+        make_source: SourceFactory,
+        database: Database,
     ) -> None:
         source = await make_source(await bot_factory(), status=SourceStatus.FAILED)
         async with database.session() as session:
@@ -43,7 +49,7 @@ class TestEnqueueAndClaim:
         assert await make_source.status_of(source) == (SourceStatus.QUEUED, None)
 
     async def test_duplicate_enqueues_run_once(
-        self, queue: IngestionQueue, bot_factory, make_source: SourceFactory
+        self, queue: IngestionQueue, bot_factory: BotFactory, make_source: SourceFactory
     ) -> None:
         source = await make_source(await bot_factory())
         for _ in range(5):
@@ -56,7 +62,7 @@ class TestEnqueueAndClaim:
         assert (await queue.stats())["pending"] == 0
 
     async def test_fifo_order(
-        self, queue: IngestionQueue, bot_factory, make_source: SourceFactory
+        self, queue: IngestionQueue, bot_factory: BotFactory, make_source: SourceFactory
     ) -> None:
         bot = await bot_factory()
         ids = [await make_source(bot) for _ in range(3)]
@@ -65,7 +71,7 @@ class TestEnqueueAndClaim:
         assert [await queue.claim() for _ in range(3)] == ids
 
     async def test_concurrent_claims_never_share_a_job(
-        self, queue: IngestionQueue, bot_factory, make_source: SourceFactory
+        self, queue: IngestionQueue, bot_factory: BotFactory, make_source: SourceFactory
     ) -> None:
         bot = await bot_factory()
         ids = [await make_source(bot) for _ in range(10)]
@@ -76,7 +82,7 @@ class TestEnqueueAndClaim:
         assert sorted(got) == sorted(ids)
 
     async def test_requeue_while_running_runs_again_later(
-        self, queue: IngestionQueue, bot_factory, make_source: SourceFactory
+        self, queue: IngestionQueue, bot_factory: BotFactory, make_source: SourceFactory
     ) -> None:
         source = await make_source(await bot_factory())
         await queue.enqueue_source(source)
@@ -88,7 +94,11 @@ class TestEnqueueAndClaim:
 
 class TestRecovery:
     async def test_unacked_job_comes_back_after_visibility_timeout(
-        self, queue: IngestionQueue, bot_factory, make_source: SourceFactory, clock: FrozenClock
+        self,
+        queue: IngestionQueue,
+        bot_factory: BotFactory,
+        make_source: SourceFactory,
+        clock: FrozenClock,
     ) -> None:
         source = await make_source(await bot_factory())
         await queue.enqueue_source(source)
@@ -99,7 +109,11 @@ class TestRecovery:
         assert await queue.claim() == source
 
     async def test_extend_keeps_a_long_job_claimed(
-        self, queue: IngestionQueue, bot_factory, make_source: SourceFactory, clock: FrozenClock
+        self,
+        queue: IngestionQueue,
+        bot_factory: BotFactory,
+        make_source: SourceFactory,
+        clock: FrozenClock,
     ) -> None:
         source = await make_source(await bot_factory())
         await queue.enqueue_source(source)
@@ -110,7 +124,7 @@ class TestRecovery:
             assert await queue.claim() is None
 
     async def test_extend_after_ack_is_a_no_op(
-        self, queue: IngestionQueue, bot_factory, make_source: SourceFactory
+        self, queue: IngestionQueue, bot_factory: BotFactory, make_source: SourceFactory
     ) -> None:
         source = await make_source(await bot_factory())
         await queue.enqueue_source(source)
@@ -120,7 +134,11 @@ class TestRecovery:
         assert (await queue.stats())["processing"] == 0
 
     async def test_job_that_keeps_crashing_is_set_aside_and_source_failed(
-        self, queue: IngestionQueue, bot_factory, make_source: SourceFactory, clock: FrozenClock
+        self,
+        queue: IngestionQueue,
+        bot_factory: BotFactory,
+        make_source: SourceFactory,
+        clock: FrozenClock,
     ) -> None:
         source = await make_source(await bot_factory())
         await queue.enqueue_source(source)
@@ -133,7 +151,7 @@ class TestRecovery:
         assert (await queue.stats()) == {"pending": 0, "processing": 0, "dead": 1}
 
     async def test_retry_requeues_until_attempts_run_out(
-        self, queue: IngestionQueue, bot_factory, make_source: SourceFactory
+        self, queue: IngestionQueue, bot_factory: BotFactory, make_source: SourceFactory
     ) -> None:
         source = await make_source(await bot_factory())
         await queue.enqueue_source(source)
@@ -147,7 +165,7 @@ class TestRecovery:
         assert await queue.claim() is None
 
     async def test_ack_resets_attempts(
-        self, queue: IngestionQueue, bot_factory, make_source: SourceFactory
+        self, queue: IngestionQueue, bot_factory: BotFactory, make_source: SourceFactory
     ) -> None:
         source = await make_source(await bot_factory())
         await queue.enqueue_source(source)
@@ -164,10 +182,10 @@ class TestRecrawlDue:
     async def _due(
         self,
         queue: IngestionQueue,
-        bot_factory,
+        bot_factory: BotFactory,
         make_source: SourceFactory,
         clock: FrozenClock,
-        **kwargs,
+        **kwargs: Any,
     ) -> int:
         source = await make_source(await bot_factory(), **kwargs)
         count = await queue.enqueue_recrawl_due()
@@ -175,7 +193,13 @@ class TestRecrawlDue:
             assert await queue.claim() == source
         return count
 
-    async def test_due_source_is_queued(self, queue, bot_factory, make_source, clock) -> None:
+    async def test_due_source_is_queued(
+        self,
+        queue: IngestionQueue,
+        bot_factory: BotFactory,
+        make_source: SourceFactory,
+        clock: FrozenClock,
+    ) -> None:
         last = clock.now() - timedelta(hours=25)
         count = await self._due(
             queue,
@@ -187,7 +211,13 @@ class TestRecrawlDue:
         )
         assert count == 1
 
-    async def test_not_yet_due(self, queue, bot_factory, make_source, clock) -> None:
+    async def test_not_yet_due(
+        self,
+        queue: IngestionQueue,
+        bot_factory: BotFactory,
+        make_source: SourceFactory,
+        clock: FrozenClock,
+    ) -> None:
         last = clock.now() - timedelta(hours=23)
         assert (
             await self._due(
@@ -201,7 +231,13 @@ class TestRecrawlDue:
             == 0
         )
 
-    async def test_becomes_due_as_time_passes(self, queue, bot_factory, make_source, clock) -> None:
+    async def test_becomes_due_as_time_passes(
+        self,
+        queue: IngestionQueue,
+        bot_factory: BotFactory,
+        make_source: SourceFactory,
+        clock: FrozenClock,
+    ) -> None:
         await make_source(
             await bot_factory(),
             settings={"recrawl_every_hours": 1},
@@ -226,7 +262,12 @@ class TestRecrawlDue:
         ],
     )
     async def test_missing_or_absurd_schedules_never_run(
-        self, queue, bot_factory, make_source, clock, schedule
+        self,
+        queue: IngestionQueue,
+        bot_factory: BotFactory,
+        make_source: SourceFactory,
+        clock: FrozenClock,
+        schedule: dict[str, object],
     ) -> None:
         last = clock.now() - timedelta(days=3650)
         assert (
@@ -240,7 +281,12 @@ class TestRecrawlDue:
         "status", [SourceStatus.QUEUED, SourceStatus.CONVERTING, SourceStatus.EMBEDDING]
     )
     async def test_busy_sources_are_left_alone(
-        self, queue, bot_factory, make_source, clock, status
+        self,
+        queue: IngestionQueue,
+        bot_factory: BotFactory,
+        make_source: SourceFactory,
+        clock: FrozenClock,
+        status: SourceStatus,
     ) -> None:
         last = clock.now() - timedelta(days=2)
         assert (
@@ -258,7 +304,12 @@ class TestRecrawlDue:
 
     @pytest.mark.parametrize("status", [SourceStatus.NEEDS_REVIEW, SourceStatus.FAILED])
     async def test_review_and_failed_sources_are_recrawled(
-        self, queue, bot_factory, make_source, clock, status
+        self,
+        queue: IngestionQueue,
+        bot_factory: BotFactory,
+        make_source: SourceFactory,
+        clock: FrozenClock,
+        status: SourceStatus,
     ) -> None:
         last = clock.now() - timedelta(days=2)
         assert (
@@ -274,7 +325,13 @@ class TestRecrawlDue:
             == 1
         )
 
-    async def test_files_are_never_recrawled(self, queue, bot_factory, make_source, clock) -> None:
+    async def test_files_are_never_recrawled(
+        self,
+        queue: IngestionQueue,
+        bot_factory: BotFactory,
+        make_source: SourceFactory,
+        clock: FrozenClock,
+    ) -> None:
         last = clock.now() - timedelta(days=2)
         assert (
             await self._due(
@@ -290,7 +347,11 @@ class TestRecrawlDue:
         )
 
     async def test_crawl_sources_count_and_run_once(
-        self, queue, bot_factory, make_source, clock
+        self,
+        queue: IngestionQueue,
+        bot_factory: BotFactory,
+        make_source: SourceFactory,
+        clock: FrozenClock,
     ) -> None:
         last = clock.now() - timedelta(days=2)
         bot = await bot_factory()

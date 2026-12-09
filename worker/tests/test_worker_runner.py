@@ -14,6 +14,7 @@ from scb_core.db import Database
 from scb_core.db.enums import SourceStatus
 from scb_core.knowledge.jobs import IngestionQueue
 from scb_core.redis_store import RedisStore
+from scb_core.testing import BotFactory
 from scb_worker.ingestion.ingestor import IngestOutcome, SourceIngestor
 from scb_worker.maintenance import Heartbeat, ScheduledTask
 from scb_worker.runner import RunnerSettings, WorkerRunner
@@ -103,7 +104,13 @@ async def enqueue(
 
 class TestConsumer:
     async def test_processes_queued_jobs_and_acks(
-        self, clock_queue, ingestor, redis_store, clock, sources, bot_factory
+        self,
+        clock_queue: IngestionQueue,
+        ingestor: ScriptedIngestor,
+        redis_store: RedisStore,
+        clock: FrozenClock,
+        sources: SourceFactory,
+        bot_factory: BotFactory,
     ) -> None:
         ids = await enqueue(clock_queue, sources, await bot_factory(), 3)
         runner = make_runner(clock_queue, ingestor, redis_store, clock)
@@ -112,14 +119,24 @@ class TestConsumer:
         assert await clock_queue.stats() == {"pending": 0, "processing": 0, "dead": 0}
 
     async def test_idle_loop_waits_and_stops_quickly(
-        self, clock_queue, ingestor, redis_store, clock
+        self,
+        clock_queue: IngestionQueue,
+        ingestor: ScriptedIngestor,
+        redis_store: RedisStore,
+        clock: FrozenClock,
     ) -> None:
         runner = make_runner(clock_queue, ingestor, redis_store, clock)
         await run_until(runner, lambda: True)
         assert ingestor.calls == []
 
     async def test_concurrency_runs_jobs_in_parallel(
-        self, clock_queue, ingestor, redis_store, clock, sources, bot_factory
+        self,
+        clock_queue: IngestionQueue,
+        ingestor: ScriptedIngestor,
+        redis_store: RedisStore,
+        clock: FrozenClock,
+        sources: SourceFactory,
+        bot_factory: BotFactory,
     ) -> None:
         await enqueue(clock_queue, sources, await bot_factory(), 3)
         gate = asyncio.Event()
@@ -146,7 +163,13 @@ class TestConsumer:
         assert peak == 3
 
     async def test_default_concurrency_is_one(
-        self, clock_queue, ingestor, redis_store, clock, sources, bot_factory
+        self,
+        clock_queue: IngestionQueue,
+        ingestor: ScriptedIngestor,
+        redis_store: RedisStore,
+        clock: FrozenClock,
+        sources: SourceFactory,
+        bot_factory: BotFactory,
     ) -> None:
         await enqueue(clock_queue, sources, await bot_factory(), 2)
         gate = asyncio.Event()
@@ -169,7 +192,13 @@ class TestConsumer:
 
 class TestFailureHandling:
     async def test_crash_is_retried_then_succeeds(
-        self, clock_queue, ingestor, redis_store, clock, sources, bot_factory
+        self,
+        clock_queue: IngestionQueue,
+        ingestor: ScriptedIngestor,
+        redis_store: RedisStore,
+        clock: FrozenClock,
+        sources: SourceFactory,
+        bot_factory: BotFactory,
     ) -> None:
         [source] = await enqueue(clock_queue, sources, await bot_factory())
         attempts = 0
@@ -188,7 +217,13 @@ class TestFailureHandling:
         assert (await clock_queue.stats())["processing"] == 0
 
     async def test_crash_beyond_attempts_marks_source_failed(
-        self, clock_queue, ingestor, redis_store, clock, sources, bot_factory
+        self,
+        clock_queue: IngestionQueue,
+        ingestor: ScriptedIngestor,
+        redis_store: RedisStore,
+        clock: FrozenClock,
+        sources: SourceFactory,
+        bot_factory: BotFactory,
     ) -> None:
         [source] = await enqueue(clock_queue, sources, await bot_factory())
 
@@ -207,7 +242,13 @@ class TestFailureHandling:
         assert (await sources.row(source)).error == IngestionQueue.DEAD_ERROR
 
     async def test_timeout_fails_the_source_and_moves_on(
-        self, clock_queue, ingestor, redis_store, clock, sources, bot_factory
+        self,
+        clock_queue: IngestionQueue,
+        ingestor: ScriptedIngestor,
+        redis_store: RedisStore,
+        clock: FrozenClock,
+        sources: SourceFactory,
+        bot_factory: BotFactory,
     ) -> None:
         stuck, fine = await enqueue(clock_queue, sources, await bot_factory(), 2)
 
@@ -223,7 +264,14 @@ class TestFailureHandling:
         assert (await clock_queue.stats())["processing"] == 0
 
     async def test_claim_errors_do_not_kill_the_loop(
-        self, clock_queue, ingestor, redis_store, clock, sources, bot_factory, monkeypatch
+        self,
+        clock_queue: IngestionQueue,
+        ingestor: ScriptedIngestor,
+        redis_store: RedisStore,
+        clock: FrozenClock,
+        sources: SourceFactory,
+        bot_factory: BotFactory,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         [source] = await enqueue(clock_queue, sources, await bot_factory())
         real_claim = clock_queue.claim
@@ -243,7 +291,13 @@ class TestFailureHandling:
 
 class TestShutdown:
     async def test_stop_lets_the_current_job_finish(
-        self, clock_queue, ingestor, redis_store, clock, sources, bot_factory
+        self,
+        clock_queue: IngestionQueue,
+        ingestor: ScriptedIngestor,
+        redis_store: RedisStore,
+        clock: FrozenClock,
+        sources: SourceFactory,
+        bot_factory: BotFactory,
     ) -> None:
         first, second = await enqueue(clock_queue, sources, await bot_factory(), 2)
         release = asyncio.Event()
@@ -268,7 +322,13 @@ class TestShutdown:
         assert second not in ingestor.calls
 
     async def test_job_still_running_after_grace_is_requeued(
-        self, clock_queue, ingestor, redis_store, clock, sources, bot_factory
+        self,
+        clock_queue: IngestionQueue,
+        ingestor: ScriptedIngestor,
+        redis_store: RedisStore,
+        clock: FrozenClock,
+        sources: SourceFactory,
+        bot_factory: BotFactory,
     ) -> None:
         [source] = await enqueue(clock_queue, sources, await bot_factory())
 
@@ -289,7 +349,13 @@ class TestShutdown:
         clock.advance(61)
         assert await clock_queue.claim() == source
 
-    async def test_signal_handlers_install(self, clock_queue, ingestor, redis_store, clock) -> None:
+    async def test_signal_handlers_install(
+        self,
+        clock_queue: IngestionQueue,
+        ingestor: ScriptedIngestor,
+        redis_store: RedisStore,
+        clock: FrozenClock,
+    ) -> None:
         runner = make_runner(clock_queue, ingestor, redis_store, clock)
         runner.install_signal_handlers()
         task = asyncio.create_task(runner.run())
@@ -303,7 +369,13 @@ class TestShutdown:
 
 class TestCrashRecovery:
     async def test_job_claimed_by_a_dead_worker_is_finished_by_the_next(
-        self, clock_queue, ingestor, redis_store, clock, sources, bot_factory
+        self,
+        clock_queue: IngestionQueue,
+        ingestor: ScriptedIngestor,
+        redis_store: RedisStore,
+        clock: FrozenClock,
+        sources: SourceFactory,
+        bot_factory: BotFactory,
     ) -> None:
         [source] = await enqueue(clock_queue, sources, await bot_factory())
         assert await clock_queue.claim() == source  # worker A claims, then is killed
@@ -321,7 +393,13 @@ class TestCrashRecovery:
         assert await clock_queue.stats() == {"pending": 0, "processing": 0, "dead": 0}
 
     async def test_keep_alive_extends_the_claim_of_a_long_job(
-        self, clock_queue, ingestor, redis_store, clock, sources, bot_factory
+        self,
+        clock_queue: IngestionQueue,
+        ingestor: ScriptedIngestor,
+        redis_store: RedisStore,
+        clock: FrozenClock,
+        sources: SourceFactory,
+        bot_factory: BotFactory,
     ) -> None:
         [source] = await enqueue(clock_queue, sources, await bot_factory())
         release = asyncio.Event()
@@ -346,7 +424,9 @@ class TestCrashRecovery:
 
 
 class TestScheduleAndHeartbeat:
-    async def test_heartbeat_is_written_and_expires(self, redis_store, clock) -> None:
+    async def test_heartbeat_is_written_and_expires(
+        self, redis_store: RedisStore, clock: FrozenClock
+    ) -> None:
         beat = Heartbeat(redis_store, clock)
         assert not await beat.is_alive()
         await beat.beat()
@@ -354,12 +434,20 @@ class TestScheduleAndHeartbeat:
         await redis_store.client.delete(redis_store.key("worker", "heartbeat"))
         assert not await beat.is_alive()
 
-    async def test_running_worker_beats(self, clock_queue, ingestor, redis_store, clock) -> None:
+    async def test_running_worker_beats(
+        self,
+        clock_queue: IngestionQueue,
+        ingestor: ScriptedIngestor,
+        redis_store: RedisStore,
+        clock: FrozenClock,
+    ) -> None:
         runner = make_runner(clock_queue, ingestor, redis_store, clock)
         beat = Heartbeat(redis_store, clock)
         await run_until(runner, beat.is_alive)
 
-    async def test_scheduled_task_runs_and_is_locked_between_workers(self, redis_store) -> None:
+    async def test_scheduled_task_runs_and_is_locked_between_workers(
+        self, redis_store: RedisStore
+    ) -> None:
         runs = 0
 
         async def action() -> None:
@@ -372,14 +460,18 @@ class TestScheduleAndHeartbeat:
         assert await two.run_once() is False  # another worker already did this round
         assert runs == 1
 
-    async def test_failing_task_is_contained(self, redis_store) -> None:
+    async def test_failing_task_is_contained(self, redis_store: RedisStore) -> None:
         async def boom() -> None:
             raise RuntimeError("nope")
 
         assert await ScheduledTask("boom", 60, boom, redis_store).run_once() is True
 
     async def test_tasks_run_inside_the_worker_loop(
-        self, clock_queue, ingestor, redis_store, clock
+        self,
+        clock_queue: IngestionQueue,
+        ingestor: ScriptedIngestor,
+        redis_store: RedisStore,
+        clock: FrozenClock,
     ) -> None:
         runs = 0
 
@@ -392,7 +484,13 @@ class TestScheduleAndHeartbeat:
         await run_until(runner, lambda: runs >= 1)
 
     async def test_recrawl_task_enqueues_due_sources(
-        self, clock_queue, ingestor, redis_store, clock, sources, bot_factory
+        self,
+        clock_queue: IngestionQueue,
+        ingestor: ScriptedIngestor,
+        redis_store: RedisStore,
+        clock: FrozenClock,
+        sources: SourceFactory,
+        bot_factory: BotFactory,
     ) -> None:
         from datetime import timedelta
 

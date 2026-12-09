@@ -16,6 +16,7 @@ from scb_core.db.models import (
     KnowledgeSource,
     Media,
 )
+from scb_core.testing import BotFactory
 from scb_worker.ingestion.ingestor import IngestOutcome, SourceIngestor
 from sqlalchemy import func, select
 from worker_fakes import page
@@ -44,7 +45,7 @@ async def count(database: Database, model: type) -> int:
 
 class TestStagesAndStates:
     async def test_markdown_goes_through_every_stage_to_ready(
-        self, ingest_env: IngestEnv, bot_factory
+        self, ingest_env: IngestEnv, bot_factory: BotFactory
     ) -> None:
         bot = await bot_factory()
         source = await ingest_env.sources.file(bot, "guide.md", GUIDE)
@@ -67,7 +68,7 @@ class TestStagesAndStates:
         assert all(c.bot_id == bot.id for c in chunks)
 
     async def test_flagged_text_is_held_and_source_needs_review(
-        self, ingest_env: IngestEnv, bot_factory
+        self, ingest_env: IngestEnv, bot_factory: BotFactory
     ) -> None:
         bot = await bot_factory()
         source = await ingest_env.sources.file(bot, "notes.md", SECRET_NOTE)
@@ -79,7 +80,7 @@ class TestStagesAndStates:
         assert (await ingest_env.sources.row(source)).status is SourceStatus.NEEDS_REVIEW
 
     async def test_bot_restricted_topics_are_applied(
-        self, ingest_env: IngestEnv, bot_factory
+        self, ingest_env: IngestEnv, bot_factory: BotFactory
     ) -> None:
         bot = await bot_factory(config=BotConfig(restricted_topics=["roadmap"]))
         source = await ingest_env.sources.file(bot, "a.txt", b"Our secret roadmap is here.")
@@ -87,7 +88,7 @@ class TestStagesAndStates:
         [chunk] = await chunks_of(ingest_env.database, source)
         assert chunk.state is ItemState.HELD and "roadmap" in chunk.screen_reasons[0]
 
-    async def test_csv_and_xlsx(self, ingest_env: IngestEnv, bot_factory) -> None:
+    async def test_csv_and_xlsx(self, ingest_env: IngestEnv, bot_factory: BotFactory) -> None:
         bot = await bot_factory()
         samples = SampleFiles()
         csv = await ingest_env.sources.file(bot, "people.csv", samples.csv())
@@ -97,7 +98,9 @@ class TestStagesAndStates:
         [first, *_] = await chunks_of(ingest_env.database, xlsx)
         assert first.location["sheet"] == "Products" and first.location["row_start"] == 2
 
-    async def test_single_url_and_crawl(self, ingest_env: IngestEnv, bot_factory) -> None:
+    async def test_single_url_and_crawl(
+        self, ingest_env: IngestEnv, bot_factory: BotFactory
+    ) -> None:
         site = ingest_env.site
         site.add("example.com", "/", page("/two", text="Welcome home page text"))
         site.add("example.com", "/two", SampleFiles().html(title="Two"))
@@ -115,7 +118,7 @@ class TestStagesAndStates:
         assert urls == {"https://example.com/", "https://example.com/two"}
 
     async def test_topic_summary_uses_approved_chunks_only(
-        self, ingest_env: IngestEnv, bot_factory
+        self, ingest_env: IngestEnv, bot_factory: BotFactory
     ) -> None:
         bot = await bot_factory()
         await ingest_env.ingestor.ingest(await ingest_env.sources.file(bot, "g.md", GUIDE))
@@ -141,7 +144,12 @@ class TestFailures:
         ],
     )
     async def test_bad_files_fail_with_an_admin_readable_reason(
-        self, ingest_env: IngestEnv, bot_factory, filename: str, data: bytes, message: str
+        self,
+        ingest_env: IngestEnv,
+        bot_factory: BotFactory,
+        filename: str,
+        data: bytes,
+        message: str,
     ) -> None:
         source = await ingest_env.sources.file(await bot_factory(), filename, data)
         assert await ingest_env.ingestor.ingest(source) is IngestOutcome.FAILED
@@ -150,7 +158,9 @@ class TestFailures:
         assert row.error and message in row.error
         assert "Traceback" not in row.error and "/" not in row.error.replace("/s", "")
 
-    async def test_missing_upload_file(self, ingest_env: IngestEnv, bot_factory) -> None:
+    async def test_missing_upload_file(
+        self, ingest_env: IngestEnv, bot_factory: BotFactory
+    ) -> None:
         source = await ingest_env.sources.file(await bot_factory(), "a.md", GUIDE)
         for path in (ingest_env.media_root / "uploads").iterdir():
             path.unlink()
@@ -158,7 +168,7 @@ class TestFailures:
         assert "could not be found" in (await ingest_env.sources.row(source)).error  # type: ignore[operator]
 
     async def test_path_traversal_in_stored_path_is_refused(
-        self, ingest_env: IngestEnv, bot_factory
+        self, ingest_env: IngestEnv, bot_factory: BotFactory
     ) -> None:
         bot = await bot_factory()
         source = await ingest_env.sources.file(bot, "x.md", b"", stored_path="../../../etc/passwd")
@@ -166,7 +176,7 @@ class TestFailures:
         assert "not allowed" in (await ingest_env.sources.row(source)).error  # type: ignore[operator]
 
     async def test_a_plain_settings_path_is_not_an_upload(
-        self, ingest_env: IngestEnv, bot_factory
+        self, ingest_env: IngestEnv, bot_factory: BotFactory
     ) -> None:
         source = await ingest_env.sources.url(
             await bot_factory(), "x.md", SourceKind.FILE, {"path": "uploads/x.md"}
@@ -176,7 +186,7 @@ class TestFailures:
 
     @pytest.mark.parametrize("problem", ["wrong kind", "other bot", "bad id"])
     async def test_upload_media_row_must_be_this_bots_source_file(
-        self, ingest_env: IngestEnv, bot_factory, problem: str
+        self, ingest_env: IngestEnv, bot_factory: BotFactory, problem: str
     ) -> None:
         bot = await bot_factory()
         if problem == "wrong kind":
@@ -190,7 +200,9 @@ class TestFailures:
         assert await ingest_env.ingestor.ingest(source) is IngestOutcome.FAILED
         assert "missing" in (await ingest_env.sources.row(source)).error  # type: ignore[operator]
 
-    async def test_file_source_without_any_upload(self, ingest_env: IngestEnv, bot_factory) -> None:
+    async def test_file_source_without_any_upload(
+        self, ingest_env: IngestEnv, bot_factory: BotFactory
+    ) -> None:
         source = await ingest_env.sources.url(await bot_factory(), "x.md", SourceKind.FILE)
         assert await ingest_env.ingestor.ingest(source) is IngestOutcome.FAILED
         assert "missing" in (await ingest_env.sources.row(source)).error  # type: ignore[operator]
@@ -207,14 +219,16 @@ class TestFailures:
         ],
     )
     async def test_private_and_odd_urls_fail_without_fetching(
-        self, ingest_env: IngestEnv, bot_factory, origin: str
+        self, ingest_env: IngestEnv, bot_factory: BotFactory, origin: str
     ) -> None:
         source = await ingest_env.sources.url(await bot_factory(), origin)
         assert await ingest_env.ingestor.ingest(source) is IngestOutcome.FAILED
         assert (await ingest_env.sources.row(source)).status is SourceStatus.FAILED
         assert ingest_env.site.requests == []
 
-    async def test_invalid_crawl_settings(self, ingest_env: IngestEnv, bot_factory) -> None:
+    async def test_invalid_crawl_settings(
+        self, ingest_env: IngestEnv, bot_factory: BotFactory
+    ) -> None:
         source = await ingest_env.sources.url(
             await bot_factory(), "https://example.com/", SourceKind.CRAWL, {"max_depth": 999}
         )
@@ -226,7 +240,7 @@ class TestFailures:
         assert ingest_env.repository.statuses == []
 
     async def test_unexpected_errors_are_raised_for_retry(
-        self, ingest_env: IngestEnv, bot_factory
+        self, ingest_env: IngestEnv, bot_factory: BotFactory
     ) -> None:
         source = await ingest_env.sources.file(await bot_factory(), "g.md", GUIDE)
         ingest_env.embedder.fail = True
@@ -236,7 +250,7 @@ class TestFailures:
         assert await chunks_of(ingest_env.database, source) == []
 
     async def test_fail_helper_uses_safe_default_message(
-        self, ingest_env: IngestEnv, bot_factory
+        self, ingest_env: IngestEnv, bot_factory: BotFactory
     ) -> None:
         source = await ingest_env.sources.file(await bot_factory(), "g.md", GUIDE)
         await ingest_env.ingestor.fail(source)
@@ -245,7 +259,9 @@ class TestFailures:
 
 
 class TestAtomicReplacement:
-    async def test_reingest_replaces_content(self, ingest_env: IngestEnv, bot_factory) -> None:
+    async def test_reingest_replaces_content(
+        self, ingest_env: IngestEnv, bot_factory: BotFactory
+    ) -> None:
         bot = await bot_factory()
         source = await ingest_env.sources.file(bot, "g.md", GUIDE)
         await ingest_env.ingestor.ingest(source)
@@ -260,7 +276,7 @@ class TestAtomicReplacement:
         assert any("five dollars" in c.text for c in new)
 
     async def test_failed_reingest_keeps_old_content(
-        self, ingest_env: IngestEnv, bot_factory
+        self, ingest_env: IngestEnv, bot_factory: BotFactory
     ) -> None:
         source = await ingest_env.sources.file(await bot_factory(), "g.md", GUIDE)
         await ingest_env.ingestor.ingest(source)
@@ -275,7 +291,9 @@ class TestAtomicReplacement:
         assert await ingest_env.ingestor.ingest(source) is IngestOutcome.FAILED
         assert [c.id for c in await chunks_of(ingest_env.database, source)] == before
 
-    async def test_other_sources_are_untouched(self, ingest_env: IngestEnv, bot_factory) -> None:
+    async def test_other_sources_are_untouched(
+        self, ingest_env: IngestEnv, bot_factory: BotFactory
+    ) -> None:
         bot = await bot_factory()
         first = await ingest_env.sources.file(bot, "g.md", GUIDE)
         second = await ingest_env.sources.file(bot, "h.md", b"# Other\n\nSeparate content here.")
@@ -286,7 +304,7 @@ class TestAtomicReplacement:
         assert [c.id for c in await chunks_of(ingest_env.database, second)] == keep
 
     async def test_deleting_a_source_removes_its_chunks(
-        self, ingest_env: IngestEnv, bot_factory
+        self, ingest_env: IngestEnv, bot_factory: BotFactory
     ) -> None:
         source = await ingest_env.sources.file(await bot_factory(), "g.md", GUIDE)
         await ingest_env.ingestor.ingest(source)
@@ -300,7 +318,7 @@ class TestAtomicReplacement:
 @pytest.mark.slow
 class TestImages:
     async def test_image_upload_becomes_held_image_with_files_and_links(
-        self, ingest_env: IngestEnv, bot_factory
+        self, ingest_env: IngestEnv, bot_factory: BotFactory
     ) -> None:
         bot = await bot_factory()
         png = SampleFiles().text_image(["Opening hours", "Monday to Friday"])
@@ -318,7 +336,7 @@ class TestImages:
         assert links and all(link.image_id == image.id for link in links)
 
     async def test_reingest_replaces_images_and_removes_files(
-        self, ingest_env: IngestEnv, bot_factory
+        self, ingest_env: IngestEnv, bot_factory: BotFactory
     ) -> None:
         bot = await bot_factory()
         samples = SampleFiles()
@@ -336,7 +354,7 @@ class TestImages:
         assert await count(ingest_env.database, Media) == 2
 
     async def test_shared_image_file_survives_while_another_source_uses_it(
-        self, ingest_env: IngestEnv, bot_factory
+        self, ingest_env: IngestEnv, bot_factory: BotFactory
     ) -> None:
         bot = await bot_factory()
         png = SampleFiles().text_image(["Same picture"])
@@ -355,14 +373,18 @@ class TestImages:
         assert files[0].exists()
         assert await count(ingest_env.database, KnowledgeImage) == 2
 
-    async def test_docx_figure_links_to_chunks(self, ingest_env: IngestEnv, bot_factory) -> None:
+    async def test_docx_figure_links_to_chunks(
+        self, ingest_env: IngestEnv, bot_factory: BotFactory
+    ) -> None:
         bot = await bot_factory()
         source = await ingest_env.sources.file(bot, "fig.docx", SampleFiles().docx(with_image=True))
         assert await ingest_env.ingestor.ingest(source) is IngestOutcome.NEEDS_REVIEW
         assert await count(ingest_env.database, KnowledgeImage) >= 1
         assert await count(ingest_env.database, ChunkImage) >= 1
 
-    async def test_scanned_pdf_reports_ocr_stage(self, ingest_env: IngestEnv, bot_factory) -> None:
+    async def test_scanned_pdf_reports_ocr_stage(
+        self, ingest_env: IngestEnv, bot_factory: BotFactory
+    ) -> None:
         pdf = SampleFiles().scanned_pdf(["Delivery takes three days"])
         source = await ingest_env.sources.file(await bot_factory(), "scan.pdf", pdf)
         outcome = await ingest_env.ingestor.ingest(source)

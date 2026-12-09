@@ -19,6 +19,7 @@ from scb_core.db.models import (
     TestRun,
     TestRunResult,
 )
+from scb_core.testing import BotFactory
 from sqlalchemy import func, select
 
 from .conftest import RealHarness
@@ -33,8 +34,8 @@ async def seed_source(
     *,
     chunks: int = 3,
     images: int = 1,
-    status=SourceStatus.NEEDS_REVIEW,
-):
+    status: SourceStatus = SourceStatus.NEEDS_REVIEW,
+) -> tuple[UUID, list[UUID], list[UUID]]:
     """A source with held chunks and held images, as the worker would leave it."""
     async with h.database.session() as s:
         src = KnowledgeSource(
@@ -102,10 +103,11 @@ class TestSources:
         assert stored.read_bytes() == PDF
         async with admin.database.session() as s:
             row = await s.get(KnowledgeSource, sid)
+        assert row is not None
         assert (
             row.settings["stored_path"] == f"sources/{sid}/original"
             and row.settings["mime"] == "application/pdf"
-        )  # type: ignore[union-attr]
+        )
 
     async def test_url_and_crawl(self, admin: RealHarness, bot: BotView) -> None:
         one = (
@@ -236,7 +238,7 @@ class TestBrowserAndReview:
         assert states == {0: "approved", 1: "approved", 2: "excluded"}
 
     async def test_decisions_cannot_touch_another_bots_items(
-        self, admin: RealHarness, bot: BotView, bot_factory
+        self, admin: RealHarness, bot: BotView, bot_factory: BotFactory
     ) -> None:
         other = await bot_factory()
         _, chunk_ids, _ = await seed_source(admin, other)
@@ -274,14 +276,16 @@ class FakeRetrieval:
         self.passages: list[RetrievedPassage] = []
         self.images: list[UUID] = []
 
-    async def search(self, bot_id: UUID, question: str, top_k: int):
+    async def search(
+        self, bot_id: UUID, question: str, top_k: int
+    ) -> tuple[list[RetrievedPassage], list[UUID]]:
         self.calls.append((bot_id, question, top_k))
         return self.passages, self.images
 
 
 class TestPreview:
     async def test_preview_joins_retrieval_with_stored_rows(
-        self, admin: RealHarness, bot: BotView, bot_factory
+        self, admin: RealHarness, bot: BotView, bot_factory: BotFactory
     ) -> None:
         _, chunk_ids, image_ids = await seed_source(admin, bot)
         foreign_bot = await bot_factory()
@@ -317,7 +321,8 @@ class TestLab:
     async def make_set(self, h: RealHarness, bot: BotView) -> str:
         r = await h.post(f"/bots/{bot.id}/test-sets", json={"name": "Smoke"})
         assert r.status_code == 201, r.text
-        return r.json()["id"]
+        set_id: str = r.json()["id"]
+        return set_id
 
     CASE = {"question": "What is X?", "expected": "answered", "must_mention": ["X"]}
 
@@ -359,7 +364,7 @@ class TestLab:
     async def test_case_limit(self, admin: RealHarness, bot: BotView) -> None:
         set_id = await self.make_set(admin, bot)
         for _ in range(200):
-            await admin.services.test_lab.create_case(  # type: ignore[attr-defined]
+            await admin.services.test_lab.create_case(
                 UUID(set_id),
                 __import__("scb_api.admin.schemas.lab", fromlist=["TestCaseIn"]).TestCaseIn(
                     **self.CASE

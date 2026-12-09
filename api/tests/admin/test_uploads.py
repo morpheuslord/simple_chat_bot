@@ -9,7 +9,7 @@ from uuid import uuid4
 import pytest
 from scb_api.admin.security.limits import BodyLimitMiddleware
 from scb_api.admin.security.uploads import MB
-from starlette.types import Message
+from starlette.types import Message, Receive, Scope, Send
 
 from .conftest import Harness
 
@@ -31,13 +31,14 @@ def ooxml(part: str, extra: dict[str, bytes] | None = None) -> bytes:
     return buf.getvalue()
 
 
-def files(*items: tuple[str, bytes, str]):
+def files(*items: tuple[str, bytes, str]) -> list[tuple[str, tuple[str, bytes, str]]]:
     return [("files", (name, data, ctype)) for name, data, ctype in items]
 
 
 @pytest.fixture
 async def bot_id(signed_in: Harness) -> str:
-    return (await signed_in.post("/bots", json={"name": "b"})).json()["id"]
+    created: str = (await signed_in.post("/bots", json={"name": "b"})).json()["id"]
+    return created
 
 
 class TestKnowledgeFiles:
@@ -281,10 +282,10 @@ class TestBodyLimit:
 
     async def run(
         self, body_chunks: list[bytes], headers: list[tuple[bytes, bytes]], limit: int = 10
-    ):
+    ) -> list[Message]:
         calls: list[Message] = []
 
-        async def app(scope, receive, send) -> None:
+        async def app(scope: Scope, receive: Receive, send: Send) -> None:
             while True:
                 msg = await receive()
                 if not msg.get("more_body"):
@@ -298,10 +299,10 @@ class TestBodyLimit:
             for i, c in enumerate(body_chunks)
         ]
 
-        async def receive():
+        async def receive() -> Message:
             return queue.pop(0)
 
-        async def send(m) -> None:
+        async def send(m: Message) -> None:
             calls.append(m)
 
         await mw({"type": "http", "headers": headers, "method": "POST", "path": "/"}, receive, send)

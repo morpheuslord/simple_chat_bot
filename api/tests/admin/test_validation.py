@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from typing import Any
 from uuid import uuid4
 
 import pytest
@@ -99,7 +100,7 @@ class TestBots:
             {"name": "x", "config": {"score_weights": {"a": -5}}},
         ],
     )
-    async def test_hostile_or_invalid_bodies(self, signed_in: Harness, body) -> None:
+    async def test_hostile_or_invalid_bodies(self, signed_in: Harness, body: Any) -> None:
         r = await signed_in.post("/bots", json=body)
         assert r.status_code == 422, r.text
         assert r.json()["error"]["code"] == "validation_error"
@@ -254,6 +255,7 @@ class TestOtherBodies:
             "setups": [{"label": "a", "models": {}}],
             "stage_tokens": {"answer": tokens, "judge": tokens},
         }
+        patch: dict[str, Any]
         for patch in (
             {"outcome_mix": {"answered": 0.5, "refused": 0.1, "pleasantry": 0.1, "blocked": 0.1}},
             {"outcome_mix": {"answered": 2, "refused": -1, "pleasantry": 0, "blocked": 0}},

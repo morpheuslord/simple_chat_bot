@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from typing import Any
+
+import httpx
 import pyotp
 import pytest
 from scb_api.admin.auth_service import AdminBootstrapper
@@ -9,8 +12,8 @@ from scb_api.admin.auth_service import AdminBootstrapper
 from .conftest import EMAIL, PASSWORD, Harness
 
 
-def strip_id(resp) -> dict:
-    body = resp.json()
+def strip_id(resp: httpx.Response) -> dict[str, Any]:
+    body: dict[str, Any] = resp.json()
     body.pop("request_id", None)
     return body
 
@@ -53,7 +56,7 @@ class TestLogin:
             {"email": None, "password": None},
         ],
     )
-    async def test_bad_bodies_are_rejected(self, harness: Harness, body) -> None:
+    async def test_bad_bodies_are_rejected(self, harness: Harness, body: Any) -> None:
         r = await harness.post("/auth/login", json=body)
         assert r.status_code == 422
 

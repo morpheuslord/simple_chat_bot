@@ -12,7 +12,6 @@ import httpx
 import pytest
 from fastapi.routing import APIRoute
 from scb_api.public.app import PublicAppFactory
-from scb_api.public.media import StoredImage
 from scb_api.public.responder import ChatReply, ReplyLabel
 from scb_api.security.challenges import ChallengeService
 from scb_api.security.tokens import MediaClaims
@@ -20,6 +19,7 @@ from scb_core.bots import BotConfig, BotView
 from scb_core.crypto import TokenAudience
 from scb_core.db.enums import MediaKind
 from scb_core.db.models import Media
+from scb_core.knowledge.images import StoredImage
 from scb_core.settings import AppSettings
 from starlette.routing import BaseRoute
 

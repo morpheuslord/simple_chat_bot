@@ -13,6 +13,7 @@ from scb_api.admin.services.identity import AdminIpHasher, SqlAuditSink
 from scb_core.abuse import IdentityResolver
 from scb_core.crypto import DecryptionError
 from scb_core.db.models import Admin, AdminSession, RequestRecord
+from scb_core.redis_store import RedisStore
 from sqlalchemy import select
 
 from .conftest import RealHarness
@@ -28,7 +29,8 @@ async def test_full_login_and_session_in_the_database(real: RealHarness) -> None
     async with real.database.session() as s:
         sessions = list(await s.scalars(select(AdminSession)))
     assert len(sessions) == 1
-    token = real.client.cookies["__Host-scb_session"]  # type: ignore[union-attr]
+    assert real.client is not None
+    token = real.client.cookies["__Host-scb_session"]
     assert token not in sessions[0].token_hash and len(sessions[0].token_hash) == 64
     assert (await real.post("/auth/logout")).status_code == 204
     async with real.database.session() as s:
@@ -43,20 +45,24 @@ async def test_totp_seed_is_sealed_and_bound_to_its_admin(real: RealHarness) -> 
     ok = await real.post("/auth/totp/verify", json={"code": real.fresh_code(secret)})
     assert ok.status_code == 200
     async with real.database.session() as s:
-        stored = (await s.get(Admin, rec.id)).totp_secret  # type: ignore[union-attr]
+        admin_row = await s.get(Admin, rec.id)
+    assert admin_row is not None
+    stored = admin_row.totp_secret
     assert stored and secret.encode() not in stored
-    assert real.sealer.open(stored, b"admins.totp:" + str(rec.id).encode()).decode() == secret  # type: ignore[union-attr]
+    assert real.sealer.open(stored, b"admins.totp:" + str(rec.id).encode()).decode() == secret
     with pytest.raises(DecryptionError):
-        real.sealer.open(stored, b"admins.totp:" + str(uuid4()).encode())  # type: ignore[union-attr]
+        real.sealer.open(stored, b"admins.totp:" + str(uuid4()).encode())
     with pytest.raises(DecryptionError):
-        real.sealer.open(stored)  # type: ignore[union-attr]
+        real.sealer.open(stored)
 
 
 async def test_a_sealed_seed_copied_to_another_admin_does_not_work(real: RealHarness) -> None:
     a = await real.add_admin()
     b = await real.directory.create("other@example.com", real.hasher.hash(PASSWORD))
     async with real.database.session() as s:
-        seed = (await s.get(Admin, a.id)).totp_secret  # type: ignore[union-attr]
+        admin_row = await s.get(Admin, a.id)
+    assert admin_row is not None
+    seed = admin_row.totp_secret
     await real.directory.set_totp_secret(b.id, seed)
     r = await real.post("/auth/login", json={"email": "other@example.com", "password": PASSWORD})
     real.csrf = r.json()["csrf_token"]
@@ -64,7 +70,7 @@ async def test_a_sealed_seed_copied_to_another_admin_does_not_work(real: RealHar
     assert resp.status_code == 500  # sealed to a different row; never accepted
 
 
-async def test_login_throttle_lives_in_redis(real: RealHarness, redis_store) -> None:
+async def test_login_throttle_lives_in_redis(real: RealHarness, redis_store: RedisStore) -> None:
     await real.add_admin()
     for _ in range(5):
         await real.post("/auth/login", json={"email": EMAIL, "password": "wrong-wrong-wrong"})
@@ -76,7 +82,7 @@ async def test_login_throttle_lives_in_redis(real: RealHarness, redis_store) -> 
 
 
 async def test_pending_login_and_replay_marks_expire_in_redis(
-    real: RealHarness, redis_store
+    real: RealHarness, redis_store: RedisStore
 ) -> None:
     await real.add_admin()
     await real.post("/auth/login", json={"email": EMAIL, "password": PASSWORD})

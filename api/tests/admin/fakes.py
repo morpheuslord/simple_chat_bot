@@ -19,9 +19,10 @@ from scb_api.admin.schemas.providers import (
     ProviderTestOut,
 )
 from scb_core.bots import BotConfig
+from scb_core.clock import Clock
 
 
-class FakeClock:
+class FakeClock(Clock):
     def __init__(self) -> None:
         self._now = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
 
@@ -284,7 +285,7 @@ class FakeKnowledge:
             bot_id=bot_id,
             kind=kind,
             origin=origin,
-            filename=filename,  # type: ignore[arg-type]
+            filename=filename,
             settings=SourceSettings(),
             status="queued",
             error=None,
