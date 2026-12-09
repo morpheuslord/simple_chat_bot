@@ -1,0 +1,117 @@
+import { describe, expect, it, vi } from "vitest";
+import { ApiClient, ApiError } from "./client";
+
+function jsonResponse(status: number, body: unknown, headers: Record<string, string> = {}): Response {
+  return new Response(body === undefined ? null : JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json", ...headers },
+  });
+}
+
+function setup(response: Response | (() => Response), extra: ConstructorParameters<typeof ApiClient>[0] = {}) {
+  const fetchImpl = vi.fn(async (..._args: unknown[]) => (typeof response === "function" ? response() : response));
+  const onUnauthorized = vi.fn();
+  const client = new ApiClient({ fetchImpl: fetchImpl as unknown as typeof fetch, onUnauthorized, cookieSource: () => "", ...extra });
+  return { client, fetchImpl, onUnauthorized };
+}
+
+function lastInit(fetchImpl: { mock: { calls: unknown[][] } }): RequestInit {
+  return fetchImpl.mock.calls.at(-1)![1] as RequestInit;
+}
+
+describe("ApiClient", () => {
+  it("sends cookies and no CSRF header on GET", async () => {
+    const { client, fetchImpl } = setup(jsonResponse(200, { ok: 1 }));
+    client.setCsrfToken("tok");
+    await expect(client.get("/bots")).resolves.toEqual({ ok: 1 });
+    const init = lastInit(fetchImpl);
+    expect(init.credentials).toBe("same-origin");
+    expect((init.headers as Record<string, string>)["X-CSRF-Token"]).toBeUndefined();
+    expect(fetchImpl.mock.calls[0]![0]).toBe("/api/bots");
+  });
+
+  it.each(["POST", "PUT", "PATCH", "DELETE"])("adds the CSRF header on %s", async (method) => {
+    const { client, fetchImpl } = setup(jsonResponse(200, {}));
+    client.setCsrfToken("abc123");
+    await client.request(method, "/x", { body: { a: 1 } });
+    expect((lastInit(fetchImpl).headers as Record<string, string>)["X-CSRF-Token"]).toBe("abc123");
+  });
+
+  it("falls back to the csrf cookie when no token was set", async () => {
+    const { client, fetchImpl } = setup(jsonResponse(200, {}), { cookieSource: () => "a=b; csrf_token=from%20cookie; c=d" });
+    await client.post("/x", {});
+    expect((lastInit(fetchImpl).headers as Record<string, string>)["X-CSRF-Token"]).toBe("from cookie");
+  });
+
+  it("sends no CSRF header when there is no token at all", async () => {
+    const { client, fetchImpl } = setup(jsonResponse(200, {}));
+    await client.post("/x", {});
+    expect((lastInit(fetchImpl).headers as Record<string, string>)["X-CSRF-Token"]).toBeUndefined();
+  });
+
+  it("serialises JSON bodies and skips empty query values", async () => {
+    const { client, fetchImpl } = setup(jsonResponse(200, {}));
+    await client.post("/x", { n: "é" }, { query: { a: 1, b: "", c: undefined, d: null, e: "x y" } });
+    expect(fetchImpl.mock.calls[0]![0]).toBe("/api/x?a=1&e=x+y");
+    expect(lastInit(fetchImpl).body).toBe('{"n":"é"}');
+  });
+
+  it("does not set a JSON content type for multipart uploads", async () => {
+    const { client, fetchImpl } = setup(jsonResponse(200, {}));
+    const form = new FormData();
+    form.set("file", new Blob(["x"]), "a.txt");
+    await client.post("/upload", undefined, { form });
+    expect((lastInit(fetchImpl).headers as Record<string, string>)["Content-Type"]).toBeUndefined();
+    expect(lastInit(fetchImpl).body).toBe(form);
+  });
+
+  it("calls onUnauthorized on 401 and still throws", async () => {
+    const { client, onUnauthorized } = setup(jsonResponse(401, { error: "unauthorized", request_id: "r1" }));
+    await expect(client.get("/me")).rejects.toMatchObject({ status: 401, code: "unauthorized", requestId: "r1" });
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not redirect on 401 when skipAuthRedirect is set (bad login)", async () => {
+    const { client, onUnauthorized } = setup(jsonResponse(401, { error: "bad_credentials", request_id: "r2" }));
+    await expect(client.post("/auth/login", {}, { skipAuthRedirect: true })).rejects.toBeInstanceOf(ApiError);
+    expect(onUnauthorized).not.toHaveBeenCalled();
+  });
+
+  it("reads the error envelope", async () => {
+    const { client } = setup(jsonResponse(400, { error: "bad_request", request_id: "abc" }));
+    await expect(client.get("/x")).rejects.toMatchObject({ status: 400, code: "bad_request", requestId: "abc" });
+  });
+
+  it("uses a generic code when the error body is not JSON", async () => {
+    const { client } = setup(new Response("<html>502</html>", { status: 502, headers: { "X-Request-ID": "hdr" } }));
+    await expect(client.get("/x")).rejects.toMatchObject({ status: 502, code: "http_502", requestId: "hdr" });
+  });
+
+  it("ignores hostile envelope shapes", async () => {
+    const { client } = setup(jsonResponse(500, { error: { nested: true }, request_id: 7 }));
+    await expect(client.get("/x")).rejects.toMatchObject({ code: "http_500", requestId: null });
+  });
+
+  it("reports a network failure as status 0", async () => {
+    const fetchImpl = vi.fn(async () => {
+      throw new TypeError("failed");
+    });
+    const client = new ApiClient({ fetchImpl: fetchImpl as unknown as typeof fetch, cookieSource: () => "" });
+    await expect(client.get("/x")).rejects.toMatchObject({ status: 0, code: "network_error" });
+  });
+
+  it("returns undefined for 204 and empty bodies", async () => {
+    const { client } = setup(() => new Response(null, { status: 204 }));
+    await expect(client.delete("/x")).resolves.toBeUndefined();
+  });
+
+  it("rejects a 200 with a broken JSON body", async () => {
+    const { client } = setup(new Response("{not json", { status: 200 }));
+    await expect(client.get("/x")).rejects.toMatchObject({ code: "invalid_response" });
+  });
+
+  it("passes error text through untouched (rendering escapes it)", async () => {
+    const { client } = setup(jsonResponse(400, { error: "<img src=x onerror=alert(1)>", request_id: "r" }));
+    await expect(client.get("/x")).rejects.toMatchObject({ code: "<img src=x onerror=alert(1)>" });
+  });
+});
