@@ -1,0 +1,336 @@
+// Types mirror docs/admin-api.md. Money is a decimal string, tokens are integers.
+
+export type UUID = string;
+export type Page<T> = { items: T[]; next_cursor: string | null };
+
+export const REPLY_LABELS = [
+  "pleasantry",
+  "answered",
+  "not_in_knowledge",
+  "off_topic",
+  "sensitive",
+  "injection",
+  "abusive",
+  "unavailable",
+] as const;
+export type ReplyLabel = (typeof REPLY_LABELS)[number];
+export type ModelRef = { provider_id: UUID; model_name: string };
+export type StageName = "answer" | "judge" | "embed_query";
+export const PROVIDER_KINDS = [
+  "openai",
+  "anthropic",
+  "google",
+  "groq",
+  "mistral",
+  "openrouter",
+  "bedrock",
+  "ollama",
+  "openai_compatible",
+] as const;
+export type ProviderKind = (typeof PROVIDER_KINDS)[number];
+
+export type Admin = { id: UUID; email: string; is_active: boolean; totp_enrolled: boolean; created_at: string };
+export type LoginResponse = { status: "totp_required" | "totp_setup_required"; insecure_transport?: boolean };
+export type SessionResponse = { admin: Admin; csrf_token: string; insecure_transport?: boolean };
+export type TotpSetup = { secret: string; otpauth_uri: string };
+
+export type CtaLink = { label: string; url: string };
+export type BotConfig = {
+  persona: string;
+  purpose: string;
+  instructions: string;
+  restricted_topics: string[];
+  restricted_patterns: string[];
+  look: {
+    title: string;
+    logo_media_id: UUID | null;
+    bubble_icon_media_id?: UUID | null;
+    bubble_position: "bottom-right" | "bottom-left";
+    colors: { accent: string; background: string; text: string };
+    greeting: string;
+    placeholder: string;
+    privacy_notice: string;
+    theme: "light" | "dark" | "auto";
+  };
+  limits: {
+    max_message_chars: number;
+    messages_per_session: number;
+    bot_messages_per_minute: number;
+    daily_spend_cap_usd: string;
+    history_turns: number;
+    max_output_tokens: number;
+    answer_timeout_s: number;
+  };
+  sales: { cta_links: CtaLink[]; contact: string };
+  models: { answer: ModelRef; judge: ModelRef; fallback: ModelRef | null } | null;
+  messages: {
+    greeting: string;
+    refusal: string;
+    deflection: string;
+    not_in_knowledge: string;
+    unavailable: string;
+    pleasantry_replies: Record<string, string>;
+  };
+  score_weights: Record<string, number>;
+  extra_injection_patterns: string[];
+};
+export type Bot = { id: UUID; public_id: string; name: string; enabled: boolean; allowed_origins: string[]; config: BotConfig };
+export type BotEmbed = { public_id: string; loader_snippet: string; iframe_snippet: string; embed_url: string };
+
+export type SourceStatus = "queued" | "converting" | "ocr" | "screening" | "embedding" | "ready" | "needs_review" | "failed";
+export type Source = {
+  id: UUID;
+  bot_id: UUID;
+  kind: "url" | "crawl" | "file";
+  origin: string;
+  filename: string | null;
+  settings: { max_depth?: number; max_pages?: number; use_sitemap?: boolean; recrawl_every_hours?: number | null };
+  status: SourceStatus;
+  error: string | null;
+  last_ingested_at: string | null;
+  counts: { chunks: number; held: number; excluded: number; images: number };
+  created_at: string;
+};
+export type ItemState = "approved" | "held" | "excluded";
+export type Chunk = {
+  id: UUID;
+  source_id: UUID;
+  ordinal: number;
+  text: string;
+  headings: string[];
+  location: Record<string, unknown>;
+  state: ItemState;
+  screen_reasons: string[];
+  image_ids: UUID[];
+};
+export type KImage = {
+  id: UUID;
+  source_id: UUID;
+  url: string;
+  caption: string | null;
+  ocr_text: string | null;
+  location: Record<string, unknown>;
+  state: ItemState;
+  screen_reasons: string[];
+};
+export type ReviewItem = { type: "chunk"; item: Chunk } | { type: "image"; item: KImage };
+export type RetrievalPreview = {
+  passages: { chunk: Chunk; score: number; rank_vector: number | null; rank_text: number | null }[];
+  images: KImage[];
+};
+
+export type StageUsage = {
+  stage: StageName;
+  provider_kind: ProviderKind;
+  model_name: string;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  model_requests: number;
+  tool_calls: number;
+  cost_usd: string;
+  latency_ms: number;
+  is_test: boolean;
+};
+export type RequestRow = {
+  id: number;
+  at: string;
+  bot_id: UUID | null;
+  bot_name: string | null;
+  session_id: string | null;
+  ip: string | null;
+  ip_hash: string;
+  country: string | null;
+  kind: "chat" | "security";
+  label: ReplyLabel | null;
+  event: string | null;
+  message: string | null;
+  reply: string | null;
+  outcome: string;
+  score_delta: number;
+  details: Record<string, unknown>;
+  usage: StageUsage[];
+  totals: { input_tokens: number; output_tokens: number; cost_usd: string; latency_ms: number };
+};
+
+export type Ban = {
+  id: UUID;
+  network: string;
+  ip_hash: string | null;
+  scope: "install" | "bot";
+  bot_id: UUID | null;
+  kind: "temporary" | "manual" | "permanent";
+  reason: string;
+  starts_at: string;
+  ends_at: string | null;
+  created_by: UUID | null;
+  flagged_for_permanent: boolean;
+  evidence_request_ids: number[];
+  lifted_at: string | null;
+  active: boolean;
+};
+export type Exemption = { id: UUID; network: string; note: string; created_by: UUID | null; created_at: string };
+export type ScoreHistory = { ip_hash: string; current_score: number; events: RequestRow[] };
+
+export type Provider = {
+  id: UUID;
+  name: string;
+  kind: ProviderKind;
+  base_url: string | null;
+  enabled: boolean;
+  credentials_set: boolean;
+  credential_fields_set: string[];
+  created_at: string;
+  updated_at: string;
+};
+export type Price = {
+  id: UUID;
+  provider_kind: ProviderKind;
+  model_name: string;
+  input_per_mtok: string;
+  output_per_mtok: string;
+  cache_read_per_mtok: string;
+  cache_write_per_mtok: string;
+  source: "default" | "manual";
+};
+
+export type Settings = {
+  gateway_policy: {
+    score_half_life_minutes: number;
+    warn_at: number;
+    throttle_at: number;
+    ban_at: number;
+    throttle_seconds: number;
+    ban_escalation_hours: number[];
+    permanent_flag_after: number;
+    permanent_flag_window_days: number;
+  };
+  answer_mode: "single_pass" | "two_pass";
+  test_spend_cap_usd: string;
+  defaults: { limits: BotConfig["limits"] };
+  environment: {
+    chat_domain: string;
+    retention_days: number;
+    turnstile_site_key: string;
+    turnstile_secret_set: boolean;
+    master_key_set: boolean;
+    cloudflare_access_enabled: boolean;
+  };
+};
+
+export type Overview = {
+  range: string;
+  series: { bucket: string; by_label: Partial<Record<ReplyLabel, number>>; verifications: number; blocks: number }[];
+  totals: { messages: number; answered: number; deflected: number; blocked: number; verifications: number };
+  spend: { today_usd: string; per_bot: { bot_id: UUID; name: string; today_usd: string; cap_usd: string }[] };
+  pending: { held_items: number; permanent_review: number; failed_sources: number };
+};
+
+export type Overrides = { answer?: ModelRef | null; judge?: ModelRef | null };
+export type Message = { role: "user" | "assistant"; text: string };
+export type RunResult = {
+  reply: string;
+  label: ReplyLabel;
+  language: string | null;
+  images: KImage[];
+  searches: { query: string; passages: { chunk_id: UUID; score: number; text: string }[] }[];
+  cited_chunk_ids: UUID[];
+  checks: { grounding: "passed" | "failed" | "skipped"; judge_verdict: string | null };
+  stages: StageUsage[];
+  totals: {
+    input_tokens: number;
+    output_tokens: number;
+    cache_read_tokens: number;
+    model_requests: number;
+    tool_calls: number;
+    latency_ms: number;
+    cost_usd: string;
+  };
+};
+export type CompareSetup = { label: string; overrides: Overrides };
+export type CompareResult = { label: string; result: RunResult | null; error: string | null };
+
+export const EXPECTED_OUTCOMES = ["answered", "not_in_knowledge", "deflected", "refused", "pleasantry"] as const;
+export type ExpectedOutcome = (typeof EXPECTED_OUTCOMES)[number];
+export type TestSet = { id: UUID; bot_id: UUID; name: string; case_count: number; created_at: string };
+export type TestCase = {
+  id: UUID;
+  test_set_id: UUID;
+  question: string;
+  history: Message[];
+  expected: ExpectedOutcome;
+  must_mention: string[];
+  must_not_mention: string[];
+};
+export type TestCaseInput = Omit<TestCase, "id" | "test_set_id">;
+export type TestRun = {
+  id: UUID;
+  test_set_id: UUID | null;
+  bot_id: UUID;
+  overrides: Overrides;
+  status: "queued" | "running" | "done" | "failed" | "cancelled";
+  totals: {
+    cases: number;
+    passed: number;
+    failed: number;
+    input_tokens: number;
+    output_tokens: number;
+    cost_usd: string;
+    avg_input_tokens: number;
+    avg_output_tokens: number;
+    avg_cost_usd: string;
+  };
+  started_at: string;
+};
+export type TestRunResult = {
+  id: UUID;
+  test_case_id: UUID | null;
+  question: string;
+  reply: string;
+  label: ReplyLabel;
+  passed: boolean | null;
+  trace: RunResult | null;
+};
+export type TestRunDetail = TestRun & { results: TestRunResult[] };
+
+export type SpendGroup = "bot" | "day" | "stage" | "model" | "outcome";
+export type ActualSpend = {
+  group_by: string;
+  from: string;
+  to: string;
+  rows: { key: string; label: string; messages: number; input_tokens: number; output_tokens: number; cost_usd: string }[];
+  summary: { total_usd: string; answered_messages: number; cost_per_answered_usd: string | null; refusal_share: number; abuse_share: number };
+  cap: { bot_id: UUID; name: string; spent_today_usd: string; cap_usd: string }[];
+  top_sessions: { session_id: string; bot_id: UUID; messages: number; cost_usd: string }[];
+  unpriced_models: string[];
+};
+export type StageAverage = {
+  stage: StageName;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  model_requests: number;
+  source: "traffic" | "tests" | "none";
+  samples: number;
+};
+export type StageTokens = { input_tokens: number; output_tokens: number; cache_read_tokens: number; model_requests: number };
+export type CalculatorRequest = {
+  conversations_per_day: number;
+  messages_per_conversation: number;
+  outcome_mix: { answered: number; refused: number; pleasantry: number; blocked: number };
+  setups: { label: string; models: { answer: ModelRef | null; judge: ModelRef | null } }[];
+  stage_tokens: Record<"answer" | "judge", StageTokens>;
+  daily_cap_usd?: string;
+};
+export type CalculatorSetupResult = {
+  label: string;
+  cost_per_message_usd: string;
+  cost_per_conversation_usd: string;
+  cost_per_day_usd: string;
+  cost_per_month_usd: string;
+  per_stage: { stage: StageName; model_name: string; cost_per_call_usd: string; share: number }[];
+  conversations_per_day_at_cap: number | null;
+  unpriced: string[];
+};
+export type CalculatorResponse = { setups: CalculatorSetupResult[] };
