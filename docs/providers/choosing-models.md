@@ -31,7 +31,7 @@ flowchart TD
 | Labels correctly | Off-topic and injection labels drive refusals and scoring. |
 | Stays grounded | Does not add facts. Fewer flagged answers means fewer judge calls. |
 | Latency | A visitor waits for the whole answer. |
-| Thinking can be off | Required in single-pass mode. |
+| Thinking can be off | Required in single-pass mode. A model that always thinks is refused and the bot answers `unavailable`. |
 | Cache pricing | Cheaper repeated instructions. |
 
 ## Judge model
