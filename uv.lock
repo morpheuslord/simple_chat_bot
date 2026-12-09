@@ -2222,6 +2222,11 @@ dependencies = [
     { name = "typer" },
 ]
 
+[package.dev-dependencies]
+dev = [
+    { name = "python-pptx" },
+]
+
 [package.metadata]
 requires-dist = [
     { name = "docling", specifier = "==2.157.0" },
@@ -2232,6 +2237,9 @@ requires-dist = [
     { name = "torchvision", specifier = ">=0.29.2", index = "https://download.pytorch.org/whl/cpu" },
     { name = "typer", specifier = ">=0.27.3" },
 ]
+
+[package.metadata.requires-dev]
+dev = [{ name = "python-pptx", specifier = ">=1.0.2" }]
 
 [[package]]
 name = "scikit-learn"
