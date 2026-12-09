@@ -46,7 +46,7 @@ class PublicGateway:
         log: RequestLog,
         policies: PolicySource,
         clock: Clock,
-        chat_origin: str,
+        chat_origins: frozenset[str],
     ) -> None:
         self._identities = identities
         self._guard = guard
@@ -54,7 +54,7 @@ class PublicGateway:
         self._log = log
         self._policies = policies
         self._clock = clock
-        self._chat_origin = chat_origin
+        self._chat_origins = chat_origins
 
     @property
     def guard(self) -> AbuseGuard:
@@ -99,7 +99,7 @@ class PublicGateway:
         """API calls come only from our own widget page."""
         origin = request.headers.get("origin")
         site = request.headers.get("sec-fetch-site")
-        if origin != self._chat_origin or site != "same-origin":
+        if origin not in self._chat_origins or site != "same-origin":
             raise GatewayRejection(
                 ErrorCode.BAD_REQUEST,
                 "origin",

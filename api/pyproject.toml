@@ -19,3 +19,6 @@ packages = ["src/scb_api"]
 
 [tool.uv.sources]
 scb-core = { workspace = true }
+
+[project.scripts]
+scb-api = "scb_api.cli:main"

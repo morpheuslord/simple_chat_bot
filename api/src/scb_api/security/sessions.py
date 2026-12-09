@@ -195,6 +195,9 @@ return {'ok', tostring(left), f[8], tostring(created)}
             pipe.expire(key, max(1, ttl_s))
             await pipe.execute()
 
+    async def exists(self, sid: str) -> bool:
+        return bool(await self._store.client.exists(self._key(sid)))
+
     async def end(self, sid: str) -> None:
         await self._store.client.delete(self._key(sid), self._history_key(sid))
 

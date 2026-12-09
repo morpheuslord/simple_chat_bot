@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse, Response
 
 logger = logging.getLogger(__name__)
 
+# A probe returns something truthy when healthy; falsy or raising means unhealthy.
 type HealthProbe = Callable[[], Awaitable[object]]
 
 
@@ -31,8 +32,10 @@ class HealthController:
             return Response(status_code=404)
         for probe in self._probes:
             try:
-                await probe()
+                healthy = bool(await probe())
             except Exception:
                 logger.warning("health probe failed", exc_info=True)
+                healthy = False
+            if not healthy:
                 return JSONResponse({"status": "unhealthy"}, status_code=503)
         return JSONResponse({"status": "ok"})
