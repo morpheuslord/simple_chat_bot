@@ -395,6 +395,10 @@ describe("error codes", () => {
     h.server.queueChat(() => err("slow_down", 429, { "Retry-After": "7" }));
     await h.send("a");
     expect(h.texts().at(-1)).toContain("7 seconds");
+    // Typing does not unlock Send while the wait runs.
+    const input = h.host.querySelector<HTMLTextAreaElement>("textarea")!;
+    input.value = "b";
+    input.dispatchEvent(new Event("input"));
     expect(h.host.querySelector<HTMLButtonElement>(".scb-send")?.disabled).toBe(true);
     await h.send("b");
     expect(h.server.count("/v1/chat")).toBe(1);

@@ -11,18 +11,24 @@ export class MessageRenderer {
     private readonly doc: Document = document,
     private readonly pageOrigin: string = document.location?.origin ?? "",
     private readonly onEnlarge: (image: ReplyImage) => void = () => undefined,
+    // Builds the small bot avatar shown beside bot messages, if any.
+    private readonly avatar: (() => HTMLElement) | null = null,
   ) {}
 
   renderMessage(role: Role, text: string, images: readonly ReplyImage[] = []): HTMLElement {
     const row = this.doc.createElement("div");
     row.className = `scb-msg scb-${role}`;
+    if (role === "bot" && this.avatar) row.appendChild(this.avatar());
+    const stack = this.doc.createElement("div");
+    stack.className = "scb-stack";
     const bubble = this.doc.createElement("div");
     bubble.className = "scb-bubble";
     bubble.setAttribute("dir", "auto");
     bubble.append(...this.linkify(MessageRenderer.clip(text)));
-    row.appendChild(bubble);
+    stack.appendChild(bubble);
     const safe = images.slice(0, MAX_IMAGES).filter((i) => this.safeUrl(i.url) !== null);
-    if (safe.length > 0) row.appendChild(this.renderImages(safe));
+    if (safe.length > 0) stack.appendChild(this.renderImages(safe));
+    row.appendChild(stack);
     return row;
   }
 
@@ -80,6 +86,7 @@ export class MessageRenderer {
       const src = this.safeUrl(image.url);
       if (!src) continue;
       const figure = this.doc.createElement("figure");
+      figure.className = "scb-card";
       const button = this.doc.createElement("button");
       button.type = "button";
       button.className = "scb-thumb";
