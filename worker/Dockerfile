@@ -62,5 +62,8 @@ ENV PATH="/opt/venv/bin:$PATH" \
 USER 10001:10001
 VOLUME ["/data/media"]
 
+HEALTHCHECK --interval=30s --timeout=15s --start-period=60s --retries=3 \
+    CMD ["scb-worker", "healthcheck"]
+
 ENTRYPOINT ["scb-worker"]
 CMD ["run"]

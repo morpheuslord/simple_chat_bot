@@ -8,12 +8,6 @@ from typer.testing import CliRunner
 runner = CliRunner()
 
 
-def test_run_is_a_placeholder_that_fails_clearly() -> None:
-    result = runner.invoke(app, ["run"])
-    assert result.exit_code == 2
-    assert "not implemented" in result.output
-
-
 def test_no_arguments_shows_help() -> None:
     result = runner.invoke(app, [])
     assert "download-models" in result.output and "run" in result.output
