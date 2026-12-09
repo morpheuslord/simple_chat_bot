@@ -89,7 +89,7 @@ class LoginThrottle:
         strikes = int(await self._ephemeral.get(key) or 0) + 1
         await self._ephemeral.put(key, str(strikes), self._config.totp_failure_memory_s)
         doublings = min(strikes - 1, self.MAX_DOUBLINGS)
-        seconds = min(self._config.totp_lock_s * 2**doublings, self._config.totp_lock_max_s)
+        seconds = min(self._config.totp_lock_s << doublings, self._config.totp_lock_max_s)
         await self._ephemeral.put(self._totp_key("lock", admin_id), "1", seconds)
         await self._ephemeral.delete(self._totp_key("fail", admin_id))
         return seconds

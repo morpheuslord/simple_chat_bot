@@ -251,9 +251,7 @@ class TestTotpLockout:
             await self.login(h)
             assert (await self.guess(h)).status_code == 401
 
-    async def test_logging_in_again_does_not_reset_the_guess_budget(
-        self, harness: Harness
-    ) -> None:
+    async def test_logging_in_again_does_not_reset_the_guess_budget(self, harness: Harness) -> None:
         await harness.add_admin()
         await self.burn(harness, 5)
         await self.login(harness)  # the password step still works...
