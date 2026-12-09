@@ -23,7 +23,7 @@ INT_PARAMS = {"request_id": "1", "ip_hash": "abc123"}
 
 def routes(h: Harness) -> list[tuple[str, str, Dependant]]:
     """Flatten the app's routes (FastAPI keeps included routers lazily)."""
-    found = []
+    found: list[tuple[str, str, Dependant]] = []
     for route in h.app.routes:
         if isinstance(route, APIRoute):
             items = [(route.methods, route.path, route.dependant)]
@@ -32,7 +32,7 @@ def routes(h: Harness) -> list[tuple[str, str, Dependant]]:
         else:
             continue
         for methods, path, dependant in items:
-            for method in sorted(methods - {"HEAD", "OPTIONS"}):
+            for method in sorted((methods or set()) - {"HEAD", "OPTIONS"}):
                 found.append((method, path, dependant))
     return found
 

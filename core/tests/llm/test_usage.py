@@ -4,7 +4,13 @@ from __future__ import annotations
 
 from decimal import Decimal
 
-from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, UserPromptPart
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    TextPart,
+    UserPromptPart,
+)
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.usage import RequestUsage
 from scb_core.db.enums import ProviderKind, UsageStage
@@ -47,7 +53,7 @@ def _response(name: str | None, inp: int, out: int, cost: Decimal | None = None)
 
 
 def test_row_sums_tokens_and_counts_requests() -> None:
-    messages: list[ModelRequest | ModelResponse] = [
+    messages: list[ModelMessage] = [
         ModelRequest(parts=[UserPromptPart("q")]),
         _response("main-model", 1_000_000, 500_000),
     ]

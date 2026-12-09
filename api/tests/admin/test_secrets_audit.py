@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+from typing import Any
 from uuid import uuid4
 
+import httpx
 import pytest
 from scb_api.admin.schemas.providers import ProviderOut
 from scb_api.admin.security.audit import AuditRecorder
@@ -15,7 +17,7 @@ API_KEY = "sk-live-SUPER-SECRET-0123456789"
 
 
 class TestProviderSecrets:
-    async def create(self, h: Harness, **over):
+    async def create(self, h: Harness, **over: Any) -> httpx.Response:
         body = {"name": "OpenAI", "kind": "openai", "credentials": {"api_key": API_KEY}, **over}
         return await h.post("/providers", json=body)
 
@@ -72,7 +74,7 @@ class TestProviderSecrets:
             {"kind": "openai", "credentials": {"api_key": API_KEY}, "id": str(uuid4())},
         ],
     )
-    async def test_invalid_creates_do_not_echo_secrets(self, signed_in: Harness, body) -> None:
+    async def test_invalid_creates_do_not_echo_secrets(self, signed_in: Harness, body: Any) -> None:
         r = await signed_in.post("/providers", json={"name": "p", **body})
         assert r.status_code == 422, r.text
         assert API_KEY not in r.text
@@ -107,7 +109,7 @@ class TestProviderSecrets:
             ProviderOut(**{**_provider_fields(), "credentials": {"api_key": "x"}})
 
 
-def _provider_fields() -> dict:
+def _provider_fields() -> dict[str, Any]:
     from datetime import UTC, datetime
 
     now = datetime.now(UTC)

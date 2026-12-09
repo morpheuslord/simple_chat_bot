@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from decimal import Decimal
-from uuid import uuid4
+from typing import Any
+from uuid import UUID, uuid4
 
 from scb_api.admin.schemas.common import Page
 from scb_api.admin.schemas.lab import ActualSpendOut, SpendSummary
@@ -21,7 +22,7 @@ from .conftest import Harness
 NOW = datetime(2026, 12, 9, tzinfo=UTC)
 
 
-def ban(**over) -> BanOut:
+def ban(**over: Any) -> BanOut:
     base = dict(
         id=uuid4(),
         network="1.2.3.0/24",
@@ -132,7 +133,7 @@ async def test_unexpected_exceptions_do_not_leak_details(signed_in: Harness) -> 
 
 
 async def test_image_responses_are_locked_down(signed_in: Harness) -> None:
-    async def serve(media_id):
+    async def serve(media_id: UUID) -> tuple[bytes, str]:
         return b"\x89PNG....", "text/html"  # a hostile mime type must not be echoed
 
     signed_in.bots.read_media = serve  # type: ignore[method-assign]
