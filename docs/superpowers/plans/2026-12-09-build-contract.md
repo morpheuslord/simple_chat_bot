@@ -55,8 +55,8 @@ docs/
 |---|---|---|---|---|
 | W1 | Foundation | opus | 1 | `core/src/scb_core/{settings,clock,redis_store}.py`, `core/src/scb_core/db/**` (all ORM models + Alembic migrations for **every** table in §6), `core/src/scb_core/crypto/**`, `core/src/scb_core/bots/**`, `core/src/scb_core/testing.py`, root `conftest.py`, `.github/workflows/ci.yml` |
 | W2 | Widget + loader | sonnet | 1 | `widget/**` |
-| W3 | Ingestion | sonnet | 1→2 | `worker/**`, `core/src/scb_core/screening/**`, `core/src/scb_core/knowledge/embedding.py`, `core/src/scb_core/knowledge/models.py` |
-| W4 | Deploy + release | sonnet | 1 | `api/Dockerfile`, `worker/Dockerfile`, `dashboard/Dockerfile`+`dashboard/nginx.conf`, `deploy/compose.yaml`, `deploy/.env.example`, `deploy/cloudflared/**`, `.github/workflows/release.yml`, `.dockerignore`, `README.md`, `docs/operations.md` |
+| W3 | Ingestion | sonnet | 1→2 | `worker/**` (including `worker/Dockerfile`), `core/src/scb_core/screening/**`, `core/src/scb_core/knowledge/embedding.py`, `core/src/scb_core/knowledge/models.py` |
+| W4 | Deploy + release | sonnet | 1 | `api/Dockerfile`, `dashboard/Dockerfile`+`dashboard/nginx.conf`, `deploy/compose.yaml`, `deploy/.env.example`, `deploy/cloudflared/**`, `.github/workflows/release.yml`, `.dockerignore`, `README.md`, `docs/operations.md` |
 | W5 | Public gateway | opus | 2 | `core/src/scb_core/abuse/**`, `core/src/scb_core/request_log.py`, `api/src/scb_api/public/**`, `api/src/scb_api/security/**`, `api/src/scb_api/templates/**`, `api/src/scb_api/cli.py` |
 | W6 | Answer pipeline | opus | 2 | `core/src/scb_core/llm/**`, `core/src/scb_core/pipeline/**`, `core/src/scb_core/knowledge/retrieval.py`, `core/src/scb_core/knowledge/images.py` |
 | W7 | Admin API + dashboard | sonnet | 2 | `api/src/scb_api/admin/**`, `dashboard/**` (except Dockerfile/nginx.conf) |
@@ -221,7 +221,10 @@ All JSON, `Content-Type: application/json`. Errors:
 with status 401 / 429 (+`Retry-After`) / 403 / 503 / 400.
 
 - `GET /loader.js` — static. Host tag: `<script src="https://CHAT_DOMAIN/loader.js" data-bot="<public_id>" async></script>`.
-- `GET /embed/{public_id}` — HTML. Data for the widget in
+- `GET /embed/{public_id}[?mode=bubble|panel]` — HTML. The loader opens it with
+  `mode=bubble` (iframe starts bubble-sized and asks the parent to resize when
+  opened); a plain `<iframe>` embed omits it and gets `panel` (chat fills the
+  iframe). Data for the widget in
   `<script type="application/json" id="scb-config">{…}</script>`:
   `{"bot_id","ticket","allowed_origins":[…],"turnstile_site_key","look":{…},"messages":{"greeting","privacy_notice"},"max_message_chars"}`.
   Widget JS/CSS at `/static/widget/widget.js` and `/static/widget/widget.css`.
@@ -244,6 +247,8 @@ with status 401 / 429 (+`Retry-After`) / 403 / 503 / 400.
 - `scb-api healthcheck --port <p>` (exit 0/1)
 - `scb-api bots create --name … --origin …` (prints public_id)
 - `scb-worker run` (job consumer + scheduler)
+- `scb-worker download-models` (build time: fetch Docling, OCR, and embedding
+  models into the image so runtime is offline)
 - Widget build output copied into the api image at
   `api/src/scb_api/static/widget/` (`widget.js`, `widget.css`) and
   `api/src/scb_api/static/loader.js`.
