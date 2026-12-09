@@ -1,0 +1,166 @@
+// Colour maths for the widget's look: parsing, WCAG contrast and mixing.
+// Everything the visitor reads is checked against the surface it sits on,
+// whatever colours the bot owner picked.
+
+export type Scheme = "light" | "dark";
+
+// WCAG AA for normal text, and the 3:1 floor for focus rings and icons.
+export const AA_TEXT = 4.5;
+export const AA_UI = 3;
+
+const HEX = /^#([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+const FUNC = /^(rgb|hsl)a?\(\s*([^)]*)\)$/i;
+
+export class Color {
+  private constructor(
+    readonly r: number,
+    readonly g: number,
+    readonly b: number,
+  ) {}
+
+  static rgb(r: number, g: number, b: number): Color {
+    const c = (v: number): number => Math.round(Math.min(255, Math.max(0, Number.isFinite(v) ? v : 0)));
+    return new Color(c(r), c(g), c(b));
+  }
+
+  // Reads #hex, rgb()/rgba() and hsl()/hsla(), comma or space separated.
+  // Alpha is ignored: the widget always paints colours fully opaque.
+  static parse(value: string | null | undefined): Color | null {
+    if (typeof value !== "string") return null;
+    const text = value.trim();
+    const hex = HEX.exec(text)?.[1];
+    if (hex) {
+      const full = hex.length <= 4 ? Array.from(hex, (ch) => ch + ch).join("") : hex;
+      const n = (i: number): number => Number.parseInt(full.slice(i, i + 2), 16);
+      return Color.rgb(n(0), n(2), n(4));
+    }
+    const fn = FUNC.exec(text);
+    if (!fn) return null;
+    const parts = (fn[2] ?? "").split(/[\s,/]+/).filter(Boolean).slice(0, 3);
+    if (parts.length < 3 || parts.some((p) => !/^\d*\.?\d+%?$/.test(p))) return null;
+    const num = (p: string, scale: number): number => (p.endsWith("%") ? (parseFloat(p) / 100) * scale : parseFloat(p));
+    const [a = "", b = "", c = ""] = parts;
+    if ((fn[1] ?? "").toLowerCase() === "rgb") return Color.rgb(num(a, 255), num(b, 255), num(c, 255));
+    return Color.hsl(parseFloat(a), num(b, 1), num(c, 1));
+  }
+
+  private static hsl(h: number, s: number, l: number): Color {
+    const sat = Math.min(1, Math.max(0, s));
+    const lig = Math.min(1, Math.max(0, l));
+    const k = (n: number): number => (n + (((h % 360) + 360) % 360) / 30) % 12;
+    const a = sat * Math.min(lig, 1 - lig);
+    const f = (n: number): number => 255 * (lig - a * Math.max(-1, Math.min(k(n) - 3, 9 - k(n), 1)));
+    return Color.rgb(f(0), f(8), f(4));
+  }
+
+  // WCAG 2 relative luminance, 0 (black) to 1 (white).
+  get luminance(): number {
+    const lin = (v: number): number => {
+      const s = v / 255;
+      return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+    };
+    return 0.2126 * lin(this.r) + 0.7152 * lin(this.g) + 0.0722 * lin(this.b);
+  }
+
+  contrast(other: Color): number {
+    const [hi, lo] = [this.luminance, other.luminance].sort((x, y) => y - x) as [number, number];
+    return (hi + 0.05) / (lo + 0.05);
+  }
+
+  // Moves this colour toward another; weight 0 keeps it, 1 becomes the other.
+  mix(other: Color, weight: number): Color {
+    const w = Math.min(1, Math.max(0, weight));
+    return Color.rgb(this.r + (other.r - this.r) * w, this.g + (other.g - this.g) * w, this.b + (other.b - this.b) * w);
+  }
+
+  get hex(): string {
+    return `#${[this.r, this.g, this.b].map((v) => v.toString(16).padStart(2, "0")).join("")}`;
+  }
+}
+
+const WHITE = Color.rgb(255, 255, 255);
+const BLACK = Color.rgb(0, 0, 0);
+
+// Tuned defaults for each scheme, used when the bot's own colours do not fit it.
+const DEFAULTS: Record<Scheme, { surface: Color; text: Color; warn: Color }> = {
+  light: { surface: WHITE, text: Color.rgb(17, 24, 39), warn: Color.rgb(154, 72, 6) },
+  dark: { surface: Color.rgb(22, 24, 30), text: Color.rgb(233, 236, 241), warn: Color.rgb(246, 178, 72) },
+};
+const DEFAULT_ACCENT = Color.rgb(37, 99, 235);
+
+export interface LookColors {
+  accent?: Color | null;
+  background?: Color | null;
+  text?: Color | null;
+}
+
+// Turns the bot's accent/background/text into the full set of CSS custom
+// properties for one scheme. Every text colour is checked for 4.5:1 against
+// the surface it is drawn on; the owner's colours are kept when they pass.
+export class Palette {
+  constructor(
+    private readonly colors: LookColors,
+    readonly scheme: Scheme,
+  ) {}
+
+  // The readable ink for a background: the tuned light or dark text,
+  // falling back to pure black or white, which always reach 4.5:1.
+  static readableOn(bg: Color): Color {
+    const tuned = [DEFAULTS.light.text, DEFAULTS.dark.text, WHITE]
+      .filter((c) => c.contrast(bg) >= AA_TEXT)
+      .sort((x, y) => y.contrast(bg) - x.contrast(bg));
+    return tuned[0] ?? (BLACK.contrast(bg) >= WHITE.contrast(bg) ? BLACK : WHITE);
+  }
+
+  // Nudges a colour toward the readable ink until it reaches the ratio.
+  static ensure(fg: Color, bg: Color, ratio: number = AA_TEXT): Color {
+    if (fg.contrast(bg) >= ratio) return fg;
+    const ink = Palette.readableOn(bg);
+    for (let w = 0.1; w < 1; w += 0.1) {
+      const step = fg.mix(ink, w);
+      if (step.contrast(bg) >= ratio) return step;
+    }
+    return ink;
+  }
+
+  // A background only counts for a scheme when it clearly belongs to it,
+  // so a white brand background never lands in dark mode and vice versa.
+  private fits(c: Color): boolean {
+    return this.scheme === "dark" ? c.luminance < 0.08 : c.luminance > 0.4;
+  }
+
+  tokens(): Record<string, string> {
+    const dark = this.scheme === "dark";
+    const base = DEFAULTS[this.scheme];
+    const accent = this.colors.accent ?? DEFAULT_ACCENT;
+    const picked = this.colors.background;
+    const surface = picked && this.fits(picked) ? picked : dark ? base.surface.mix(accent, 0.05) : base.surface;
+    const owned = this.colors.text;
+    const text = Palette.ensure(owned && owned.contrast(surface) >= AA_TEXT ? owned : base.text, surface);
+    const bot = surface.mix(text, dark ? 0.09 : 0.055);
+    const tint = surface.mix(accent, dark ? 0.16 : 0.085);
+    const field = dark ? surface.mix(WHITE, 0.045) : surface;
+    const muted = Palette.ensure(text.mix(surface, 0.4), surface);
+    const warnBg = surface.mix(base.warn, dark ? 0.14 : 0.08);
+    return {
+      "--scb-accent": accent.hex,
+      "--scb-on-accent": Palette.readableOn(accent).hex,
+      "--scb-bg": surface.hex,
+      "--scb-text": text.hex,
+      "--scb-muted": muted.hex,
+      "--scb-line": surface.mix(text, dark ? 0.16 : 0.12).hex,
+      "--scb-bot": bot.hex,
+      "--scb-bot-text": Palette.ensure(text, bot).hex,
+      "--scb-link": Palette.ensure(accent, bot).hex,
+      "--scb-focus": Palette.ensure(accent, surface, AA_UI).hex,
+      "--scb-tint": tint.hex,
+      "--scb-tint-soft": surface.mix(accent, dark ? 0.05 : 0.025).hex,
+      "--scb-head-text": Palette.ensure(text, tint).hex,
+      "--scb-head-muted": Palette.ensure(muted, tint).hex,
+      "--scb-field": field.hex,
+      "--scb-placeholder": Palette.ensure(muted, field).hex,
+      "--scb-warn": Palette.ensure(base.warn, warnBg).hex,
+      "--scb-warn-bg": warnBg.hex,
+    };
+  }
+}
