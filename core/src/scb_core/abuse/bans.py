@@ -14,6 +14,8 @@ from scb_core.db.enums import BanKind, BanScope
 from scb_core.db.models import Ban
 
 if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
     from scb_core.abuse.identity import ClientIdentity
     from scb_core.abuse.policy import PolicySource
     from scb_core.bots import BotView
@@ -101,12 +103,37 @@ class BanService:
     async def impose_temporary(
         self, identity: ClientIdentity, reason: str, bot: BotView | None = None
     ) -> ActiveBan:
-        """Automatic ban for crossing the threshold; escalates with repeat offences."""
+        """Automatic ban for crossing the threshold; escalates with repeat offences.
+
+        Several requests from one network can cross the threshold at the same
+        moment. A per-network transaction lock turns "is it banned already?"
+        and the insert into one step, so such a burst gets exactly one ban:
+        it is not stacked, does not escalate and is counted once towards the
+        permanent flag. Every caller gets that same ban back.
+        """
         policy = await self._policies.current()
         now = self._clock.now()
         network = ipaddress.ip_network(identity.network, strict=False)
+        scope = BanScope.BOT if bot else BanScope.INSTALL
         window_start = now - timedelta(days=policy.permanent_flag_window_days)
+        evidence = await self._log.recent_security_ids(identity.ip_hash, now - self.EVIDENCE_WINDOW)
         async with self._database.session() as session:
+            await session.execute(
+                select(func.pg_advisory_xact_lock(func.hashtextextended(str(network), 0)))
+            )
+            existing = await session.scalar(
+                select(Ban)
+                .where(
+                    Ban.network == network,
+                    Ban.scope == scope,
+                    Ban.bot_id == bot.id if bot else Ban.bot_id.is_(None),
+                    Ban.lifted_at.is_(None),
+                    or_(Ban.ends_at.is_(None), Ban.ends_at > now),
+                )
+                .limit(1)
+            )
+            if existing is not None:
+                return self._active(existing)
             prior = await session.scalar(
                 select(func.count())
                 .select_from(Ban)
@@ -116,21 +143,20 @@ class BanService:
                     Ban.starts_at >= window_start,
                 )
             )
-        prior = int(prior or 0)
-        evidence = await self._log.recent_security_ids(identity.ip_hash, now - self.EVIDENCE_WINDOW)
-        row = Ban(
-            network=network,
-            ip_hash=identity.ip_hash,
-            scope=BanScope.BOT if bot else BanScope.INSTALL,
-            bot_id=bot.id if bot else None,
-            kind=BanKind.TEMPORARY,
-            reason=reason[:500],
-            starts_at=now,
-            ends_at=now + policy.ban_duration(prior),
-            flagged_for_permanent=prior + 1 >= policy.permanent_flag_bans,
-            evidence_request_ids=evidence,
-        )
-        return await self._save(row)
+            prior = int(prior or 0)
+            row = Ban(
+                network=network,
+                ip_hash=identity.ip_hash,
+                scope=scope,
+                bot_id=bot.id if bot else None,
+                kind=BanKind.TEMPORARY,
+                reason=reason[:500],
+                starts_at=now,
+                ends_at=now + policy.ban_duration(prior),
+                flagged_for_permanent=prior + 1 >= policy.permanent_flag_bans,
+                evidence_request_ids=evidence,
+            )
+            return await self._save(session, row)
 
     async def impose_manual(
         self,
@@ -156,7 +182,8 @@ class BanService:
             ends_at=ends_at,
             created_by=created_by,
         )
-        return await self._save(row)
+        async with self._database.session() as session:
+            return await self._save(session, row)
 
     async def lift(self, ban_id: UUID) -> None:
         async with self._database.session() as session:
@@ -200,10 +227,10 @@ class BanService:
             pipe.incr(self._version_key())
             await pipe.execute()
 
-    async def _save(self, row: Ban) -> ActiveBan:
-        async with self._database.session() as session:
-            session.add(row)
-            await session.commit()
+    async def _save(self, session: AsyncSession, row: Ban) -> ActiveBan:
+        """Commit a new ban in the caller's transaction, then mirror it to Redis."""
+        session.add(row)
+        await session.commit()
         ban = self._active(row)
         async with self._store.client.pipeline(transaction=True) as pipe:
             pipe.hset(self._key(), str(ban.id), ban.model_dump_json())
