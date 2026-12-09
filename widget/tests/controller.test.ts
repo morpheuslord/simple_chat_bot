@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { FakeServer, buildHarness, jsonResponse, settle } from "./support";
+import { FakeServer, type Harness, buildHarness, jsonResponse, settle } from "./support";
 
 const reply = (text: string, extra: Record<string, unknown> = {}) =>
   jsonResponse({ reply: text, label: "answered", images: [], messages_left: 8, notice: null, ...extra });
@@ -68,12 +68,20 @@ describe("verification", () => {
     expect(h.host.querySelector<HTMLTextAreaElement>("textarea")?.disabled).toBe(false);
   });
 
-  it("asks for a reload when the page ticket is stale", async () => {
+  it("reloads itself once when the page ticket is stale, then asks for a reload", async () => {
     const server = new FakeServer();
     server.challengeHandler = () => err("reverify", 401);
-    const h = buildHarness({ server });
+    const first = buildHarness({ server });
     await settle();
-    expect(h.texts().at(-1)).toMatch(/reload/i);
+    expect(first.reload).toHaveBeenCalledTimes(1);
+    expect(first.texts()).toEqual(["Hello there"]);
+    expect(first.host.querySelector(".scb-status")?.textContent).toMatch(/reconnecting/i);
+    expect(first.host.querySelector(".scb-busy")).not.toBeNull();
+    // The reloaded page is refused too: no second reload, a clear message instead.
+    const second = buildHarness({ server });
+    await settle();
+    expect(second.reload).not.toHaveBeenCalled();
+    expect(second.texts().at(-1)).toMatch(/reload/i);
   });
 
   it("applies blocked from the challenge step", async () => {
@@ -91,6 +99,125 @@ describe("verification", () => {
     h.panel.open();
     await settle();
     expect(h.server.count("/v1/session/challenge")).toBe(1);
+  });
+});
+
+describe("long conversations", () => {
+  it("each answer keeps the session alive past the first idle window", async () => {
+    const h = buildHarness();
+    await settle();
+    for (let i = 0; i < 4; i += 1) {
+      h.clock.now += 500_000;
+      await h.send(`q${i}`);
+    }
+    expect(h.server.count("/v1/session/challenge")).toBe(1);
+    const chats = h.server.calls.filter((c) => c.path === "/v1/chat");
+    expect(chats.map((c) => c.headers["X-Seq"])).toEqual(["1", "2", "3", "4"]);
+    expect(h.session.current()?.expires_at).toBe(h.clock.now + 600_000);
+  });
+
+  it("a failed answer does not keep the session alive", async () => {
+    const h = buildHarness();
+    await settle();
+    h.server.queueChat(() => err("unavailable", 503));
+    h.clock.now += 500_000;
+    await h.send("x");
+    h.clock.now += 200_000;
+    expect(h.session.current()).toBeNull();
+  });
+
+  it("an idle visitor is verified again without a reload", async () => {
+    const h = buildHarness();
+    await settle();
+    h.clock.now += 601_000;
+    await h.send("back again");
+    expect(h.server.count("/v1/session/challenge")).toBe(2);
+    expect(h.reload).not.toHaveBeenCalled();
+    expect(h.texts().at(-1)).toBe("Sure.");
+  });
+});
+
+describe("reconnecting after the page ticket expires", () => {
+  const expireTicket = async (h: Harness): Promise<void> => {
+    h.server.queueChat(() => err("reverify", 401));
+    h.server.challengeHandler = () => err("reverify", 401);
+    await h.send("two");
+  };
+  const ticketOk = (server: FakeServer): void => {
+    server.challengeHandler = () => jsonResponse({ challenge_id: "c2", nonce: "nonce-2", action: "chat" });
+  };
+
+  it("reloads in place, keeps the transcript and sends the waiting message", async () => {
+    const first = buildHarness();
+    await settle();
+    await first.send("one");
+    await expireTicket(first);
+    expect(first.reload).toHaveBeenCalledTimes(1);
+    expect(first.texts().some((t) => /expired|reload/i.test(t))).toBe(false);
+    expect(first.host.querySelector(".scb-status")?.textContent).toMatch(/reconnecting/i);
+
+    ticketOk(first.server);
+    const second = buildHarness({ server: first.server });
+    await settle();
+    expect(second.texts()).toEqual(["Hello there", "one", "Sure.", "two", "Sure."]);
+    const chats = first.server.calls.filter((c) => c.path === "/v1/chat");
+    expect(chats.map((c) => c.body.message)).toEqual(["one", "two", "two"]);
+    expect(chats.at(-1)?.headers["X-Seq"]).toBe("1");
+    expect(second.reload).not.toHaveBeenCalled();
+    expect(second.host.querySelector(".scb-status")?.textContent ?? "").toBe("");
+  });
+
+  it("reopens the bubble after the reload", async () => {
+    const first = buildHarness({ mode: "bubble" });
+    first.panel.open();
+    await settle();
+    await expireTicket(first);
+    ticketOk(first.server);
+    const second = buildHarness({ mode: "bubble", server: first.server });
+    await settle();
+    expect(second.panel.isOpen()).toBe(true);
+    expect(second.texts().at(-1)).toBe("Sure.");
+  });
+
+  it("a reload while only opening the chat resends nothing", async () => {
+    const server = new FakeServer();
+    server.challengeHandler = () => err("reverify", 401);
+    const first = buildHarness({ server });
+    await settle();
+    expect(first.reload).toHaveBeenCalledTimes(1);
+    ticketOk(server);
+    const second = buildHarness({ server });
+    await settle();
+    expect(server.count("/v1/chat")).toBe(0);
+    expect(second.session.current()?.session_key).toBe("key-1");
+  });
+
+  it("can reload again later once the new page has verified", async () => {
+    const first = buildHarness();
+    await settle();
+    await expireTicket(first);
+    ticketOk(first.server);
+    const second = buildHarness({ server: first.server });
+    await settle();
+    await expireTicket(second);
+    expect(second.reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("without storage it never reloads and says to reload instead", async () => {
+    const h = buildHarness({ storage: null });
+    await settle();
+    await expireTicket(h);
+    expect(h.reload).not.toHaveBeenCalled();
+    expect(h.texts().at(-1)).toMatch(/reload/i);
+    expect(h.texts().filter((t) => t === "two")).toHaveLength(1);
+  });
+
+  it("ignores a garbled reconnect note", async () => {
+    window.sessionStorage.setItem("scb:reconnect:b_test", "{nope");
+    const h = buildHarness();
+    await settle();
+    expect(h.server.count("/v1/chat")).toBe(0);
+    expect(window.sessionStorage.getItem("scb:reconnect:b_test")).toBeNull();
   });
 });
 

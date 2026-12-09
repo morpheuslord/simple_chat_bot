@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import uuid
 from datetime import timedelta
@@ -64,6 +65,33 @@ class TestEscalation:
         assert [r.flagged_for_permanent for r in rows] == [False, False, True, True]
         assert all(r.ip_hash == visitor.ip_hash for r in rows)
         assert all(str(r.network) == "198.51.100.20/32" for r in rows)
+
+    async def test_parallel_impositions_share_one_ban(
+        self, bans: BanService, database: Database
+    ) -> None:
+        visitor = ident("198.51.100.25")
+        results = await asyncio.gather(*(bans.impose_temporary(visitor, "x") for _ in range(10)))
+        assert len({ban.id for ban in results}) == 1
+        async with database.session() as session:
+            rows = list(await session.scalars(select(Ban)))
+        assert len(rows) == 1 and not rows[0].flagged_for_permanent
+        assert await bans.check(visitor, None) == results[0]
+
+    async def test_lifted_ban_does_not_stop_a_new_one(self, bans: BanService) -> None:
+        visitor = ident("198.51.100.26")
+        first = await bans.impose_temporary(visitor, "x")
+        await bans.lift(first.id)
+        second = await bans.impose_temporary(visitor, "x")
+        assert second.id != first.id
+        assert await bans.check(visitor, None) == second
+
+    async def test_running_ban_is_returned_not_stacked(
+        self, bans: BanService, clock: FrozenClock
+    ) -> None:
+        visitor = ident("198.51.100.27")
+        first = await bans.impose_temporary(visitor, "x")
+        clock.advance(timedelta(minutes=30))
+        assert await bans.impose_temporary(visitor, "y") == first
 
     async def test_old_bans_fall_out_of_the_window(
         self, bans: BanService, clock: FrozenClock

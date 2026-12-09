@@ -53,7 +53,15 @@ export interface SessionState {
   session_key: string;
   seq: number;
   expires_at: number;
+  // The server's idle window; every answered message starts it again.
+  idle_ms: number;
   messages_left: number;
+}
+
+// Left in storage when the widget reloads its own page for a fresh ticket.
+export interface ReconnectNote {
+  // A message the visitor sent that still has to go out after the reload.
+  pending: string | null;
 }
 
 export type Role = "user" | "bot" | "system";

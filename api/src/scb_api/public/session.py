@@ -24,6 +24,8 @@ if TYPE_CHECKING:
     from scb_api.public.gateway import PublicGateway
     from scb_api.security.sessions import SessionService
     from scb_api.security.turnstile import TurnstileVerifier
+    from scb_core.abuse.guard import Standing
+    from scb_core.abuse.identity import ClientIdentity
     from scb_core.bots import BotRepository, BotView
     from scb_core.crypto import SignedTokenCodec
 
@@ -70,7 +72,7 @@ class SessionController:
         if ticket.ip_hash != identity.ip_hash:
             raise GatewayRejection(ErrorCode.REVERIFY, "ticket-ip-changed")
 
-        bot = await self._usable_bot(ticket.bot_id, ticket.parent_origin)
+        bot, standing = await self._usable_bot(identity, ticket.bot_id, ticket.parent_origin)
         await self._gateway.limit(
             "challenge",
             identity,
@@ -104,7 +106,7 @@ class SessionController:
             raise GatewayRejection(ErrorCode.REVERIFY, "challenge-expired")
         if pending.ip_hash != identity.ip_hash:
             raise GatewayRejection(ErrorCode.REVERIFY, "challenge-ip-changed")
-        bot = await self._usable_bot(pending.bot_id, pending.parent_origin)
+        bot, _ = await self._usable_bot(identity, pending.bot_id, pending.parent_origin)
         if pending.ua_hash != identity.ua_hash:
             raise GatewayRejection(
                 ErrorCode.REVERIFY,
@@ -152,12 +154,16 @@ class SessionController:
             messages_left=session.messages_left,
         )
 
-    async def _usable_bot(self, public_id: str, parent_origin: str) -> BotView:
-        """The bot, if it is still enabled and still allows the parent page."""
+    async def _usable_bot(
+        self, identity: ClientIdentity, public_id: str, parent_origin: str
+    ) -> tuple[BotView, Standing]:
+        """The bot, if it is still enabled, still allows the parent page and
+        the visitor is not banned from it; plus the visitor's standing with it."""
         bot = await self._bots.get_public(public_id)
         if bot is None or not bot.enabled:
             raise GatewayRejection(ErrorCode.UNAVAILABLE, "bot-unavailable")
+        standing = await self._gateway.admit(identity, bot)
         origins = OriginPolicy(bot.allowed_origins, self._allow_http_localhost)
         if not origins.allows(parent_origin):
             raise GatewayRejection(ErrorCode.UNAVAILABLE, "origin-removed", bot=bot)
-        return bot
+        return bot, standing

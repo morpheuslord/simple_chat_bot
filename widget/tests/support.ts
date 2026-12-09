@@ -101,6 +101,8 @@ export interface Harness {
   timers: (() => void)[];
   turnstile: ReturnType<typeof installTurnstile>;
   clock: { now: number };
+  // Stands in for location.reload(); the next buildHarness plays the new page.
+  reload: ReturnType<typeof vi.fn>;
   send(text: string): Promise<void>;
   texts(): string[];
 }
@@ -112,6 +114,7 @@ export function buildHarness(
     server?: FakeServer;
     turnstile?: "pass" | "fail";
     clock?: { now: number };
+    storage?: Storage | null;
   } = {},
 ): Harness {
   const server = opts.server ?? new FakeServer();
@@ -119,7 +122,9 @@ export function buildHarness(
   const clock = opts.clock ?? { now: 1_000_000 };
   const timers: (() => void)[] = [];
   const turnstile = installTurnstile(opts.turnstile ?? "pass");
-  const session = new SessionManager(config.bot_id, window.sessionStorage, () => clock.now);
+  const reload = vi.fn();
+  const storage = opts.storage === undefined ? window.sessionStorage : opts.storage;
+  const session = new SessionManager(config.bot_id, storage, () => clock.now);
   document.body.replaceChildren();
   const host = document.body.appendChild(document.createElement("div"));
   const controller = new ChatController(
@@ -129,6 +134,7 @@ export function buildHarness(
     new TurnstileGate(config.turnstile_site_key, document),
     new HostBridge(null),
     { set: (fn) => timers.push(fn) },
+    reload,
   );
   const panel = new ChatPanel(host, config, opts.mode ?? "panel", {
     onSend: (text) => void controller.handleSend(text),
@@ -146,6 +152,7 @@ export function buildHarness(
     timers,
     turnstile,
     clock,
+    reload,
     send: (text) => controller.handleSend(text),
     texts: () => Array.from(host.querySelectorAll(".scb-msg")).map((m) => m.textContent ?? ""),
   };
