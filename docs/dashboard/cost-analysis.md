@@ -25,10 +25,10 @@ Group by **bot**, **day**, **stage**, **model** or **outcome** (`answered`, `ref
 | Abuse share | Fraction of spend that went on abusive or injection traffic |
 | Spend vs cap | Today's spend against each bot's daily cap |
 | Top costly sessions | The most expensive sessions |
-| Unpriced models | Models used with no price row. Their cost shows as 0 |
+| Unpriced models | Models used that have no row in the price table. A model in the built-in catalog is still costed. A custom or local model with no row shows 0 |
 
-!!! warning "Price every model"
-    A model without a price shows `0` cost and cannot trigger a spend cap. The page lists such models under *unpriced models*. Fix them on [Providers and pricing](providers.md).
+!!! warning "Price every custom or local model"
+    A model that is neither in the price table nor in the built-in `genai-prices` catalog shows `0` cost and cannot trigger a spend cap. The page lists models without a table row under *unpriced models*. Fix them on [Providers and pricing](providers.md).
 
 ### Reading the numbers
 
@@ -38,7 +38,7 @@ Group by **bot**, **day**, **stage**, **model** or **outcome** (`answered`, `ref
 
 ## Calculator
 
-Estimates cost from assumptions, for one or several model setups at once.
+Estimates cost from assumptions, for one or several model setups at once. It is the pipeline's own `scb_core.pipeline.CostCalculator`, priced from the same price table (plus the `genai-prices` catalog) the pipeline uses to record spend, so the estimate and the recorded cost use the same prices.
 
 ### Inputs
 
@@ -48,16 +48,16 @@ Estimates cost from assumptions, for one or several model setups at once.
 | Messages per conversation | 1 to 100 |
 | Outcome mix | Fractions that sum to 1: answered, refused, pleasantry, blocked |
 | Setups | 1 to 6. The first is "current". Each picks an answer and judge model (or none for a stage) |
-| Stage tokens | Average input, output, cache-read tokens and model requests per stage. Typed in, or loaded from real traffic or test runs |
+| Stage tokens | Average input, output and cache-read tokens **per model request**, and model requests per stage run (1 unless output retries are on). Typed in, or loaded from real traffic or test runs |
 | Daily cap (optional) | To compute how many conversations fit |
 
-Token averages come from **traffic** when there are at least 50 samples for a stage, otherwise from **test runs**, otherwise you type them.
+Token averages come from **traffic** when there are at least 50 samples for a stage, otherwise from **test runs**, otherwise you type them. Only stage rows that made a model request count, and tokens are divided by the requests behind them. A setup that names a provider that does not exist is refused with `422`.
 
 ### Outputs
 
 Per setup: cost per message, per conversation, per day and per month (30 days), a per-stage breakdown with shares, conversations per day that fit under the cap, and any unpriced models.
 
-`blocked` and `pleasantry` messages cost nothing. `answered` and `refused` messages reach the model.
+`blocked` and `pleasantry` messages cost nothing. `answered` and `refused` messages make the answer call. The judge runs only for `answered` messages, and the calculator assumes it runs on every one of them, so the judge share it shows is an upper bound: in practice the judge only reviews flagged answers. A stage a setup leaves empty is skipped. Cost per stage run is the cost of one request times the stage's requests per run.
 
 ### Worked example 1: a modest sales site
 
@@ -69,46 +69,46 @@ Assumptions (prices are **examples only**, not current list prices):
 | Messages per conversation | 4, so 1,200 messages a day |
 | Mix | 65% answered, 10% refused, 15% pleasantry, 10% blocked |
 | Setup A, answer and judge | $0.15 per million input, $0.60 per million output |
-| Answer stage averages | 1,800 input tokens, 150 output tokens |
-| Judge stage averages | 100 input, 4 output per model-reaching message (the judge runs on roughly 10% of answered messages with about 1,000 input tokens) |
+| Answer stage averages | 1,800 input tokens, 150 output tokens, 1 request |
+| Judge stage averages | 1,000 input tokens, 40 output tokens, 1 request |
 | Daily cap | $2.00 |
 
-Messages that reach the model: `1,200 x (65% + 10%) = 900` a day.
+The answer call runs for answered and refused messages (75% of messages). The judge runs for answered messages only (65%).
 
-| Stage | Calculation | Cost per message reaching the model |
-|---|---|---:|
-| Answer | 1,800 x 0.15 / 1,000,000 + 150 x 0.60 / 1,000,000 | $0.000360 |
-| Judge | 100 x 0.15 / 1,000,000 + 4 x 0.60 / 1,000,000 | $0.000017 |
-| Total | | $0.000377 |
+| Stage | Cost of one run | Runs per message | Cost per message |
+|---|---:|---:|---:|
+| Answer | 1,800 x 0.15 / 1,000,000 + 150 x 0.60 / 1,000,000 = $0.000360 | 0.75 | $0.000270 |
+| Judge | 1,000 x 0.15 / 1,000,000 + 40 x 0.60 / 1,000,000 = $0.000174 | 0.65 | $0.000113 |
+| Total | | | $0.000383 |
 
 | Result | Value |
 |---|---:|
-| Cost per day | 900 x 0.000377 = **$0.34** |
-| Cost per message (all 1,200) | $0.00028 |
-| Cost per conversation | $0.0011 |
-| Cost per month (30 days) | **$10.19** |
-| Conversations per day at the $2.00 cap | about **1,766** |
+| Cost per message (all 1,200) | $0.000383 |
+| Cost per conversation | $0.0015 |
+| Cost per day | 1,200 x 0.000383 = **$0.46** |
+| Cost per month (30 days) | **$13.79** |
+| Conversations per day at the $2.00 cap | about **1,305** |
 
-The cap is comfortable. A single bad day with ten times the traffic would still be under it.
+The cap is comfortable. A single bad day with three times the traffic would still be under it.
 
 ### Worked example 2: comparing three setups
 
 Same traffic, same token averages. Only the models change.
 
-| Setup | Answer and judge model prices (in / out per million) | Cost per message reaching model | Per day | Per month | Conversations per day at $2.00 cap |
+| Setup | Answer and judge model prices (in / out per million) | Cost per message | Per day | Per month | Conversations per day at $2.00 cap |
 |---|---|---:|---:|---:|---:|
-| A: current | $0.15 / $0.60 | $0.000377 | $0.34 | $10.19 | about 1,766 |
-| B: cheaper | $0.10 / $0.40 | $0.000252 | $0.23 | $6.79 | about 2,650 |
-| C: premium | $3.00 / $15.00 | $0.00801 | $7.21 | $216.27 | about 83 |
+| A: current | $0.15 / $0.60 | $0.000383 | $0.46 | $13.79 | about 1,305 |
+| B: cheaper | $0.10 / $0.40 | $0.000255 | $0.31 | $9.19 | about 1,958 |
+| C: premium | $3.00 / $15.00 | $0.008078 | $9.69 | $290.79 | about 62 |
 
-Reading it: setup C costs about 20 times more than A. If A passes your [test set](test-sets.md) with the same pass rate as C, choose A. If B passes too, choose B.
+Reading it: setup C costs about 21 times more than A. If A passes your [test set](test-sets.md) with the same pass rate as C, choose A. If B passes too, choose B.
 
 ```mermaid
 xychart-beta
     title "Estimated cost per month, same traffic (USD)"
     x-axis ["A current", "B cheaper", "C premium"]
-    y-axis "USD per month" 0 --> 250
-    bar [10.19, 6.79, 216.27]
+    y-axis "USD per month" 0 --> 300
+    bar [13.79, 9.19, 290.79]
 ```
 
 ### Worked example 3: what an attack costs
