@@ -8,31 +8,33 @@ flowchart LR
     MF --> OA["OpenAIResponsesModel"]
     MF --> AN["AnthropicModel"]
     MF --> GO["GoogleModel"]
-    MF --> GR["Groq model"]
-    MF --> MI["Mistral model"]
-    MF --> BE["Bedrock model"]
-    MF --> OC["OpenAI-compatible model<br/>Ollama, vLLM, OpenRouter, custom"]
+    MF --> GR["GroqModel"]
+    MF --> MI["MistralModel"]
+    MF --> OR["OpenRouterModel"]
+    MF --> BE["BedrockConverseModel"]
+    MF --> OL["OllamaModel"]
+    MF --> OC["OpenAIChatModel<br/>custom OpenAI-compatible endpoints"]
     OA --> P1["OpenAI Responses API"]
     AN --> P2["Anthropic Messages API"]
     GO --> P3["Gemini API"]
-    OC --> P4["Chat Completions style endpoint"]
+    OC --> P4["Chat Completions style endpoint<br/>vLLM, LM Studio, LiteLLM"]
 ```
 
 | Page | Contents |
 |---|---|
 | [Provider reference](reference.md) | Each supported provider, what you enter, notes |
-| [Thinking off](thinking-off.md) | How reasoning is disabled per provider, and why |
+| [Thinking off](thinking-off.md) | The settings that turn reasoning off, and the models that are refused |
 | [Pricing table](pricing.md) | How prices are stored and used |
 | [Choosing cheap models](choosing-models.md) | How to pick models, with a method |
 
 ## Design rules
 
-- **Native APIs first.** The generic OpenAI-compatible class is used only where Pydantic AI has no native class (Ollama, vLLM, custom endpoints).
+- **Native APIs first.** Each provider kind maps to its own Pydantic AI model class. The generic OpenAI-compatible class is used only for the `openai_compatible` kind (vLLM, LM Studio, LiteLLM and other custom endpoints).
 - **Only function tools and `ToolOutput`.** Provider-only built-in tools are avoided, so behaviour is the same on every provider.
 - **Optional fallback model** per bot, using Pydantic AI's `FallbackModel`. SDK-level retries are set to 0 when a fallback is configured.
 - **Provider failure shows the `unavailable` message** and adds no score. It is not the visitor's fault.
 - **Credentials are sealed** with AES-256-GCM in Postgres and never leave the server.
-- **Pydantic AI is pinned** to an exact version. Upgrades go through CI.
+- **Pydantic AI is pinned** to the exact version `2.80.0`. Upgrades go through CI.
 
 ## Embeddings are local
 
