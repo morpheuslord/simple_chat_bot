@@ -24,8 +24,9 @@ server logs a warning once. Every login and `/auth/me` response has
 | `__Host-scb_session` / `scb_session` | HttpOnly, SameSite=Strict, 12 h absolute | the signed-in session |
 | `__Host-scb_csrf` / `scb_csrf` | SameSite=Strict, readable by JS | CSRF token (also returned in JSON) |
 
-The UI should not hard-code the names: read the CSRF token from the JSON
-(`csrf_token` in `/auth/me` and the TOTP response) and send it as the header.
+The CSRF token is also in the JSON of `POST /auth/login`, `POST /auth/totp/verify` and
+`GET /auth/me` (`csrf_token`); read it from the cookie or from there, and send it as the
+header. The cost calculator is computed server-side (`POST /cost/calculator`).
 
 **CSRF (double submit).** Every `POST`, `PUT`, `PATCH`, `DELETE` must send header
 `X-CSRF-Token: <value of the __Host-scb_csrf cookie>`. The server checks the header
@@ -419,7 +420,7 @@ type TestRunResult = { id: UUID; test_case_id: UUID | null; question: string; re
 | PATCH / DELETE | `/test-cases/{id}` | partial update / delete |
 | POST | `/test-sets/{id}/runs` | `{ overrides?: Overrides }` -> `202 TestRun`; runs in the background; stops early if the test cap is reached (status `failed`, partial results kept) |
 | GET | `/test-runs` | filters `test_set_id`, `bot_id`; `Page<TestRun>` |
-| GET | `/test-runs/{id}` | `TestRun & { results: TestRunResult[] }` (poll while `queued`/`running`) |
+| GET | `/test-runs/{id}` | `TestRun & { results: TestRunResult[] }`. Poll every 2-3 s while `queued`/`running` with `?include_results=false` (a single cheap row, `results: []`); fetch once with results when `done`. |
 | POST | `/test-runs/{id}/cancel` | `TestRun` |
 
 ## 12. Cost analysis
