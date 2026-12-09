@@ -37,7 +37,9 @@ class ImageExtractor:
                 drafts.append(draft)
         return drafts
 
-    def from_upload(self, data: bytes, mime: str, text: str, chunks: list[ChunkDraft]) -> ImageDraft:
+    def from_upload(
+        self, data: bytes, mime: str, text: str, chunks: list[ChunkDraft]
+    ) -> ImageDraft:
         """An uploaded image is itself a knowledge image; its OCR text is the document text."""
         return ImageDraft(
             data=data,
@@ -97,7 +99,9 @@ class ImageExtractor:
         for chunk, (start, end) in zip(chunked.chunks, chunked.spans, strict=True):
             if page is not None and chunk.location.page not in (None, page):
                 continue
-            distance = 0 if start <= position <= end else min(abs(start - position), abs(end - position))
+            distance = (
+                0 if start <= position <= end else min(abs(start - position), abs(end - position))
+            )
             scored.append((distance, chunk.ordinal))
         scored.sort()
         return sorted(ordinal for _, ordinal in scored[: self.LINKS_PER_IMAGE])

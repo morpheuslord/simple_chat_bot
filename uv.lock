@@ -2275,6 +2275,7 @@ dependencies = [
 [package.dev-dependencies]
 dev = [
     { name = "python-pptx" },
+    { name = "types-openpyxl" },
 ]
 
 [package.metadata]
@@ -2291,7 +2292,10 @@ requires-dist = [
 ]
 
 [package.metadata.requires-dev]
-dev = [{ name = "python-pptx", specifier = ">=1.0.2" }]
+dev = [
+    { name = "python-pptx", specifier = ">=1.0.2" },
+    { name = "types-openpyxl", specifier = ">=3.1.5.20261204" },
+]
 
 [[package]]
 name = "scikit-learn"
@@ -2813,6 +2817,15 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/03/51/d33db42cc72ffd8c30777547b42d01f0cbf9d95a770457698d0174b3ed71/typer-0.27.3.tar.gz", hash = "sha256:d0396f770a560ab1b0a8504e13b5f254b728cedb05c61cf0359e944e50ce8901", size = 205303, upload-time = "2026-10-06T17:24:16.61Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/07/ea/2e31b67051e91a133189e9c000c222502ddc6969856416de0d095de4c0b0/typer-0.27.3-py3-none-any.whl", hash = "sha256:e50022f28b82a86313e54501317a1db64bf8f8d036ff8cfe5ca7e47675454aff", size = 123312, upload-time = "2026-10-06T17:24:15.054Z" },
+]
+
+[[package]]
+name = "types-openpyxl"
+version = "3.1.5.20261204"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/1d/aa/8c343b5712a76f89ac4384d8407ddeb3d737a7f35de0dd580c517e218bd3/types_openpyxl-3.1.5.20261204.tar.gz", hash = "sha256:bbfeee95a1bf41b3a6264f6a3ad8a1746f5094452e9cf0be7edb120a902d104d", size = 102352, upload-time = "2026-12-04T02:38:21.621Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/93/12/25f5ae886d9c372783bbe1234ac0f8326d17038d2093f6ebc2f84462f7da/types_openpyxl-3.1.5.20261204-py3-none-any.whl", hash = "sha256:abad76f2b02bcef41d978cf148d3d09c9c20311a7a9dc8aaf49c0b2da1b58a8d", size = 166037, upload-time = "2026-12-04T02:38:20.507Z" },
 ]
 
 [[package]]

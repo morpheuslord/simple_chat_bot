@@ -1,7 +1,6 @@
 import time
 
 import pytest
-
 from scb_core.screening import SensitivityScanner
 
 

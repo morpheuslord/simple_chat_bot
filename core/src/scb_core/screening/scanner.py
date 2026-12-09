@@ -114,7 +114,9 @@ class SensitivityScanner:
         self._max_chars = max_chars or self.MAX_CHARS
         self._rules = [
             self._build("secret", name, rx, cs) for name, rx, cs in self._SECRET_RULES
-        ] + [self._build("vulnerability", name, rx, cs) for name, rx, cs in self._VULNERABILITY_RULES]
+        ] + [
+            self._build("vulnerability", name, rx, cs) for name, rx, cs in self._VULNERABILITY_RULES
+        ]
 
     @staticmethod
     def _build(kind: str, name: str, rx: str, case_sensitive: bool) -> _Rule:

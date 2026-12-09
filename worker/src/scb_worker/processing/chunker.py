@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from docling.chunking import HybridChunker
+from docling_core.transforms.chunker.hierarchical_chunker import DocChunk
 from docling_core.transforms.chunker.tokenizer.huggingface import HuggingFaceTokenizer
 from docling_core.types.doc import DoclingDocument
 from pydantic import BaseModel, Field
@@ -21,7 +22,9 @@ class ChunkedDocument(BaseModel):
 class KnowledgeChunker:
     """Splits a DoclingDocument into chunks that fit the embedding model."""
 
-    def __init__(self, max_tokens: int = 512, model_name: str = KnowledgeEmbedder.MODEL_NAME) -> None:
+    def __init__(
+        self, max_tokens: int = 512, model_name: str = KnowledgeEmbedder.MODEL_NAME
+    ) -> None:
         self._max_tokens = max_tokens
         self._model_name = model_name
         self._chunker: HybridChunker | None = None
@@ -46,11 +49,11 @@ class KnowledgeChunker:
 
     def chunk(self, document: DoclingDocument) -> ChunkedDocument:
         chunker = self._get_chunker()
-        order = {
-            item.self_ref: index for index, (item, _) in enumerate(document.iterate_items())
-        }
+        order = {item.self_ref: index for index, (item, _) in enumerate(document.iterate_items())}
         result = ChunkedDocument()
         for raw in chunker.chunk(dl_doc=document):
+            if not isinstance(raw, DocChunk):
+                continue
             headings = list(raw.meta.headings or [])
             # A heading with no body (common in OCR output) is still worth keeping.
             text = raw.text.strip() or " ".join(headings)

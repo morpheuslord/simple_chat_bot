@@ -133,7 +133,10 @@ class SourceProcessor:
             image.nearby_chunk_ordinals = [o + offset for o in image.nearby_chunk_ordinals]
             target.images.append(image)
         for hint in part.topic_hints:
-            if hint not in target.topic_hints and len(target.topic_hints) < SourceProcessor.MAX_TOPIC_HINTS:
+            if (
+                hint not in target.topic_hints
+                and len(target.topic_hints) < SourceProcessor.MAX_TOPIC_HINTS
+            ):
                 target.topic_hints.append(hint)
 
     # Screening
@@ -162,4 +165,3 @@ class SourceProcessor:
     async def _announce(on_stage: StageCallback | None, stage: str) -> None:
         if on_stage is not None:
             await on_stage(stage)
-
