@@ -13,6 +13,7 @@ from scb_api.admin.services.identity import AdminIpHasher, SqlAuditSink
 from scb_core.abuse import IdentityResolver
 from scb_core.crypto import DecryptionError
 from scb_core.db.models import Admin, AdminSession, RequestRecord
+from scb_core.redis_store import RedisStore
 from sqlalchemy import select
 
 from .conftest import RealHarness
@@ -21,21 +22,22 @@ EMAIL = "owner@example.com"
 PASSWORD = "correct horse battery staple"
 
 
-async def test_full_login_and_session_in_the_database(real: RealHarness):
+async def test_full_login_and_session_in_the_database(real: RealHarness) -> None:
     await real.add_admin()
     await real.sign_in()
     assert (await real.get("/auth/me")).json()["admin"]["email"] == EMAIL
     async with real.database.session() as s:
         sessions = list(await s.scalars(select(AdminSession)))
     assert len(sessions) == 1
-    token = real.client.cookies["__Host-scb_session"]  # type: ignore[union-attr]
+    assert real.client is not None
+    token = real.client.cookies["__Host-scb_session"]
     assert token not in sessions[0].token_hash and len(sessions[0].token_hash) == 64
     assert (await real.post("/auth/logout")).status_code == 204
     async with real.database.session() as s:
         assert not list(await s.scalars(select(AdminSession)))
 
 
-async def test_totp_seed_is_sealed_and_bound_to_its_admin(real: RealHarness):
+async def test_totp_seed_is_sealed_and_bound_to_its_admin(real: RealHarness) -> None:
     rec = await real.add_admin(totp=False)
     r = await real.post("/auth/login", json={"email": EMAIL, "password": PASSWORD})
     real.csrf = r.json()["csrf_token"]
@@ -43,20 +45,24 @@ async def test_totp_seed_is_sealed_and_bound_to_its_admin(real: RealHarness):
     ok = await real.post("/auth/totp/verify", json={"code": real.fresh_code(secret)})
     assert ok.status_code == 200
     async with real.database.session() as s:
-        stored = (await s.get(Admin, rec.id)).totp_secret  # type: ignore[union-attr]
+        admin_row = await s.get(Admin, rec.id)
+    assert admin_row is not None
+    stored = admin_row.totp_secret
     assert stored and secret.encode() not in stored
-    assert real.sealer.open(stored, b"admins.totp:" + str(rec.id).encode()).decode() == secret  # type: ignore[union-attr]
+    assert real.sealer.open(stored, b"admins.totp:" + str(rec.id).encode()).decode() == secret
     with pytest.raises(DecryptionError):
-        real.sealer.open(stored, b"admins.totp:" + str(uuid4()).encode())  # type: ignore[union-attr]
+        real.sealer.open(stored, b"admins.totp:" + str(uuid4()).encode())
     with pytest.raises(DecryptionError):
-        real.sealer.open(stored)  # type: ignore[union-attr]
+        real.sealer.open(stored)
 
 
-async def test_a_sealed_seed_copied_to_another_admin_does_not_work(real: RealHarness):
+async def test_a_sealed_seed_copied_to_another_admin_does_not_work(real: RealHarness) -> None:
     a = await real.add_admin()
     b = await real.directory.create("other@example.com", real.hasher.hash(PASSWORD))
     async with real.database.session() as s:
-        seed = (await s.get(Admin, a.id)).totp_secret  # type: ignore[union-attr]
+        admin_row = await s.get(Admin, a.id)
+    assert admin_row is not None
+    seed = admin_row.totp_secret
     await real.directory.set_totp_secret(b.id, seed)
     r = await real.post("/auth/login", json={"email": "other@example.com", "password": PASSWORD})
     real.csrf = r.json()["csrf_token"]
@@ -64,7 +70,7 @@ async def test_a_sealed_seed_copied_to_another_admin_does_not_work(real: RealHar
     assert resp.status_code == 500  # sealed to a different row; never accepted
 
 
-async def test_login_throttle_lives_in_redis(real: RealHarness, redis_store):
+async def test_login_throttle_lives_in_redis(real: RealHarness, redis_store: RedisStore) -> None:
     await real.add_admin()
     for _ in range(5):
         await real.post("/auth/login", json={"email": EMAIL, "password": "wrong-wrong-wrong"})
@@ -75,21 +81,23 @@ async def test_login_throttle_lives_in_redis(real: RealHarness, redis_store):
     assert not any(EMAIL in k for k in keys)  # emails are hashed, never stored
 
 
-async def test_pending_login_and_replay_marks_expire_in_redis(real: RealHarness, redis_store):
+async def test_pending_login_and_replay_marks_expire_in_redis(
+    real: RealHarness, redis_store: RedisStore
+) -> None:
     await real.add_admin()
     await real.post("/auth/login", json={"email": EMAIL, "password": PASSWORD})
     (key,) = await redis_store.client.keys("scb:admin:pending:*")
     assert 0 < await redis_store.client.ttl(key) <= 300
 
 
-async def test_directory_rules(real: RealHarness):
+async def test_directory_rules(real: RealHarness) -> None:
     await real.add_admin()
     with pytest.raises(Conflict):
         await real.directory.create(EMAIL, "hash")
     assert await real.directory.count() == 1 and await real.directory.count_active() == 1
 
 
-async def test_admin_management_end_to_end(admin: RealHarness):
+async def test_admin_management_end_to_end(admin: RealHarness) -> None:
     r = await admin.post(
         "/admins", json={"email": "two@example.com", "password": "another-long-password"}
     )
@@ -109,7 +117,7 @@ async def test_admin_management_end_to_end(admin: RealHarness):
     assert (await admin.delete(f"/admins/{me}")).status_code == 409
 
 
-async def test_audit_rows_are_security_requests_without_secrets(admin: RealHarness):
+async def test_audit_rows_are_security_requests_without_secrets(admin: RealHarness) -> None:
     await admin.post("/bots", json={"name": "Audited"})
     await admin.post(
         "/providers",
@@ -127,7 +135,7 @@ async def test_audit_rows_are_security_requests_without_secrets(admin: RealHarne
     assert rows[1].details["admin_id"] and rows[1].bot_id is not None
 
 
-async def test_failed_logins_are_audited_without_the_email(real: RealHarness):
+async def test_failed_logins_are_audited_without_the_email(real: RealHarness) -> None:
     await real.add_admin()
     await real.post("/auth/login", json={"email": EMAIL, "password": "wrong-wrong-wrong"})
     async with real.database.session() as s:
@@ -135,7 +143,7 @@ async def test_failed_logins_are_audited_without_the_email(real: RealHarness):
     assert row.event == "admin.auth.login_failed" and EMAIL not in str(row.details)
 
 
-async def test_the_audit_sink_refuses_names_that_do_not_fit(real: RealHarness):
+async def test_the_audit_sink_refuses_names_that_do_not_fit(real: RealHarness) -> None:
     sink = SqlAuditSink(
         real.database,
         AdminIpHasher(IdentityResolver(real.runtime._keys.derive(AdminRuntime.IP_HASH_LABEL))),
@@ -147,7 +155,7 @@ async def test_the_audit_sink_refuses_names_that_do_not_fit(real: RealHarness):
     )
 
 
-def test_every_audit_event_name_fits_the_column():
+def test_every_audit_event_name_fits_the_column() -> None:
     root = Path(__file__).parents[3] / "src" / "scb_api" / "admin"
     names = set()
     for path in root.rglob("*.py"):
@@ -158,7 +166,7 @@ def test_every_audit_event_name_fits_the_column():
     )
 
 
-async def test_ip_hash_matches_the_gateways(real: RealHarness):
+async def test_ip_hash_matches_the_gateways(real: RealHarness) -> None:
     resolver = IdentityResolver(real.runtime._keys.derive(AdminRuntime.IP_HASH_LABEL))
     hasher = AdminIpHasher(resolver)
     visitor = resolver.resolve(["1.2.3.4"])

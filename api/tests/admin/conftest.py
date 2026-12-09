@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from typing import Any
 from unittest.mock import create_autospec
 
@@ -11,6 +12,7 @@ import pytest
 from fastapi import FastAPI
 from pydantic import SecretStr
 from scb_api.admin import AdminAppFactory, AdminConfig, AdminServices, ports
+from scb_api.admin.ports import AdminRecord
 from scb_api.admin.security.passwords import PasswordHasher
 
 from .fakes import (
@@ -67,7 +69,7 @@ class Harness:
             audit_sink=self.audit,
             bots=self.bots,
             knowledge=self.knowledge,  # type: ignore[arg-type]
-            providers=self.providers,  # type: ignore[arg-type]
+            providers=self.providers,
             password_hasher=self.hasher,
             **self.stubs,
         )
@@ -85,7 +87,9 @@ class Harness:
         if self.client:
             await self.client.aclose()
 
-    async def add_admin(self, email: str = EMAIL, password: str = PASSWORD, *, totp: bool = True):
+    async def add_admin(
+        self, email: str = EMAIL, password: str = PASSWORD, *, totp: bool = True
+    ) -> AdminRecord:
         rec = await self.directory.create(email, self.hasher.hash(password))
         if totp:
             await self.directory.set_totp_secret(
@@ -141,14 +145,14 @@ class Harness:
 
 
 @pytest.fixture
-async def harness():
+async def harness() -> AsyncIterator[Harness]:
     h = await Harness().open()
     yield h
     await h.close()
 
 
 @pytest.fixture
-async def signed_in(harness: Harness):
+async def signed_in(harness: Harness) -> Harness:
     await harness.add_admin()
     await harness.sign_in()
     return harness
