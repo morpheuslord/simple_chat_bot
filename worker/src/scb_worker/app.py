@@ -1,0 +1,90 @@
+"""Wires the worker together from environment settings."""
+
+from __future__ import annotations
+
+import logging
+import sys
+from pathlib import Path
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+from scb_core.clock import Clock
+from scb_core.db import Database
+from scb_core.knowledge.embedding import KnowledgeEmbedder
+from scb_core.knowledge.jobs import IngestionQueue
+from scb_core.redis_store import RedisStore
+from scb_core.settings import AppSettings
+
+from scb_worker.ingestion.ingestor import SourceIngestor
+from scb_worker.ingestion.media import MediaStore
+from scb_worker.ingestion.repository import KnowledgeRepository
+from scb_worker.maintenance import Heartbeat, RetentionCleaner, ScheduledTask
+from scb_worker.processing import (
+    KnowledgeChunker,
+    ProcessingLimits,
+    SourceConverter,
+    SourceProcessor,
+)
+from scb_worker.runner import RunnerSettings, WorkerRunner
+
+
+class WorkerSettings(BaseSettings):
+    """Worker-only tunables (environment variables, no prefix)."""
+
+    model_config = SettingsConfigDict(extra="ignore", case_sensitive=False)
+
+    worker_concurrency: int = 1
+    worker_job_timeout_s: float = 1800.0
+    worker_threads: int = 4
+    worker_recrawl_check_s: float = 300.0
+    worker_retention_check_s: float = 3600.0
+
+
+class WorkerApplication:
+    """Builds the runner and its dependencies, and owns their cleanup."""
+
+    def __init__(self, settings: AppSettings, tuning: WorkerSettings | None = None) -> None:
+        self._settings = settings
+        self._tuning = tuning or WorkerSettings()
+        self._database = Database(settings.database_url)
+        self._redis = RedisStore(settings.redis_url)
+        self._clock = Clock()
+
+    def build_runner(self) -> WorkerRunner:
+        tuning, settings = self._tuning, self._settings
+        limits = ProcessingLimits()
+        processor = SourceProcessor(
+            converter=SourceConverter(limits, threads=tuning.worker_threads),
+            chunker=KnowledgeChunker(limits.max_chunk_tokens),
+        )
+        queue = IngestionQueue(self._redis, self._database, self._clock)
+        ingestor = SourceIngestor(
+            KnowledgeRepository(self._database),
+            processor,
+            KnowledgeEmbedder(),
+            MediaStore(Path(settings.media_dir)),
+        )
+        cleaner = RetentionCleaner(self._database, self._clock, settings.retention_days)
+        tasks = [
+            ScheduledTask(
+                "recrawl", tuning.worker_recrawl_check_s, queue.enqueue_recrawl_due, self._redis
+            ),
+            ScheduledTask("retention", tuning.worker_retention_check_s, cleaner.run, self._redis),
+        ]
+        runner_settings = RunnerSettings(
+            concurrency=tuning.worker_concurrency, job_timeout_s=tuning.worker_job_timeout_s
+        )
+        return WorkerRunner(
+            queue, ingestor, Heartbeat(self._redis, self._clock), tasks, runner_settings
+        )
+
+    async def run(self) -> None:
+        logging.basicConfig(
+            level=logging.INFO, stream=sys.stderr, format="%(asctime)s %(levelname)s %(message)s"
+        )
+        runner = self.build_runner()
+        runner.install_signal_handlers()
+        try:
+            await runner.run()
+        finally:
+            await self._redis.close()
+            await self._database.dispose()
