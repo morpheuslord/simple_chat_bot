@@ -188,7 +188,7 @@ class SourceConverter:
             raise UnsupportedFormatError("Tabular files are rendered by TabularRenderer.")
         if fmt is SourceFormat.TXT:
             return self._plain_text(filename, data)
-        return self._run(self._stream_name(fmt), data, filename)
+        return self._run(self._stream_name(fmt, filename), data, filename)
 
     def convert_html(self, html: bytes, url: str) -> DoclingDocument:
         """Convert fetched web page HTML."""
@@ -207,6 +207,10 @@ class SourceConverter:
         except Exception as exc:
             raise self._failure(data, exc) from exc
         if result.status not in {ConversionStatus.SUCCESS, ConversionStatus.PARTIAL_SUCCESS}:
+            if any("max_num_pages" in e.error_message for e in result.errors):
+                raise SourceTooLargeError(
+                    f"The document has more than {self._limits.max_pages} pages."
+                )
             raise self._failure(data, None)
         document = result.document
         document.name = Path(label).name or label
@@ -219,8 +223,10 @@ class SourceConverter:
         return CorruptSourceError("The file could not be converted. It may be damaged.")
 
     @staticmethod
-    def _stream_name(fmt: SourceFormat) -> str:
-        return "source.png" if fmt is SourceFormat.IMAGE else f"source.{fmt.value}"
+    def _stream_name(fmt: SourceFormat, filename: str) -> str:
+        if fmt is SourceFormat.IMAGE:
+            return f"source{Path(filename).suffix.lower()}"
+        return f"source.{fmt.value}"
 
     @staticmethod
     def _plain_text(filename: str, data: bytes) -> DoclingDocument:

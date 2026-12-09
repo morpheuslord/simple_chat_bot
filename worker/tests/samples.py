@@ -36,11 +36,13 @@ class SampleFiles:
         image = Image.open(io.BytesIO(self.text_image(lines))).convert("RGB")
         return self._save(image, fmt)
 
-    def scanned_pdf(self, lines: list[str]) -> bytes:
-        """A PDF that is only a picture of text (no text layer)."""
+    def scanned_pdf(self, lines: list[str], pages: int = 1) -> bytes:
+        """A PDF that is only pictures of text (no text layer)."""
         image = Image.open(io.BytesIO(self.text_image(lines, (1200, 500)))).convert("RGB")
         buffer = io.BytesIO()
-        image.save(buffer, format="PDF", resolution=100.0)
+        image.save(
+            buffer, format="PDF", resolution=100.0, save_all=True, append_images=[image] * (pages - 1)
+        )
         return buffer.getvalue()
 
     def text_pdf(self, lines: list[str]) -> bytes:

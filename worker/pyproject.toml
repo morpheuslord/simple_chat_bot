@@ -5,8 +5,10 @@ requires-python = ">=3.12,<3.14"
 dependencies = [
     "docling==2.157.0",
     "httpx>=0.29.0",
+    "onnxruntime>=1.32.0",
     "openpyxl>=3.1.5",
     "python-docx>=1.2.0",
+    "rapidocr>=3.10.1",
     "scb-core",
     "torchvision>=0.29.2",
     "typer>=0.27.3",

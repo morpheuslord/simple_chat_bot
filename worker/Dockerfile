@@ -1,0 +1,66 @@
+# syntax=docker/dockerfile:1.7
+# Worker image. Build from the repository root:
+#   docker buildx build --platform linux/amd64,linux/arm64 -f worker/Dockerfile .
+# Models are baked in at build time; the container runs offline with a read-only root.
+
+FROM python:3.12-slim AS builder
+
+COPY --from=ghcr.io/astral-sh/uv:0.11.21 /uv /usr/local/bin/uv
+
+ENV UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy \
+    UV_PYTHON_DOWNLOADS=never \
+    UV_PROJECT_ENVIRONMENT=/opt/venv
+
+WORKDIR /src
+
+# Dependencies first, so code changes do not reinstall torch and Docling.
+COPY pyproject.toml uv.lock ./
+COPY core/pyproject.toml core/pyproject.toml
+COPY api/pyproject.toml api/pyproject.toml
+COPY worker/pyproject.toml worker/pyproject.toml
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen --no-dev --no-install-workspace --package scb-worker
+
+COPY core/src core/src
+COPY worker/src worker/src
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen --no-dev --no-editable --package scb-worker
+
+# Download Docling, OCR and embedding models into the image.
+ENV PATH="/opt/venv/bin:$PATH"
+RUN scb-worker download-models --target /opt/models \
+    && find /opt/models -name '*.lock' -delete \
+    && find /opt/models -name '*.pth' -delete
+
+FROM python:3.12-slim AS runtime
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libgl1 libglib2.0-0 \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 10001 scb \
+    && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin scb \
+    && mkdir -p /data/media \
+    && chown 10001:10001 /data/media
+
+COPY --from=builder /opt/venv /opt/venv
+COPY --from=builder /opt/models /opt/models
+
+# Everything written at run time goes to /tmp or /data/media; models are read-only.
+ENV PATH="/opt/venv/bin:$PATH" \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    HOME=/tmp \
+    XDG_CACHE_HOME=/tmp/.cache \
+    MPLCONFIGDIR=/tmp/.mpl \
+    DOCLING_ARTIFACTS_PATH=/opt/models/docling \
+    HF_HOME=/opt/models/huggingface \
+    HF_HUB_OFFLINE=1 \
+    TRANSFORMERS_OFFLINE=1 \
+    OMP_NUM_THREADS=4
+
+USER 10001:10001
+VOLUME ["/data/media"]
+
+ENTRYPOINT ["scb-worker"]
+CMD ["run"]

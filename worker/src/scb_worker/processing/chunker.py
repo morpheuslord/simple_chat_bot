@@ -36,7 +36,9 @@ class KnowledgeChunker:
                 tokenizer=AutoTokenizer.from_pretrained(self._model_name),
                 max_tokens=self._max_tokens,
             )
-            self._chunker = HybridChunker(tokenizer=tokenizer, merge_peers=True)
+            self._chunker = HybridChunker(
+                tokenizer=tokenizer, merge_peers=True, always_emit_headings=True
+            )
         return self._chunker
 
     def count_tokens(self, text: str) -> int:
@@ -49,7 +51,9 @@ class KnowledgeChunker:
         }
         result = ChunkedDocument()
         for raw in chunker.chunk(dl_doc=document):
-            text = raw.text.strip()
+            headings = list(raw.meta.headings or [])
+            # A heading with no body (common in OCR output) is still worth keeping.
+            text = raw.text.strip() or " ".join(headings)
             if not text:
                 continue
             items = raw.meta.doc_items
@@ -59,7 +63,7 @@ class KnowledgeChunker:
                 ChunkDraft(
                     ordinal=len(result.chunks),
                     text=text,
-                    headings=list(raw.meta.headings or []),
+                    headings=headings,
                     location=self._location(items),
                     contextualized_text=chunker.contextualize(raw),
                 )
