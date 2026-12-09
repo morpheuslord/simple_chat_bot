@@ -10,8 +10,11 @@ on:
 permissions:
   contents: read
 
+# The "ci-" prefix keeps this group apart from the caller's: when release.yml
+# calls this workflow, github.workflow is "release", and sharing the caller's
+# group would deadlock.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
