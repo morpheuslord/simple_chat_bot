@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import uuid
 from typing import TYPE_CHECKING
 
 import pytest
+from scb_api.security.tokens import EmbedTicketClaims
+from scb_core.bots import BotConfig
+from scb_core.crypto import TokenAudience
 
 if TYPE_CHECKING:
     from conftest import Harness
@@ -21,6 +25,7 @@ async def test_embed_page_carries_config_and_csp(harness: Harness) -> None:
     assert "img-src 'self'" in csp
     assert "unsafe-inline" not in csp
     assert "x-frame-options" not in response.headers
+    assert "access-control-allow-origin" not in response.headers
     assert response.headers["cache-control"] == "no-store"
     assert '<div id="scb-root"></div>' in response.text
     assert "/static/widget/widget.js?v=" in response.text
@@ -35,63 +40,72 @@ async def test_embed_page_carries_config_and_csp(harness: Harness) -> None:
         "messages",
         "max_message_chars",
     }
-    assert config["bot_id"] == "b_test"
+    assert config["bot_id"] == harness.bot.public_id
     assert config["allowed_origins"] == ["https://www.example.com"]
-    assert config["turnstile_site_key"] == "site-key"
+    assert config["turnstile_site_key"] == harness.settings.turnstile_site_key
     assert config["max_message_chars"] == 500
-    assert set(config["look"]) == {
-        "title",
-        "logo_media_id",
-        "logo_url",
-        "bubble_position",
-        "colors",
-        "placeholder",
-        "theme",
+    assert config["look"] == {
+        "title": "Chat with us",
+        "logo_media_id": None,
+        "logo_url": None,
+        "bubble_position": "right",
+        "colors": {"accent": "#2563EB", "background": "#FFFFFF", "text": "#111827"},
+        "placeholder": "Type your question...",
+        "theme": "auto",
     }
-    assert config["look"]["logo_url"] is None
-    assert config["look"]["bubble_position"] == "right"
     assert set(config["messages"]) == {"greeting", "privacy_notice"}
-    assert harness.log.security_rows == []
+    assert await harness.security_rows() == []
 
 
-async def test_logo_url_points_at_logo_route(harness: Harness) -> None:
-    import uuid
+async def test_look_options_are_passed_through(harness: Harness) -> None:
+    logo = uuid.uuid4()
 
-    harness.bot.config.look.logo_media_id = uuid.uuid4()
+    def change(config: BotConfig) -> None:
+        config.look.logo_media_id = logo
+        config.look.bubble_position = "bottom-left"
+        config.look.theme = "dark"
+
+    await harness.configure(change)
     look = harness.config_of(await harness.embed())["look"]
-    assert look["logo_url"] == "/media/b_test/logo"
+    assert look["logo_url"] == f"/media/{harness.bot.public_id}/logo"
+    assert look["logo_media_id"] == str(logo)
+    assert look["bubble_position"] == "left"
+    assert look["theme"] == "dark"
 
 
 async def test_config_json_cannot_break_out_of_script_tag(harness: Harness) -> None:
-    harness.bot.config.look.title = "</script><script>alert(1)</script>"
-    harness.bot.config.messages.greeting = "<!-- \u2028 \u2029 & ' \" </SCRIPT>"
+    def change(config: BotConfig) -> None:
+        config.look.title = "</script><script>alert(1)</script>"
+        config.messages.greeting = "<!--     & ' \" </SCRIPT>"
+
+    await harness.configure(change)
     response = await harness.embed()
     assert "<script>alert(1)" not in response.text
-    assert "</script><script>" not in response.text.replace('</script>\n<script src="/static', "")
+    _, _, rest = response.text.partition('id="scb-config">')
+    inside = rest.split("</script>", 1)[0]
+    assert "<" not in inside
     config = harness.config_of(response)
-    assert config["messages"]["greeting"] == "<!-- \u2028 \u2029 & ' \" </SCRIPT>"
+    assert config["messages"]["greeting"] == "<!--     & ' \" </SCRIPT>"
     assert "&lt;/script&gt;" in response.text.split("<title>")[1].split("</title>")[0]
 
 
 @pytest.mark.parametrize("mode", ["bubble", "panel", "", "nonsense", "<script>"])
 async def test_mode_query_never_breaks_the_page(harness: Harness, mode: str) -> None:
     response = await harness.client.get(
-        f"/embed/b_test?mode={mode}",
+        f"/embed/{harness.bot.public_id}?mode={mode}",
         headers=harness.headers(referer="https://www.example.com/", **{"sec-fetch-dest": "iframe"}),
     )
     assert response.status_code == 200
+    assert "scb-config" in response.text
     assert "<script>" not in response.text.split("scb-config")[0]
 
 
 async def test_ticket_is_bound_to_origin_and_ip(harness: Harness) -> None:
-    from scb_api.security.tokens import EmbedTicketClaims
-    from scb_core.crypto import TokenAudience
-
     ticket = await harness.ticket()
-    claims = await harness.codec.verify(ticket, TokenAudience.EMBED, EmbedTicketClaims)
+    claims = await harness.codec().verify(ticket, TokenAudience.EMBED, EmbedTicketClaims)
     assert claims.parent_origin == "https://www.example.com"
-    assert claims.bot_id == "b_test"
-    assert claims.ip_hash == harness.identities.resolve([harness.ip]).ip_hash
+    assert claims.bot_id == harness.bot.public_id
+    assert claims.ip_hash == harness.identity().ip_hash
 
 
 class TestUnavailable:
@@ -114,23 +128,26 @@ class TestUnavailable:
         assert (response.status_code, response.content) == (404, b"")
 
     async def test_disabled_bot_looks_like_unknown(self, harness: Harness) -> None:
-        unknown = await harness.embed("nope")
-        harness.bot.enabled = False
+        unknown = await harness.embed("b_doesnotexist")
+        await harness.update_bot(enabled=False)
         disabled = await harness.embed()
         assert disabled.text == unknown.text
         drop = {"x-request-id", "date"}
         assert {k: v for k, v in disabled.headers.items() if k not in drop} == {
             k: v for k, v in unknown.headers.items() if k not in drop
         }
-        assert harness.log.reasons() == ["bot-unavailable", "bot-unavailable"]
+        assert await harness.reasons() == ["bot-unavailable", "bot-unavailable"]
 
     async def test_missing_referer_logged_not_scored(self, harness: Harness) -> None:
         response = await harness.client.get(
-            "/embed/b_test", headers=harness.headers(**{"sec-fetch-dest": "iframe"})
+            f"/embed/{harness.bot.public_id}",
+            headers=harness.headers(**{"sec-fetch-dest": "iframe"}),
         )
         assert UNAVAILABLE in response.text
-        assert harness.log.reasons() == ["referer-missing"]
-        assert harness.log.security_rows[0]["score_delta"] == 0
+        rows = await harness.security_rows()
+        assert [r.details["reason"] for r in rows] == ["referer-missing"]
+        assert rows[0].score_delta == 0
+        assert rows[0].bot_id == harness.bot.id
         assert await harness.score() == 0
 
     @pytest.mark.parametrize(
@@ -146,25 +163,38 @@ class TestUnavailable:
             "not a url",
             "https://",
             "https://[::1/",
+            "https://www.example.com。evil/",
         ],
     )
     async def test_mismatched_referer_scores_header_mismatch(
         self, harness: Harness, referer: str
     ) -> None:
-        await self.assert_unavailable(harness, referer=referer)
-        assert harness.log.reasons() == ["referer-mismatch"]
-        assert harness.log.security_rows[0]["score_delta"] == 5
+        headers = harness.headers(**{"sec-fetch-dest": "iframe"})
+        response = await harness.client.get(
+            f"/embed/{harness.bot.public_id}",
+            headers=[*headers.items(), ("referer", referer.encode())],
+        )
+        assert UNAVAILABLE in response.text
+        rows = await harness.security_rows()
+        assert [r.details["reason"] for r in rows] == ["referer-mismatch"]
+        assert rows[0].score_delta == 5
+        assert rows[0].event == "header_mismatch"
         assert await harness.score() == 5
+
+    async def test_uppercase_referer_host_is_fine(self, harness: Harness) -> None:
+        response = await harness.embed(referer="https://WWW.Example.COM/page")
+        assert "scb-config" in response.text
 
     @pytest.mark.parametrize("dest", ["document", "script", "empty", "IFRAME", "iframe "])
     async def test_wrong_fetch_dest_scores(self, harness: Harness, dest: str) -> None:
         await self.assert_unavailable(harness, **{"sec-fetch-dest": dest})
-        assert harness.log.reasons() == ["sec-fetch-dest"]
+        assert await harness.reasons() == ["sec-fetch-dest"]
         assert await harness.score() == 5
 
     async def test_missing_fetch_dest_scores(self, harness: Harness) -> None:
         response = await harness.client.get(
-            "/embed/b_test", headers=harness.headers(referer="https://www.example.com/")
+            f"/embed/{harness.bot.public_id}",
+            headers=harness.headers(referer="https://www.example.com/"),
         )
         assert UNAVAILABLE in response.text
         assert await harness.score() == 5
@@ -176,23 +206,30 @@ class TestUnavailable:
         headers = {"referer": "https://www.example.com/", "sec-fetch-dest": "iframe"}
         if ip is not None:
             headers["cf-connecting-ip"] = ip
-        response = await harness.client.get("/embed/b_test", headers=headers)
+        response = await harness.client.get(f"/embed/{harness.bot.public_id}", headers=headers)
         assert UNAVAILABLE in response.text
-        assert harness.log.reasons() == ["client-ip"]
-        assert harness.log.security_rows[0]["identity"] is None
+        rows = await harness.security_rows()
+        assert [r.details["reason"] for r in rows] == ["client-ip"]
+        assert rows[0].ip is None and rows[0].ip_hash == ""
 
     async def test_banned_visitor_gets_unavailable(self, harness: Harness) -> None:
         for _ in range(7):
             await harness.embed(referer="https://evil.example.net/")
-        assert harness.bans.active
+        assert await harness.ban() is not None
         await self.assert_unavailable(harness)
-        assert harness.log.reasons()[-1] == "banned"
+        assert (await harness.reasons())[-1] == "banned"
 
 
 async def test_wildcard_subdomain_origin(harness: Harness) -> None:
-    harness.bot.allowed_origins = ["https://*.example.com"]
+    await harness.update_bot(allowed_origins=["https://*.example.com"])
     ok = await harness.embed(referer="https://docs.example.com/page")
     assert "scb-config" in ok.text
     assert "frame-ancestors https://*.example.com" in ok.headers["content-security-policy"]
     bad = await harness.embed(referer="https://example.com.evil.net/")
     assert "scb-config" not in bad.text
+
+
+async def test_localhost_parent_allowed_outside_production(harness: Harness) -> None:
+    await harness.update_bot(allowed_origins=["http://localhost:3000"])
+    ok = await harness.embed(referer="http://localhost:3000/")
+    assert "scb-config" in ok.text
