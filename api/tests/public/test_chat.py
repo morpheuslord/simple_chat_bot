@@ -12,6 +12,7 @@ from scb_core.crypto import TokenAudience
 
 if TYPE_CHECKING:
     import httpx
+
     from conftest import Harness
 
 
@@ -33,23 +34,26 @@ class TestHappyPath:
             "notice": None,
         }
         assert response.headers["cache-control"] == "no-store"
-        row = harness.log.chat_rows[0]
-        assert row["message"] == "What does it cost?"
-        assert row["session_id"]
-        assert key not in str(row)
+        row = (await harness.chat_rows())[0]
+        assert row.message == "What does it cost?"
+        assert row.reply == harness.bot.config.messages.unavailable
+        assert row.label == "unavailable"
+        assert row.session_id and row.bot_id == harness.bot.id
+        assert str(row.ip) == harness.ip
+        assert key not in str(row.details) and key.split(".")[3] not in str(row.details)
 
     async def test_history_is_passed_and_trimmed(self, harness: Harness) -> None:
-        harness.bot.config.limits.history_turns = 2
+        await harness.configure(lambda c: setattr(c.limits, "history_turns", 2))
         key = await harness.session_key()
         for seq in range(1, 5):
             assert (await harness.chat(key, seq, f"q{seq}")).status_code == 200
         last_turn = harness.responder.turns[-1]
         assert [t.user for t in last_turn.history] == ["q2", "q3"]
         assert last_turn.message == "q4"
-        assert last_turn.bot.public_id == "b_test"
+        assert last_turn.bot.public_id == harness.bot.public_id
 
     async def test_budget_runs_out_then_reverify_without_score(self, harness: Harness) -> None:
-        harness.bot.config.limits.messages_per_session = 2
+        await harness.configure(lambda c: setattr(c.limits, "messages_per_session", 2))
         key = await harness.session_key()
         assert (await harness.chat(key, 1)).json()["messages_left"] == 1
         assert (await harness.chat(key, 2)).json()["messages_left"] == 0
@@ -67,9 +71,10 @@ class TestHappyPath:
         assert len(images) == 1
         url = images[0]["url"]
         assert url.startswith(f"/v1/media/{image_id}?sig=")
-        claims = await harness.codec.verify(url.split("sig=")[1], TokenAudience.MEDIA, MediaClaims)
+        signature = url.split("sig=")[1]
+        claims = await harness.codec().verify(signature, TokenAudience.MEDIA, MediaClaims)
         assert claims.image_id == image_id
-        assert claims.bot_id == "b_test"
+        assert claims.bot_id == harness.bot.public_id
 
     async def test_pipeline_events_are_scored_and_warn(self, harness: Harness) -> None:
         key = await harness.session_key()
@@ -84,8 +89,8 @@ class TestHappyPath:
         second = (await harness.chat(key, 2)).json()
         assert second["notice"] == "warning"
         assert await harness.score() == 14
-        assert harness.log.chat_rows[1]["score_delta"] == 6
-        assert harness.log.chat_rows[1]["event"] == ScoringEvent.ABUSIVE
+        assert (await harness.chat_rows())[1].score_delta == 6
+        assert (await harness.chat_rows())[1].event == "abusive"
 
     async def test_responder_crash_returns_unavailable_message(self, harness: Harness) -> None:
         harness.responder.queue.append(RuntimeError("model exploded"))
@@ -104,7 +109,7 @@ class TestDecisions:
         assert await harness.score() == 0
         harness.ip = "203.0.113.50"
         assert await harness.score() == 0
-        assert harness.log.reasons() == ["session-ip-changed"]
+        assert (await harness.reasons()) == ["session-ip-changed"]
 
     async def test_ipv6_change_within_same_64_keeps_session(self, harness: Harness) -> None:
         harness.ip = "2001:db8:aa:bb::1"
@@ -125,14 +130,14 @@ class TestDecisions:
 
     async def test_bot_disabled_mid_session(self, harness: Harness) -> None:
         key = await harness.session_key()
-        harness.bot.enabled = False
+        await harness.update_bot(enabled=False)
         response = await harness.chat(key, 1)
         assert (response.status_code, error_of(response)) == (503, "unavailable")
         assert await harness.score() == 0
 
     async def test_origin_removed_mid_session(self, harness: Harness) -> None:
         key = await harness.session_key()
-        harness.bot.allowed_origins = ["https://elsewhere.example.org"]
+        await harness.update_bot(allowed_origins=["https://elsewhere.example.org"])
         response = await harness.chat(key, 1)
         assert error_of(response) == "unavailable"
         assert await harness.score() == 0
@@ -141,13 +146,13 @@ class TestDecisions:
         key = await harness.session_key()
         assert (await harness.chat(key, 1)).status_code == 200
         harness.clock.advance(1)
-        harness.bot.config.score_weights["tampering"] = 12
+        await harness.configure(lambda c: c.score_weights.__setitem__("tampering", 12))
         for _ in range(2):
             assert error_of(await harness.chat(key, 1)) == "reverify"
         assert await harness.score() >= 20
         response = await harness.chat(key, 2)
         assert error_of(response) == "reverify"
-        assert harness.log.reasons()[-1] == "session-stale"
+        assert (await harness.reasons())[-1] == "session-stale"
         harness.clock.advance(31)
         fresh = await harness.session_key()
         assert (await harness.chat(fresh, 1)).status_code == 200
@@ -160,12 +165,12 @@ class TestDecisions:
         key = await harness.session_key()
         assert (await harness.chat(key, 1)).status_code == 200
         other = await harness.session_key()
-        harness.bot.config.score_weights["injection"] = 40
+        await harness.configure(lambda c: c.score_weights.__setitem__("injection", 40))
         harness.responder.queue.append(
             ChatReply(text="x", label=ReplyLabel.INJECTION, events=[ScoringEvent.INJECTION])
         )
         assert (await harness.chat(other, 1)).status_code == 200
-        assert harness.bans.active
+        assert await harness.ban() is not None
         blocked = await harness.chat(key, 2)
         assert (blocked.status_code, error_of(blocked)) == (403, "blocked")
         assert int(blocked.headers["retry-after"]) > 0
@@ -175,19 +180,20 @@ class TestDecisions:
         assert error_of(await harness.chat(key, 2)) != "blocked"
 
     async def test_exempt_network_never_scored_but_logged(self, harness: Harness) -> None:
-        harness.exemptions.ips.add(harness.ip)
+        await harness.exempt(harness.ip)
         key = await harness.session_key()
         for seq in (5, 5, 5):
             assert error_of(await harness.chat(key, seq)) == "reverify"
         assert await harness.score() == 0
-        assert len(harness.log.security_rows) == 3
-        assert all(r["score_delta"] == 0 for r in harness.log.security_rows)
+        rows = await harness.security_rows()
+        assert len(rows) == 3
+        assert all(r.score_delta == 0 for r in rows)
 
 
 class TestTampering:
     @pytest.mark.parametrize(
         "seq",
-        ["2", "0", "-1", "01", "1.0", "abc", "", "99999999999", "１", " 1x"],  # noqa: RUF001
+        ["2", "0", "-1", "01", "1.0", "abc", "", "99999999999", "１", " 1x"],
     )
     async def test_bad_seq_is_tampering(self, harness: Harness, seq: str) -> None:
         key = await harness.session_key()
@@ -210,7 +216,7 @@ class TestTampering:
         assert (await harness.chat(key, 2)).status_code == 200
 
     async def test_parallel_same_seq_only_one_wins(self, harness: Harness) -> None:
-        harness.exemptions.ips.add(harness.ip)
+        await harness.exempt(harness.ip)
         key = await harness.session_key()
         responses = await asyncio.gather(*(harness.chat(key, 1) for _ in range(10)))
         assert sorted(r.status_code for r in responses) == [200] + [401] * 9
@@ -317,7 +323,7 @@ class TestMessages:
         [
             "hel​lo",
             "‮olleh",
-            "аpple",  # noqa: RUF001
+            "аpple",
             "é",
             "\U0001f600" * 10,
             "<script>alert(1)</script>",
@@ -332,7 +338,7 @@ class TestMessages:
         assert harness.responder.turns[-1].message == message
 
     async def test_rate_limit_per_ip(self, harness: Harness) -> None:
-        harness.bot.config.limits.messages_per_session = 100
+        await harness.configure(lambda c: setattr(c.limits, "messages_per_session", 100))
         key = await harness.session_key()
         statuses = [(await harness.chat(key, seq)).status_code for seq in range(1, 21)]
         assert statuses == [200] * 20
@@ -344,7 +350,7 @@ class TestMessages:
         assert (await harness.chat(key, 21)).status_code == 200
 
     async def test_bot_rate_limit_not_scored(self, harness: Harness) -> None:
-        harness.bot.config.limits.bot_messages_per_minute = 1
+        await harness.configure(lambda c: setattr(c.limits, "bot_messages_per_minute", 1))
         key = await harness.session_key()
         assert (await harness.chat(key, 1)).status_code == 200
         assert error_of(await harness.chat(key, 2)) == "slow_down"

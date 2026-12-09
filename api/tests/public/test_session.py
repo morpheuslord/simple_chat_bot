@@ -1,11 +1,16 @@
 from __future__ import annotations
 
+import hashlib
+import hmac
+import json
+import secrets
 from datetime import timedelta
 from typing import TYPE_CHECKING
 
 import pytest
 from scb_api.security.tokens import EmbedTicketClaims
-from scb_core.crypto import SignedTokenCodec, TokenAudience
+from scb_core.crypto import TokenAudience
+from scb_core.crypto.tokens import Base64Url
 
 if TYPE_CHECKING:
     from conftest import Harness
@@ -30,7 +35,7 @@ class TestChallenge:
         response = await harness.challenge(ticket)
         assert (response.status_code, error_of(response)) == (401, "reverify")
         assert await harness.score() == 0
-        assert harness.log.reasons() == ["ticket-expired"]
+        assert (await harness.reasons()) == ["ticket-expired"]
 
     @pytest.mark.parametrize(
         "ticket",
@@ -49,7 +54,7 @@ class TestChallenge:
         response = await harness.challenge(ticket)
         assert error_of(response) == "reverify"
         assert await harness.score() == 4
-        assert harness.log.security_rows[0]["event"] == "failed_verification"
+        assert (await harness.security_rows())[0].event == "failed_verification"
 
     @pytest.mark.parametrize("ticket", ["v1.k1.\u202e.\u200b", "v1 k1", "v1.k1.<x>.y"])
     async def test_non_token_characters_are_protocol_violations(
@@ -59,16 +64,33 @@ class TestChallenge:
         assert await harness.score() == 5
 
     async def test_ticket_signed_with_another_key(self, harness: Harness) -> None:
-        other = SignedTokenCodec(secret=b"z" * 32, clock=harness.clock)
+        genuine = await harness.ticket()
+        version, kid, _, _ = genuine.split(".")
         claims = EmbedTicketClaims(
-            bot_id="b_test",
+            bot_id=harness.bot.public_id,
             parent_origin="https://www.example.com",
-            ip_hash=harness.identities.resolve([harness.ip]).ip_hash,
+            ip_hash=harness.identity().ip_hash,
+            issued_at=int(harness.clock.now().timestamp()),
+        )
+        now = int(harness.clock.now().timestamp())
+        envelope = {"aud": "embed", "iat": now, "exp": now + 600, "claims": claims.model_dump()}
+        payload = Base64Url.encode(json.dumps(envelope, separators=(",", ":")).encode())
+        signed = f"{version}.{kid}.{payload}"
+        mac = hmac.new(secrets.token_bytes(32), signed.encode(), hashlib.sha256).digest()
+        forged = f"{signed}.{Base64Url.encode(mac)}"
+        assert error_of(await harness.challenge(forged)) == "reverify"
+        assert await harness.score() == 4
+
+    async def test_ticket_for_another_ip_is_reverify_without_score(self, harness: Harness) -> None:
+        claims = EmbedTicketClaims(
+            bot_id=harness.bot.public_id,
+            parent_origin="https://www.example.com",
+            ip_hash="0" * 32,
             issued_at=0,
         )
-        ticket = await other.issue(TokenAudience.EMBED, claims, timedelta(minutes=10))
+        ticket = await harness.codec().issue(TokenAudience.EMBED, claims, timedelta(minutes=10))
         assert error_of(await harness.challenge(ticket)) == "reverify"
-        assert await harness.score() == 4
+        assert await harness.score() == 0
 
     async def test_session_key_used_as_ticket_is_wrong_audience(self, harness: Harness) -> None:
         key = await harness.session_key()
@@ -101,24 +123,24 @@ class TestChallenge:
         assert await harness.score() == 9
 
     async def test_exempt_network_relaxed_limit_and_no_score(self, harness: Harness) -> None:
-        harness.exemptions.ips.add(harness.ip)
+        await harness.exempt(harness.ip)
         ticket = await harness.ticket()
         statuses = [(await harness.challenge(ticket)).status_code for _ in range(26)]
         assert statuses.count(200) == 25
         assert statuses[-1] == 429
         assert await harness.score() == 0
-        assert harness.log.reasons() == ["rate:challenge"]
+        assert (await harness.reasons()) == ["rate:challenge"]
 
     async def test_bot_disabled_after_ticket(self, harness: Harness) -> None:
         ticket = await harness.ticket()
-        harness.bot.enabled = False
+        await harness.update_bot(enabled=False)
         response = await harness.challenge(ticket)
         assert (response.status_code, error_of(response)) == (503, "unavailable")
         assert await harness.score() == 0
 
     async def test_origin_removed_after_ticket(self, harness: Harness) -> None:
         ticket = await harness.ticket()
-        harness.bot.allowed_origins = ["https://other.example.org"]
+        await harness.update_bot(allowed_origins=["https://other.example.org"])
         assert error_of(await harness.challenge(ticket)) == "unavailable"
         assert await harness.score() == 0
 
@@ -169,7 +191,7 @@ class TestVerify:
         response = await harness.verify()
         assert error_of(response) == "reverify"
         assert await harness.score() == 4
-        assert reason in harness.log.security_rows[-1]["details"]["turnstile"]
+        assert reason in (await harness.security_rows())[-1].details["turnstile"]
 
     @pytest.mark.parametrize("mode", ["down", "timeout"])
     async def test_turnstile_outage_is_unavailable_not_scored(
@@ -180,7 +202,7 @@ class TestVerify:
         response = await harness.verify(challenge)
         assert (response.status_code, error_of(response)) == (503, "unavailable")
         assert await harness.score() == 0
-        assert harness.log.reasons() == ["turnstile-down"]
+        assert (await harness.reasons()) == ["turnstile-down"]
 
     async def test_ip_change_between_challenge_and_verify(self, harness: Harness) -> None:
         challenge = (await harness.challenge()).json()
@@ -196,7 +218,7 @@ class TestVerify:
 
     async def test_bot_disabled_before_verify(self, harness: Harness) -> None:
         challenge = (await harness.challenge()).json()
-        harness.bot.enabled = False
+        await harness.update_bot(enabled=False)
         assert error_of(await harness.verify(challenge)) == "unavailable"
         assert await harness.score() == 0
 
@@ -244,7 +266,7 @@ class TestHostileRequests:
             "/v1/session/challenge", content=b'{"ticket":"x"}', headers=headers
         )
         assert (response.status_code, error_of(response)) == (400, "bad_request")
-        assert harness.log.security_rows[-1]["identity"] is None
+        assert (await harness.security_rows())[-1].ip is None
         assert response.json()["request_id"] == response.headers["x-request-id"]
 
     @pytest.mark.parametrize(
@@ -308,7 +330,7 @@ class TestHostileRequests:
         body = b'{"ticket": "' + b"a" * 5000 + b'"}'
         response = await harness.client.post("/v1/session/challenge", content=body, headers=headers)
         assert error_of(response) == "bad_request"
-        assert harness.log.reasons() == ["body-size"]
+        assert (await harness.reasons()) == ["body-size"]
         assert await harness.score() == 5
 
     async def test_chunked_oversized_body(self, harness: Harness) -> None:
@@ -321,7 +343,7 @@ class TestHostileRequests:
             "/v1/session/challenge", content=chunks(), headers=headers
         )
         assert error_of(response) == "bad_request"
-        assert harness.log.reasons() == ["body-size"]
+        assert (await harness.reasons()) == ["body-size"]
 
     async def test_lying_content_length(self, harness: Harness) -> None:
         headers = harness.api_headers(

@@ -1,109 +1,39 @@
-"""A fully wired public app on real Redis, with fakes only for W1/W6 pieces."""
+"""The real public app on real Postgres and Redis.
+
+Only two things are stand-ins: Cloudflare's siteverify (an httpx mock
+transport) and the answer pipeline (a scripted responder, since W6 is not
+merged yet).
+"""
 
 from __future__ import annotations
 
-import importlib.util
 import json
-import os
 import re
-import sys
-import uuid
-from collections.abc import AsyncIterator
-from dataclasses import dataclass, field
-from datetime import timedelta
+from collections.abc import AsyncIterator, Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
-import pytest_asyncio
-from pydantic import SecretStr
+from fastapi import FastAPI
+from scb_api.public.app import PublicAppFactory
+from scb_api.public.responder import ChatReply, ChatTurn, PlaceholderResponder
+from scb_core.abuse import ActiveBan, ClientIdentity, IdentityResolver, ScoreKeeper
+from scb_core.bots import BotConfig, BotRepository, BotView
+from scb_core.clock import FrozenClock
+from scb_core.crypto import KeyDerivation, SecretBox, SignedTokenCodec, SigningKeyRing
+from scb_core.db import Database
+from scb_core.db.enums import RequestKind
+from scb_core.db.models import RequestRecord
+from scb_core.redis_store import RedisStore
+from scb_core.settings import AppSettings
+from scb_core.testing import BotFactory
+from sqlalchemy import select
 
-_FAKES = Path(__file__).parents[3] / "core" / "tests" / "abuse" / "w1_fakes.py"
-_spec = importlib.util.spec_from_file_location("w1_fakes", _FAKES)
-assert _spec and _spec.loader
-if "w1_fakes" not in sys.modules:
-    sys.modules["w1_fakes"] = importlib.util.module_from_spec(_spec)
-    _spec.loader.exec_module(sys.modules["w1_fakes"])
-sys.modules["w1_fakes"].install()
-
-from scb_api.public.app import PublicApp  # noqa: E402
-from scb_api.public.assets import StaticAssetController  # noqa: E402
-from scb_api.public.chat import ChatController  # noqa: E402
-from scb_api.public.embed import EmbedController  # noqa: E402
-from scb_api.public.gateway import PublicGateway  # noqa: E402
-from scb_api.public.health import HealthController  # noqa: E402
-from scb_api.public.pages import PageRenderer  # noqa: E402
-from scb_api.public.responder import ChatReply, ChatTurn, PlaceholderResponder  # noqa: E402
-from scb_api.public.session import SessionController  # noqa: E402
-from scb_api.security.challenges import ChallengeService  # noqa: E402
-from scb_api.security.headers import ContentSecurityPolicy  # noqa: E402
-from scb_api.security.sessions import SessionService  # noqa: E402
-from scb_api.security.turnstile import TurnstileVerifier  # noqa: E402
-from scb_core.abuse.bans import ActiveBan, BanKind, BanScope  # noqa: E402
-from scb_core.abuse.events import ScoringEvent  # noqa: E402
-from scb_core.abuse.guard import AbuseGuard  # noqa: E402
-from scb_core.abuse.identity import ClientIdentity, IdentityResolver  # noqa: E402
-from scb_core.abuse.policy import GatewayPolicy, StaticPolicySource  # noqa: E402
-from scb_core.abuse.rate_limit import RateLimiter  # noqa: E402
-from scb_core.abuse.scores import ScoreKeeper  # noqa: E402
-from scb_core.bots import BotRepository, BotView  # noqa: E402
-from scb_core.clock import FrozenClock  # noqa: E402
-from scb_core.crypto import SignedTokenCodec  # noqa: E402
-from scb_core.redis_store import RedisStore  # noqa: E402
-
-TEST_REDIS_URL = os.environ.get("TEST_REDIS_URL", "redis://localhost:56379/5")
-CHAT_DOMAIN = "chat.example.com"
-CHAT_ORIGIN = f"https://{CHAT_DOMAIN}"
 HOST_PAGE = "https://www.example.com/pricing?x=1"
 VISITOR_IP = "203.0.113.50"
 UA = "Mozilla/5.0 (test)"
-
-
-class FakeBans:
-    def __init__(self, clock: FrozenClock) -> None:
-        self.clock = clock
-        self.active: dict[str, ActiveBan] = {}
-
-    async def check(self, identity: ClientIdentity, bot: BotView | None) -> ActiveBan | None:
-        ban = self.active.get(identity.network)
-        if ban and ban.ends_at and ban.ends_at <= self.clock.now():
-            return None
-        return ban
-
-    async def impose_temporary(self, identity: ClientIdentity, reason: str) -> ActiveBan:
-        ban = ActiveBan(
-            id=uuid.uuid4(),
-            network=identity.network,
-            kind=BanKind.TEMPORARY,
-            scope=BanScope.INSTALL,
-            ends_at=self.clock.now() + timedelta(hours=1),
-        )
-        self.active[identity.network] = ban
-        return ban
-
-
-class FakeExemptions:
-    def __init__(self) -> None:
-        self.ips: set[str] = set()
-
-    async def contains(self, ip: str) -> bool:
-        return ip in self.ips
-
-
-@dataclass
-class FakeRequestLog:
-    security_rows: list[dict[str, Any]] = field(default_factory=list)
-    chat_rows: list[dict[str, Any]] = field(default_factory=list)
-
-    async def security(self, **row: Any) -> None:
-        self.security_rows.append(row)
-
-    async def chat(self, **row: Any) -> None:
-        self.chat_rows.append(row)
-
-    def reasons(self) -> list[str]:
-        return [r["details"]["reason"] for r in self.security_rows]
 
 
 class ScriptedResponder:
@@ -124,9 +54,10 @@ class ScriptedResponder:
 
 
 class TurnstileStub:
-    """Mock transport for siteverify; echoes the cdata it is told to expect."""
+    """Mock siteverify: a token ``solved:<nonce>`` comes back with that cdata."""
 
-    def __init__(self) -> None:
+    def __init__(self, hostname: str) -> None:
+        self.hostname = hostname
         self.mode = "pass"
         self.override: dict[str, Any] = {}
         self.calls: list[str] = []
@@ -140,7 +71,7 @@ class TurnstileStub:
         token = dict(httpx.QueryParams(request.content.decode()))["response"]
         body = {
             "success": True,
-            "hostname": CHAT_DOMAIN,
+            "hostname": self.hostname,
             "action": "chat",
             "cdata": token.removeprefix("solved:"),
             "error-codes": [],
@@ -151,28 +82,79 @@ class TurnstileStub:
 @dataclass
 class Harness:
     client: httpx.AsyncClient
+    app: FastAPI
+    factory: PublicAppFactory
+    settings: AppSettings
     clock: FrozenClock
     store: RedisStore
-    bots: BotRepository
+    database: Database
     bot: BotView
-    log: FakeRequestLog
-    bans: FakeBans
-    exemptions: FakeExemptions
     responder: ScriptedResponder
     turnstile: TurnstileStub
-    codec: SignedTokenCodec
-    guard: AbuseGuard
     identities: IdentityResolver
     static_dir: Path
     ip: str = VISITOR_IP
     ua: str = UA
 
+    @property
+    def chat_origin(self) -> str:
+        return f"https://{self.settings.chat_domain}"
+
+    # -- bots -------------------------------------------------------------
+
+    async def update_bot(self, **changes: Any) -> BotView:
+        self.bot = await BotRepository(self.database).update(self.bot.id, **changes)
+        return self.bot
+
+    async def configure(self, change: Callable[[BotConfig], None]) -> BotView:
+        config = self.bot.config.model_copy(deep=True)
+        change(config)
+        return await self.update_bot(config=config)
+
+    def codec(self) -> SignedTokenCodec:
+        """A codec sharing the app's signing keys (another process, same install)."""
+        box = SecretBox.from_key_derivation(KeyDerivation.from_settings(self.settings))
+        return SignedTokenCodec(SigningKeyRing(self.database, box, self.clock), self.clock)
+
+    # -- visitor state ----------------------------------------------------
+
+    def identity(self) -> ClientIdentity:
+        return self.identities.resolve([self.ip], self.ua)
+
+    async def score(self) -> float:
+        return await ScoreKeeper(self.store, self.clock).current(self.identity().ip_hash)
+
+    async def ban(self) -> ActiveBan | None:
+        return await self.factory.bans.check(self.identity(), None)
+
+    async def exempt(self, network: str) -> None:
+        await self.factory.exemptions.add(network, "test")
+
+    # -- request log ------------------------------------------------------
+
+    async def rows(self, kind: RequestKind) -> list[RequestRecord]:
+        async with self.database.session() as session:
+            found = await session.scalars(
+                select(RequestRecord).where(RequestRecord.kind == kind).order_by(RequestRecord.id)
+            )
+            return list(found)
+
+    async def security_rows(self) -> list[RequestRecord]:
+        return await self.rows(RequestKind.SECURITY)
+
+    async def chat_rows(self) -> list[RequestRecord]:
+        return await self.rows(RequestKind.CHAT)
+
+    async def reasons(self) -> list[str]:
+        return [str(row.details["reason"]) for row in await self.security_rows()]
+
+    # -- requests ---------------------------------------------------------
+
     def headers(self, **extra: str) -> dict[str, str]:
-        base = {"cf-connecting-ip": self.ip, "user-agent": self.ua}
-        return base | extra
+        return {"cf-connecting-ip": self.ip, "user-agent": self.ua} | extra
 
     def api_headers(self, **extra: str) -> dict[str, str]:
-        return self.headers(origin=CHAT_ORIGIN, **{"sec-fetch-site": "same-origin"}, **extra)
+        return self.headers(origin=self.chat_origin, **{"sec-fetch-site": "same-origin"}, **extra)
 
     async def embed(self, public_id: str | None = None, **extra: str) -> httpx.Response:
         headers = self.headers(referer=HOST_PAGE, **{"sec-fetch-dest": "iframe"}) | extra
@@ -223,27 +205,16 @@ class Harness:
             **{"x-seq": str(seq)},
         )
 
-    async def score(self) -> float:
-        identity = self.identities.resolve([self.ip], self.ua)
-        return (await self.guard.standing(identity, None)).score
-
 
 @pytest.fixture
-def clock() -> FrozenClock:
-    return FrozenClock()
-
-
-@pytest.fixture
-def policy() -> GatewayPolicy:
-    return GatewayPolicy()
-
-
-@pytest_asyncio.fixture(loop_scope="function")
 async def harness(
-    clock: FrozenClock, policy: GatewayPolicy, tmp_path: Path
+    settings: AppSettings,
+    database: Database,
+    redis_store: RedisStore,
+    clock: FrozenClock,
+    bot_factory: BotFactory,
+    tmp_path: Path,
 ) -> AsyncIterator[Harness]:
-    store = RedisStore(TEST_REDIS_URL)
-    await store.client.flushdb()
     static_dir = tmp_path / "static"
     (static_dir / "widget").mkdir(parents=True)
     (static_dir / "loader.js").write_text("console.log('loader')")
@@ -251,63 +222,37 @@ async def harness(
     (static_dir / "widget" / "widget.css").write_text("body{}")
     (tmp_path / "secret.txt").write_text("top secret")
 
-    bot = BotView(public_id="b_test", allowed_origins=["https://www.example.com"])
-    bots = BotRepository([bot])
-    codec = SignedTokenCodec(clock=clock)
-    identities = IdentityResolver(b"h" * 32)
-    log = FakeRequestLog()
-    bans = FakeBans(clock)
-    exemptions = FakeExemptions()
-    policies = StaticPolicySource(policy)
-    guard = AbuseGuard(ScoreKeeper(store, clock), bans, exemptions, policies, store, clock)  # type: ignore[arg-type]
-    gateway = PublicGateway(
-        identities,
-        guard,
-        RateLimiter(store, clock),
-        log,
-        policies,
-        clock,
-        CHAT_ORIGIN,  # type: ignore[arg-type]
-    )
-    stub = TurnstileStub()
-    http = httpx.AsyncClient(transport=httpx.MockTransport(stub.handler))
-    turnstile = TurnstileVerifier(http, SecretStr("secret"), CHAT_DOMAIN)
+    bot = await bot_factory(allowed_origins=["https://www.example.com"])
+    stub = TurnstileStub(settings.chat_domain)
     responder = ScriptedResponder()
-    sessions = SessionService(store, clock)
-    assets = StaticAssetController(static_dir)
-    pages = PageRenderer(ContentSecurityPolicy(), assets.version())
-    app = PublicApp(
-        gateway,
-        EmbedController(gateway, bots, codec, pages, "site-key"),
-        SessionController(
-            gateway, bots, codec, ChallengeService(store, clock), sessions, turnstile
-        ),
-        ChatController(gateway, bots, codec, sessions, responder),
-        assets,
-        HealthController([store.client.ping]),
-        policy.max_body_bytes,
-    ).build()
+    http = httpx.AsyncClient(transport=httpx.MockTransport(stub.handler))
+    factory = PublicAppFactory(
+        settings, responder=responder, clock=clock, http=http, static_dir=static_dir
+    )
+    app = factory.create()
+    await factory.bans.rebuild_mirror()
+    await factory.exemptions.rebuild_mirror()
+    identities = IdentityResolver(
+        KeyDerivation.from_settings(settings).derive(PublicAppFactory.IP_HASH_LABEL)
+    )
     transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url=CHAT_ORIGIN) as client:
+    async with httpx.AsyncClient(
+        transport=transport, base_url=f"https://{settings.chat_domain}"
+    ) as client:
         yield Harness(
             client=client,
+            app=app,
+            factory=factory,
+            settings=settings,
             clock=clock,
-            store=store,
-            bots=bots,
+            store=redis_store,
+            database=database,
             bot=bot,
-            log=log,
-            bans=bans,
-            exemptions=exemptions,
             responder=responder,
             turnstile=stub,
-            codec=codec,
-            guard=guard,
             identities=identities,
             static_dir=static_dir,
         )
     await http.aclose()
-    await store.client.flushdb()
-    await store.client.aclose()
-
-
-__all__ = ["Harness", "ScoringEvent"]
+    await factory.store.close()
+    await factory.database.dispose()
