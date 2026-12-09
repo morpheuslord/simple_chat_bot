@@ -1,0 +1,11 @@
+# Allow-list: send only what the worker image needs.
+*
+!pyproject.toml
+!uv.lock
+!core/pyproject.toml
+!core/src/
+!api/pyproject.toml
+!worker/pyproject.toml
+!worker/src/
+**/__pycache__
+**/*.pyc
