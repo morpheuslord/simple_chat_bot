@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import io
+import itertools
+from collections.abc import Callable
 
 import pytest
 from openpyxl import Workbook
-
 from scb_worker.processing import ProcessingLimits, SourceConverter, SourceFormat, TabularRenderer
 from scb_worker.processing.errors import (
     CorruptSourceError,
@@ -15,7 +16,8 @@ from scb_worker.processing.errors import (
     SourceTooLargeError,
     UnsupportedFormatError,
 )
-from tests.samples import SampleFiles
+
+from .samples import SampleFiles
 
 
 @pytest.fixture(scope="module")
@@ -29,7 +31,9 @@ def renderer() -> TabularRenderer:
 
 
 class TestTabularCsv:
-    def test_rows_become_column_value_text(self, renderer: TabularRenderer, samples: SampleFiles) -> None:
+    def test_rows_become_column_value_text(
+        self, renderer: TabularRenderer, samples: SampleFiles
+    ) -> None:
         [chunk] = renderer.render_csv(samples.csv(2), title="people.csv")
         assert "Name: Person 0; City: City 0; Plan: pro" in chunk.text
         assert chunk.text.startswith("Sheet: people.csv (rows 2-3)")
@@ -37,11 +41,15 @@ class TestTabularCsv:
         assert chunk.contextualized_text == chunk.text
 
     @pytest.mark.parametrize("delimiter", [";", "\t", "|"])
-    def test_other_delimiters(self, renderer: TabularRenderer, samples: SampleFiles, delimiter: str) -> None:
+    def test_other_delimiters(
+        self, renderer: TabularRenderer, samples: SampleFiles, delimiter: str
+    ) -> None:
         [chunk] = renderer.render_csv(samples.csv(2, delimiter))
         assert "City: City 1" in chunk.text
 
-    def test_row_groups_split_large_tables(self, renderer: TabularRenderer, samples: SampleFiles) -> None:
+    def test_row_groups_split_large_tables(
+        self, renderer: TabularRenderer, samples: SampleFiles
+    ) -> None:
         chunks = renderer.render_csv(samples.csv(500))
         assert len(chunks) > 3
         assert [c.ordinal for c in chunks] == list(range(len(chunks)))
@@ -49,7 +57,7 @@ class TestTabularCsv:
         # row ranges are contiguous and cover every data row
         assert chunks[0].location.row_start == 2
         assert chunks[-1].location.row_end == 501
-        for a, b in zip(chunks, chunks[1:], strict=False):
+        for a, b in itertools.pairwise(chunks):
             assert b.location.row_start == (a.location.row_end or 0) + 1
 
     def test_rows_per_chunk_cap(self, samples: SampleFiles) -> None:
@@ -75,7 +83,7 @@ class TestTabularCsv:
             renderer.render_csv(b"A,B\n1,\x00\x01\x02\n")
 
     def test_latin1_and_bom(self, renderer: TabularRenderer) -> None:
-        [chunk] = renderer.render_csv("﻿Name,City\nJosé,Málaga\n".encode("utf-8"))
+        [chunk] = renderer.render_csv("﻿Name,City\nJosé,Málaga\n".encode())
         assert "Name: José" in chunk.text
         [chunk] = renderer.render_csv("Name,City\nJosé,Málaga\n".encode("latin-1"))
         assert "City: Málaga" in chunk.text
@@ -100,7 +108,9 @@ class TestTabularCsv:
 
 
 class TestTabularXlsx:
-    def test_sheets_become_separate_chunks(self, renderer: TabularRenderer, samples: SampleFiles) -> None:
+    def test_sheets_become_separate_chunks(
+        self, renderer: TabularRenderer, samples: SampleFiles
+    ) -> None:
         chunks = renderer.render_xlsx(samples.xlsx())
         assert [c.location.sheet for c in chunks] == ["Products", "Hours"]
         assert "Name: Widget; Price: 9.5; Stock: 12" in chunks[0].text
@@ -179,7 +189,7 @@ class TestValidation:
     def test_every_supported_format_is_detected(
         self, converter: SourceConverter, samples: SampleFiles, name: str, fmt: SourceFormat
     ) -> None:
-        builders = {
+        builders: dict[SourceFormat, Callable[[], bytes]] = {
             SourceFormat.PDF: lambda: samples.text_pdf(["hi"]),
             SourceFormat.DOCX: samples.docx,
             SourceFormat.PPTX: samples.pptx,
@@ -189,18 +199,24 @@ class TestValidation:
             SourceFormat.MD: samples.markdown,
             SourceFormat.HTML: samples.html,
             SourceFormat.IMAGE: lambda: samples.image_as(
-                {"png": "PNG", "jpg": "JPEG", "webp": "WEBP", "tiff": "TIFF"}[name.rsplit(".", 1)[1]],
+                {"png": "PNG", "jpg": "JPEG", "webp": "WEBP", "tiff": "TIFF"}[
+                    name.rsplit(".", 1)[1]
+                ],
                 ["Hello"],
             ),
         }
         assert converter.detect(name, builders[fmt]()) is fmt
 
     @pytest.mark.parametrize("name", ["old.doc", "old.XLS", "old.ppt"])
-    def test_legacy_formats_rejected_with_advice(self, converter: SourceConverter, name: str) -> None:
+    def test_legacy_formats_rejected_with_advice(
+        self, converter: SourceConverter, name: str
+    ) -> None:
         with pytest.raises(UnsupportedFormatError, match="Legacy"):
             converter.detect(name, b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"0" * 100)
 
-    @pytest.mark.parametrize("name", ["a.exe", "a.zip", "noext", "a.rtf", "a.odt", ".", "a.pdf.exe"])
+    @pytest.mark.parametrize(
+        "name", ["a.exe", "a.zip", "noext", "a.rtf", "a.odt", ".", "a.pdf.exe"]
+    )
     def test_unknown_extensions(self, converter: SourceConverter, name: str) -> None:
         with pytest.raises(UnsupportedFormatError):
             converter.detect(name, b"data")
@@ -219,11 +235,15 @@ class TestValidation:
         with pytest.raises(CorruptSourceError):
             converter.detect(name, b"this is definitely not that kind of file")
 
-    def test_pdf_extension_on_docx_bytes(self, converter: SourceConverter, samples: SampleFiles) -> None:
+    def test_pdf_extension_on_docx_bytes(
+        self, converter: SourceConverter, samples: SampleFiles
+    ) -> None:
         with pytest.raises(CorruptSourceError):
             converter.detect("a.pdf", samples.docx())
 
-    def test_docx_extension_on_xlsx_bytes(self, converter: SourceConverter, samples: SampleFiles) -> None:
+    def test_docx_extension_on_xlsx_bytes(
+        self, converter: SourceConverter, samples: SampleFiles
+    ) -> None:
         with pytest.raises(CorruptSourceError):
             converter.detect("a.docx", samples.xlsx())
 

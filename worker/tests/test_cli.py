@@ -1,10 +1,9 @@
 from pathlib import Path
 
 import pytest
-from typer.testing import CliRunner
-
 from scb_worker.cli import app
 from scb_worker.models import ModelDownloader
+from typer.testing import CliRunner
 
 runner = CliRunner()
 

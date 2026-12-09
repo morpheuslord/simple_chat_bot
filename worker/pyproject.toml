@@ -30,6 +30,7 @@ index = "pytorch-cpu"
 [dependency-groups]
 dev = [
     "python-pptx>=1.0.2",
+    "types-openpyxl>=3.1.5.20261204",
 ]
 
 [project.scripts]

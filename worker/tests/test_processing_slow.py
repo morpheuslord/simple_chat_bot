@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import pytest
 from scb_core.knowledge import ConvertedSource
-
 from scb_worker.processing import (
     CrawlSettings,
     ProcessingLimits,
@@ -17,8 +16,9 @@ from scb_worker.processing.errors import (
     ProtectedSourceError,
     SourceTooLargeError,
 )
-from tests.samples import SampleFiles
-from tests.test_crawler import FakeResolver, Site, page
+
+from .samples import SampleFiles
+from .test_crawler import FakeResolver, Site, page
 
 pytestmark = pytest.mark.slow
 
@@ -55,7 +55,9 @@ class TestDocuments:
         text = all_text(await processor.process_file("deck.pptx", samples.pptx()))
         assert "mobile app in March" in text and "twenty dollars" in text
 
-    async def test_markdown_headings(self, processor: SourceProcessor, samples: SampleFiles) -> None:
+    async def test_markdown_headings(
+        self, processor: SourceProcessor, samples: SampleFiles
+    ) -> None:
         result = await processor.process_file("guide.md", samples.markdown())
         assert any(c.headings[:1] == ["Guide"] for c in result.chunks)
         assert "Install the app" in all_text(result)
@@ -89,7 +91,9 @@ class TestDocuments:
         chunker = processor._chunker
         assert all(chunker.count_tokens(c.contextualized_text) <= 512 for c in result.chunks)
 
-    async def test_stage_callback_order(self, processor: SourceProcessor, samples: SampleFiles) -> None:
+    async def test_stage_callback_order(
+        self, processor: SourceProcessor, samples: SampleFiles
+    ) -> None:
         stages: list[str] = []
 
         async def record(stage: str) -> None:
@@ -111,13 +115,18 @@ class TestOcr:
         assert "monday" in (image.ocr_text or "").lower()
         assert image.nearby_chunk_ordinals
 
-    @pytest.mark.parametrize(("name", "fmt"), [("a.jpg", "JPEG"), ("a.webp", "WEBP"), ("a.tiff", "TIFF")])
+    @pytest.mark.parametrize(
+        ("name", "fmt"), [("a.jpg", "JPEG"), ("a.webp", "WEBP"), ("a.tiff", "TIFF")]
+    )
     async def test_other_image_formats(
         self, processor: SourceProcessor, samples: SampleFiles, name: str, fmt: str
     ) -> None:
         result = await processor.process_file(name, samples.image_as(fmt, ["Warranty period"]))
         assert "warranty" in all_text(result).lower()
-        assert result.images[0].mime == {"a.jpg": "image/jpeg", "a.webp": "image/webp", "a.tiff": "image/tiff"}[name]
+        assert (
+            result.images[0].mime
+            == {"a.jpg": "image/jpeg", "a.webp": "image/webp", "a.tiff": "image/tiff"}[name]
+        )
 
     async def test_scanned_pdf_is_read_with_ocr(
         self, processor: SourceProcessor, samples: SampleFiles
@@ -153,13 +162,18 @@ class TestBadInputs:
         with pytest.raises(CorruptSourceError):
             await processor.process_file("a.docx", samples.docx()[:200])
 
-    async def test_password_protected_pdf(self, processor: SourceProcessor, samples: SampleFiles) -> None:
+    async def test_password_protected_pdf(
+        self, processor: SourceProcessor, samples: SampleFiles
+    ) -> None:
         with pytest.raises(ProtectedSourceError):
             await processor.process_file("a.pdf", samples.encrypted_pdf())
 
-    async def test_blank_image_has_no_text_but_is_an_image(self, processor: SourceProcessor) -> None:
-        from PIL import Image
+    async def test_blank_image_has_no_text_but_is_an_image(
+        self, processor: SourceProcessor
+    ) -> None:
         import io
+
+        from PIL import Image
 
         buffer = io.BytesIO()
         Image.new("RGB", (200, 200), "white").save(buffer, format="PNG")
@@ -170,7 +184,9 @@ class TestBadInputs:
         with pytest.raises(EmptySourceError):
             await processor.process_file("a.txt", b"   \n\n  ")
 
-    async def test_markdown_with_only_whitespace_after_header(self, processor: SourceProcessor) -> None:
+    async def test_markdown_with_only_whitespace_after_header(
+        self, processor: SourceProcessor
+    ) -> None:
         with pytest.raises(EmptySourceError):
             await processor.process_file("a.md", b"\n\n\n")
 
@@ -192,7 +208,9 @@ class TestBadInputs:
 
 
 class TestScreening:
-    async def test_secrets_and_vulnerability_text_are_held(self, processor: SourceProcessor) -> None:
+    async def test_secrets_and_vulnerability_text_are_held(
+        self, processor: SourceProcessor
+    ) -> None:
         body = (
             "Public intro about our product.\n\n"
             "Internal note: DB_PASSWORD = hunter2hunter2 on db1.corp (10.0.0.4).\n\n"
@@ -210,12 +228,16 @@ class TestScreening:
         )
         assert result.chunks[0].flagged
 
-    async def test_image_ocr_text_is_screened(self, processor: SourceProcessor, samples: SampleFiles) -> None:
+    async def test_image_ocr_text_is_screened(
+        self, processor: SourceProcessor, samples: SampleFiles
+    ) -> None:
         png = samples.text_image(["password: hunter2hunter2", "host 10.0.0.4"])
         result = await processor.process_file("console.png", png)
         assert result.images[0].flagged
 
-    async def test_clean_content_is_not_flagged(self, processor: SourceProcessor, samples: SampleFiles) -> None:
+    async def test_clean_content_is_not_flagged(
+        self, processor: SourceProcessor, samples: SampleFiles
+    ) -> None:
         result = await processor.process_file("g.md", samples.markdown())
         assert result.held_count == 0
 

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import httpx
 import pytest
-
 from scb_worker.processing import CrawlSettings, UrlGuard, WebCrawler
 from scb_worker.processing.crawler import Resolver
 from scb_worker.processing.errors import FetchError, UnsafeUrlError

@@ -3,7 +3,6 @@ import math
 import pytest
 from pydantic_ai import Embedder
 from pydantic_ai.embeddings import TestEmbeddingModel
-
 from scb_core.knowledge import ChunkDraft, ConvertedSource, ImageDraft, SourceLocation
 from scb_core.knowledge.embedding import KnowledgeEmbedder
 

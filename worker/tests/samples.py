@@ -41,15 +41,21 @@ class SampleFiles:
         image = Image.open(io.BytesIO(self.text_image(lines, (1200, 500)))).convert("RGB")
         buffer = io.BytesIO()
         image.save(
-            buffer, format="PDF", resolution=100.0, save_all=True, append_images=[image] * (pages - 1)
+            buffer,
+            format="PDF",
+            resolution=100.0,
+            save_all=True,
+            append_images=[image] * (pages - 1),
         )
         return buffer.getvalue()
 
     def text_pdf(self, lines: list[str]) -> bytes:
         """A one-page PDF with a real text layer, written by hand."""
-        stream = "BT /F1 18 Tf 72 720 Td 24 TL " + " ".join(
-            f"({line.replace('(', '[').replace(')', ']')}) Tj T*" for line in lines
-        ) + " ET"
+        stream = (
+            "BT /F1 18 Tf 72 720 Td 24 TL "
+            + " ".join(f"({line.replace('(', '[').replace(')', ']')}) Tj T*" for line in lines)
+            + " ET"
+        )
         objects = [
             "<< /Type /Catalog /Pages 2 0 R >>",
             "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
@@ -68,9 +74,8 @@ class SampleFiles:
         out.write(f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode())
         for offset in offsets:
             out.write(f"{offset:010d} 00000 n \n".encode())
-        out.write(
-            f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
-        )
+        trailer = f"<< /Size {len(objects) + 1} /Root 1 0 R >>"
+        out.write(f"trailer\n{trailer}\nstartxref\n{xref}\n%%EOF\n".encode())
         return out.getvalue()
 
     def encrypted_pdf(self) -> bytes:
@@ -111,6 +116,7 @@ class SampleFiles:
     def xlsx(self) -> bytes:
         book = Workbook()
         first = book.active
+        assert first is not None
         first.title = "Products"
         first.append(["Name", "Price", "Stock"])
         first.append(["Widget", 9.5, 12])
