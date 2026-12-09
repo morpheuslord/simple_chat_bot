@@ -9,7 +9,7 @@ from uuid import UUID, uuid4
 
 from scb_api.admin.errors import Conflict, NotFound
 from scb_api.admin.ports import AdminRecord, SessionRecord
-from scb_api.admin.schemas.bots import BotConfigIn, BotCreate, BotOut, EmbedOut, MediaOut
+from scb_api.admin.schemas.bots import BotCreate, BotOut, EmbedOut, MediaOut
 from scb_api.admin.schemas.common import Page, PageParams
 from scb_api.admin.schemas.knowledge import SourceOut, SourceSettings, UrlSourceCreate
 from scb_api.admin.schemas.providers import (
@@ -18,6 +18,7 @@ from scb_api.admin.schemas.providers import (
     ProviderPatch,
     ProviderTestOut,
 )
+from scb_core.bots import BotConfig
 
 
 class FakeClock:
@@ -34,12 +35,15 @@ class FakeClock:
 class FakeSealer:
     """Reversible but obviously not the real cipher."""
 
-    def seal(self, plaintext: bytes) -> bytes:
-        return b"sealed:" + base64.b64encode(plaintext)
+    def seal(self, plaintext: bytes, context: bytes = b"") -> bytes:
+        return b"sealed:" + base64.b64encode(context) + b":" + base64.b64encode(plaintext)
 
-    def open(self, sealed: bytes) -> bytes:
+    def open(self, sealed: bytes, context: bytes = b"") -> bytes:
         assert sealed.startswith(b"sealed:")
-        return base64.b64decode(sealed[7:])
+        ctx, _, body = sealed[7:].partition(b":")
+        if base64.b64decode(ctx) != context:
+            raise ValueError("wrong context")
+        return base64.b64decode(body)
 
 
 class MemoryEphemeral:
@@ -156,7 +160,7 @@ def make_bot(name: str = "Bot", origins: list[str] | None = None) -> BotOut:
         name=name,
         enabled=True,
         allowed_origins=origins or [],
-        config=BotConfigIn(),
+        config=BotConfig(),
     )
 
 

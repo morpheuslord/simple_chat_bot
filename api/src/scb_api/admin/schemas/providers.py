@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from datetime import datetime
+from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import Field, field_validator
+from scb_core.bots import BotLimits
 
-from .bots import BotLimitsIn
 from .common import ApiModel, MoneyIn, MoneyOut, ProviderKind
 
 # Credential keys each provider kind accepts; `required` must all be present.
@@ -119,8 +120,8 @@ class PriceUpsert(ApiModel):
     model_name: Annotated[str, Field(min_length=1, max_length=200)]
     input_per_mtok: MoneyIn
     output_per_mtok: MoneyIn
-    cache_read_per_mtok: MoneyIn = 0  # type: ignore[assignment]
-    cache_write_per_mtok: MoneyIn = 0  # type: ignore[assignment]
+    cache_read_per_mtok: MoneyIn = Decimal(0)
+    cache_write_per_mtok: MoneyIn = Decimal(0)
 
 
 class ImportDefaultsOut(ApiModel):
@@ -143,7 +144,7 @@ class GatewayPolicy(ApiModel):
 
 
 class SettingsDefaults(ApiModel):
-    limits: BotLimitsIn = BotLimitsIn()
+    limits: BotLimits = BotLimits()
 
 
 class EnvironmentInfo(ApiModel):

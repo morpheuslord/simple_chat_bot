@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, ClassVar, Protocol
+from typing import Any, Protocol
 from uuid import UUID
 
 from .schemas.bots import BotCreate, BotOut, EmbedOut, MediaOut
@@ -70,10 +70,10 @@ class Clock(Protocol):
 
 
 class Sealer(Protocol):
-    """Seals small secrets for storage (backed by SecretBox)."""
+    """Seals small secrets for storage (SecretBox); `context` ties a value to its row."""
 
-    def seal(self, plaintext: bytes) -> bytes: ...
-    def open(self, sealed: bytes) -> bytes: ...
+    def seal(self, plaintext: bytes, context: bytes = b"") -> bytes: ...
+    def open(self, sealed: bytes, context: bytes = b"") -> bytes: ...
 
 
 @dataclass
@@ -207,6 +207,48 @@ class KnowledgeService(Protocol):
     async def preview(self, bot_id: UUID, question: str, top_k: int) -> PreviewOut: ...
 
 
+@dataclass
+class RetrievedPassage:
+    chunk_id: UUID
+    score: float
+    rank_vector: int | None
+    rank_text: int | None
+
+
+class RetrievalPreview(Protocol):
+    """Runs the same hybrid search the bot uses (approved items only)."""
+
+    async def search(
+        self, bot_id: UUID, question: str, top_k: int
+    ) -> tuple[list[RetrievedPassage], list[UUID]]:
+        """Passages in rank order, and the image ids linked to them."""
+        ...
+
+
+class IngestionQueue(Protocol):
+    """Hands a source to the worker."""
+
+    async def enqueue(self, source_id: UUID) -> None: ...
+
+
+class BanActions(Protocol):
+    """Changes to bans that must also update the Redis mirror (the gateway's BanService)."""
+
+    async def impose_manual(self, body: BanCreate, admin_id: UUID) -> UUID: ...
+    async def lift(self, ban_id: UUID) -> None: ...
+    async def confirm_permanent(self, ban_id: UUID) -> None: ...
+    async def dismiss_flag(self, ban_id: UUID) -> None: ...
+    async def add_exemption(self, body: ExemptionCreate, admin_id: UUID) -> UUID: ...
+    async def remove_exemption(self, exemption_id: UUID) -> None: ...
+
+
+class RunExecutor(Protocol):
+    """Executes a queued test run through the pipeline in test mode."""
+
+    async def start(self, run_id: UUID) -> None: ...
+    async def cancel(self, run_id: UUID) -> None: ...
+
+
 class RequestLogService(Protocol):
     async def list(self, flt: RequestFilter, page: PageParams) -> Page[RequestRow]: ...
     async def get(self, request_id: int) -> RequestRow: ...
@@ -235,6 +277,12 @@ class ProviderService(Protocol):
     async def test(self, provider_id: UUID) -> ProviderTestOut: ...
 
 
+class ProviderProbe(Protocol):
+    """Makes one tiny live call to a provider (needs the model layer)."""
+
+    async def probe(self, provider_id: UUID) -> ProviderTestOut: ...
+
+
 class PriceService(Protocol):
     async def list(
         self, provider_kind: str | None, q: str | None, page: PageParams
@@ -259,9 +307,7 @@ class PlaygroundService(Protocol):
     async def compare(self, body: PlaygroundCompare) -> CompareOut: ...
 
 
-class TestLabService(Protocol):
-    __test__: ClassVar[bool] = False
-
+class LabService(Protocol):
     async def list_sets(self, bot_id: UUID, page: PageParams) -> Page[TestSetOut]: ...
     async def create_set(self, bot_id: UUID, name: str) -> TestSetOut: ...
     async def rename_set(self, set_id: UUID, name: str) -> TestSetOut: ...

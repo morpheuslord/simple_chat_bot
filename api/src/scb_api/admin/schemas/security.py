@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from decimal import Decimal
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
@@ -29,7 +30,7 @@ class StageUsageOut(ApiModel):
 class RequestTotals(ApiModel):
     input_tokens: int = 0
     output_tokens: int = 0
-    cost_usd: MoneyOut = 0  # type: ignore[assignment]
+    cost_usd: MoneyOut = Decimal(0)
     latency_ms: int = 0
 
 

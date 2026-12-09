@@ -1,4 +1,3 @@
-# ruff: noqa: S105
 """Secrets stay write-only; audit events record actions, not values."""
 
 from __future__ import annotations

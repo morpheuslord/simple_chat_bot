@@ -69,7 +69,9 @@ class SessionManager:
 
     async def store_pending(self, token: str, pending: PendingLogin) -> None:
         sealed = (
-            base64.b64encode(self._sealer.seal(pending.setup_secret.encode())).decode()
+            base64.b64encode(
+                self._sealer.seal(pending.setup_secret.encode(), self._context(pending.admin_id))
+            ).decode()
             if pending.setup_secret
             else None
         )
@@ -82,8 +84,17 @@ class SessionManager:
             return None
         data = json.loads(raw)
         secret = data["setup_secret"]
-        opened = self._sealer.open(base64.b64decode(secret)).decode() if secret else None
-        return PendingLogin(UUID(data["admin_id"]), opened)
+        admin_id = UUID(data["admin_id"])
+        opened = (
+            self._sealer.open(base64.b64decode(secret), self._context(admin_id)).decode()
+            if secret
+            else None
+        )
+        return PendingLogin(admin_id, opened)
+
+    @staticmethod
+    def _context(admin_id: UUID) -> bytes:
+        return b"admins.pending-totp:" + str(admin_id).encode()
 
     async def count_attempt(self, token: str) -> None:
         """Burn the pending login after too many wrong codes."""

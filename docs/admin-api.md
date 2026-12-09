@@ -149,7 +149,7 @@ type BotConfig = {
   persona: string; purpose: string; instructions: string;
   restricted_topics: string[]; restricted_patterns: string[];
   look: {
-    title: string; logo_media_id: UUID | null; bubble_icon_media_id?: UUID | null;
+    title: string; logo_media_id: UUID | null;
     bubble_position: "bottom-right" | "bottom-left";
     colors: { accent: string; background: string; text: string };
     greeting: string; placeholder: string; privacy_notice: string;
@@ -170,9 +170,10 @@ type Bot = { id: UUID; public_id: string; name: string; enabled: boolean;
              allowed_origins: string[]; config: BotConfig };
 ```
 
-Origins are exact `https://host[:port]` or `https://*.example.com`; `http://localhost`
-forms are rejected. Colors are `#rrggbb`. Config text fields have length caps (instructions
-8000, lists 100 items).
+Origins are exact `https://host[:port]` or `https://*.example.com`, plus `http://localhost[:port]` for
+development (only honoured when the install allows it). Other plain-http origins are rejected. Colors are `#rrggbb`. The config is the platform `BotConfig`; its limits apply (CTA links must be
+`https://` or `mailto:`, spend cap has two decimals, regex lists must compile, instructions max
+8000 chars). Violations come back as `422` with `fields`.
 
 | Method | Path | Notes |
 |---|---|---|
@@ -369,6 +370,8 @@ type Overview = {
            cap_usd: string }[] };
   pending: { held_items: number; permanent_review: number; failed_sources: number };
 };
+// verifications = security rows with event "verified"; blocks = security rows with outcome "blocked".
+// deflected = off_topic + sensitive; blocked totals count the security blocks.
 ```
 
 ## 11. Model playground and test sets
@@ -446,7 +449,9 @@ type ActualSpend = {
 };
 ```
 
-Outcome keys: `answered`, `refused`, `deflected`, `blocked`.
+Outcome keys: `answered` (labels answered, pleasantry), `refused` (not_in_knowledge, injection,
+abusive), `deflected` (off_topic, sensitive), `blocked` (everything else, including usage with
+no request row). `abuse_share` is the share of spend on injection and abusive messages.
 
 ### `GET /cost/token-averages?bot_id=`
 Per-stage averages for the calculator, with where they came from:
@@ -481,7 +486,8 @@ type CalculatorResponse = {
 };
 ```
 
-Month is 30 days. `blocked` and `pleasantry` messages cost nothing.
+Month is 30 days. Answered and refused messages run every configured stage (a `null`
+stage is skipped); `blocked` and `pleasantry` messages never reach a model and cost nothing.
 
 ## 13. OpenAPI
 

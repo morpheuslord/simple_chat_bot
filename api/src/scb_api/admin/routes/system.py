@@ -88,7 +88,7 @@ class SettingsRoutes(RouteGroup):
 
     async def rotate(self, request: Request) -> RotateOut:
         out = await self._settings.rotate_signing_keys()
-        await self._audit.record(request, "settings.rotate_signing_keys")
+        await self._audit.record(request, "settings.rotate_keys")
         return out
 
     async def overview(

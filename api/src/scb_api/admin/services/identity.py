@@ -1,0 +1,220 @@
+"""Postgres and Redis backing for admin accounts, sessions and short-lived keys."""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+from datetime import datetime
+from ipaddress import ip_address
+from typing import Any
+from uuid import UUID, uuid4
+
+from scb_core.crypto import KeyDerivation
+from scb_core.db import Database
+from scb_core.db.enums import RequestKind
+from scb_core.db.models import Admin, AdminSession, RequestRecord
+from scb_core.redis_store import RedisStore
+from sqlalchemy import delete, func, select, update
+from sqlalchemy.exc import IntegrityError
+
+from ..errors import Conflict
+from ..ports import AdminRecord, SessionRecord
+
+
+class SqlAdminDirectory:
+    """Admin accounts in the `admins` table."""
+
+    def __init__(self, database: Database) -> None:
+        self._db = database
+
+    @staticmethod
+    def _record(row: Admin) -> AdminRecord:
+        return AdminRecord(
+            id=row.id,
+            email=row.email,
+            password_hash=row.password_hash,
+            totp_secret_sealed=row.totp_secret,
+            is_active=row.is_active,
+            created_at=row.created_at,
+        )
+
+    async def find_by_email(self, email: str) -> AdminRecord | None:
+        async with self._db.session() as s:
+            row = await s.scalar(select(Admin).where(Admin.email == email))
+        return self._record(row) if row else None
+
+    async def get(self, admin_id: UUID) -> AdminRecord | None:
+        async with self._db.session() as s:
+            row = await s.get(Admin, admin_id)
+        return self._record(row) if row else None
+
+    async def list(self) -> list[AdminRecord]:
+        async with self._db.session() as s:
+            rows = await s.scalars(select(Admin).order_by(Admin.created_at, Admin.id))
+            return [self._record(r) for r in rows]
+
+    async def count(self) -> int:
+        async with self._db.session() as s:
+            return int(await s.scalar(select(func.count()).select_from(Admin)) or 0)
+
+    async def count_active(self) -> int:
+        async with self._db.session() as s:
+            query = select(func.count()).select_from(Admin).where(Admin.is_active.is_(True))
+            return int(await s.scalar(query) or 0)
+
+    async def create(self, email: str, password_hash: str) -> AdminRecord:
+        # The id is chosen here so a TOTP seed can be sealed against it later.
+        row = Admin(id=uuid4(), email=email, password_hash=password_hash)
+        async with self._db.session() as s:
+            s.add(row)
+            try:
+                await s.commit()
+            except IntegrityError:
+                raise Conflict("An admin with this email already exists.") from None
+            await s.refresh(row)
+        return self._record(row)
+
+    async def _set(self, admin_id: UUID, **values: Any) -> None:
+        async with self._db.session() as s:
+            await s.execute(update(Admin).where(Admin.id == admin_id).values(**values))
+            await s.commit()
+
+    async def set_password_hash(self, admin_id: UUID, password_hash: str) -> None:
+        await self._set(admin_id, password_hash=password_hash)
+
+    async def set_totp_secret(self, admin_id: UUID, sealed: bytes | None) -> None:
+        await self._set(admin_id, totp_secret=sealed)
+
+    async def set_active(self, admin_id: UUID, active: bool) -> None:
+        await self._set(admin_id, is_active=active)
+
+    async def delete(self, admin_id: UUID) -> None:
+        async with self._db.session() as s:
+            await s.execute(delete(Admin).where(Admin.id == admin_id))
+            await s.commit()
+
+
+class SqlSessionStore:
+    """Signed-in sessions in `admin_sessions` (only token hashes are stored)."""
+
+    def __init__(self, database: Database) -> None:
+        self._db = database
+
+    async def create(
+        self,
+        admin_id: UUID,
+        token_hash: str,
+        expires_at: datetime,
+        ip: str | None,
+        user_agent: str | None,
+    ) -> None:
+        async with self._db.session() as s:
+            s.add(
+                AdminSession(
+                    admin_id=admin_id,
+                    token_hash=token_hash,
+                    expires_at=expires_at,
+                    ip=ip_address(ip) if ip else None,
+                    user_agent=user_agent,
+                )
+            )
+            await s.commit()
+
+    async def get(self, token_hash: str) -> SessionRecord | None:
+        async with self._db.session() as s:
+            row = await s.scalar(select(AdminSession).where(AdminSession.token_hash == token_hash))
+        return SessionRecord(row.admin_id, row.token_hash, row.expires_at) if row else None
+
+    async def delete(self, token_hash: str) -> None:
+        async with self._db.session() as s:
+            await s.execute(delete(AdminSession).where(AdminSession.token_hash == token_hash))
+            await s.commit()
+
+    async def delete_for_admin(self, admin_id: UUID, keep_hash: str | None = None) -> None:
+        query = delete(AdminSession).where(AdminSession.admin_id == admin_id)
+        if keep_hash:
+            query = query.where(AdminSession.token_hash != keep_hash)
+        async with self._db.session() as s:
+            await s.execute(query)
+            await s.commit()
+
+
+class RedisEphemeralStore:
+    """Short-lived keys (pending logins, throttle counters, TOTP replay marks) in Redis."""
+
+    def __init__(self, store: RedisStore) -> None:
+        self._store = store
+
+    def _key(self, key: str) -> str:
+        return self._store.key(key)
+
+    async def put(self, key: str, value: str, ttl_s: int) -> None:
+        await self._store.client.set(self._key(key), value, ex=ttl_s)
+
+    async def get(self, key: str) -> str | None:
+        value = await self._store.client.get(self._key(key))
+        return None if value is None else str(value)
+
+    async def delete(self, key: str) -> None:
+        await self._store.client.delete(self._key(key))
+
+    async def put_if_absent(self, key: str, value: str, ttl_s: int) -> bool:
+        return bool(await self._store.client.set(self._key(key), value, ex=ttl_s, nx=True))
+
+    async def increment(self, key: str, ttl_s: int) -> int:
+        k = self._key(key)
+        async with self._store.client.pipeline(transaction=True) as pipe:
+            pipe.incr(k)
+            pipe.expire(k, ttl_s, nx=True)  # only the first increment sets the expiry
+            count, _ = await pipe.execute()
+        return int(count)
+
+    async def ttl(self, key: str) -> int:
+        return max(0, int(await self._store.client.ttl(self._key(key))))
+
+
+class AdminIpHasher:
+    """Keyed hash of an address, so the audit log never needs the raw value to group by it."""
+
+    LABEL = "scb/admin/audit-ip/v1"
+
+    def __init__(self, keys: KeyDerivation) -> None:
+        self._key = keys.derive(self.LABEL)
+
+    def hash(self, ip: str | None) -> str:
+        return hmac.new(self._key, (ip or "none").encode(), hashlib.sha256).hexdigest()
+
+
+class SqlAuditSink:
+    """Writes admin audit events as `requests` rows with kind=security."""
+
+    MAX_EVENT = 32  # width of requests.event
+
+    def __init__(self, database: Database, hasher: AdminIpHasher) -> None:
+        self._db = database
+        self._hasher = hasher
+
+    async def write(
+        self,
+        *,
+        event: str,
+        admin_id: UUID | None,
+        ip: str | None,
+        bot_id: UUID | None,
+        details: dict[str, Any],
+    ) -> None:
+        if len(event) > self.MAX_EVENT:
+            raise ValueError(f"audit event name too long: {event}")
+        row = RequestRecord(
+            bot_id=bot_id,
+            ip=ip_address(ip) if ip else None,
+            ip_hash=self._hasher.hash(ip),
+            kind=RequestKind.SECURITY,
+            event=event,
+            outcome="ok",
+            score_delta=0,
+            details={**details, "admin_id": str(admin_id) if admin_id else None},
+        )
+        async with self._db.session() as s:
+            s.add(row)
+            await s.commit()

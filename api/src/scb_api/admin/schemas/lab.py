@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from decimal import Decimal
 from typing import Annotated, Literal, Self
 from uuid import UUID
 
@@ -159,10 +160,10 @@ class TestRunTotals(ApiModel):
     failed: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
-    cost_usd: MoneyOut = 0  # type: ignore[assignment]
+    cost_usd: MoneyOut = Decimal(0)
     avg_input_tokens: int = 0
     avg_output_tokens: int = 0
-    avg_cost_usd: MoneyOut = 0  # type: ignore[assignment]
+    avg_cost_usd: MoneyOut = Decimal(0)
 
 
 class TestRunOut(ApiModel):
