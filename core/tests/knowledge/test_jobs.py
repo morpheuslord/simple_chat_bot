@@ -178,21 +178,30 @@ class TestRecrawlDue:
     async def test_due_source_is_queued(self, queue, bot_factory, make_source, clock) -> None:
         last = clock.now() - timedelta(hours=25)
         count = await self._due(
-            queue, bot_factory, make_source, clock,
-            settings={"recrawl_every_hours": 24}, last_ingested_at=last,
+            queue,
+            bot_factory,
+            make_source,
+            clock,
+            settings={"recrawl_every_hours": 24},
+            last_ingested_at=last,
         )
         assert count == 1
 
     async def test_not_yet_due(self, queue, bot_factory, make_source, clock) -> None:
         last = clock.now() - timedelta(hours=23)
-        assert await self._due(
-            queue, bot_factory, make_source, clock,
-            settings={"recrawl_every_hours": 24}, last_ingested_at=last,
-        ) == 0
+        assert (
+            await self._due(
+                queue,
+                bot_factory,
+                make_source,
+                clock,
+                settings={"recrawl_every_hours": 24},
+                last_ingested_at=last,
+            )
+            == 0
+        )
 
-    async def test_becomes_due_as_time_passes(
-        self, queue, bot_factory, make_source, clock
-    ) -> None:
+    async def test_becomes_due_as_time_passes(self, queue, bot_factory, make_source, clock) -> None:
         await make_source(
             await bot_factory(),
             settings={"recrawl_every_hours": 1},
@@ -220,9 +229,12 @@ class TestRecrawlDue:
         self, queue, bot_factory, make_source, clock, schedule
     ) -> None:
         last = clock.now() - timedelta(days=3650)
-        assert await self._due(
-            queue, bot_factory, make_source, clock, settings=schedule, last_ingested_at=last
-        ) == 0
+        assert (
+            await self._due(
+                queue, bot_factory, make_source, clock, settings=schedule, last_ingested_at=last
+            )
+            == 0
+        )
 
     @pytest.mark.parametrize(
         "status", [SourceStatus.QUEUED, SourceStatus.CONVERTING, SourceStatus.EMBEDDING]
@@ -231,27 +243,51 @@ class TestRecrawlDue:
         self, queue, bot_factory, make_source, clock, status
     ) -> None:
         last = clock.now() - timedelta(days=2)
-        assert await self._due(
-            queue, bot_factory, make_source, clock,
-            status=status, settings={"recrawl_every_hours": 1}, last_ingested_at=last,
-        ) == 0
+        assert (
+            await self._due(
+                queue,
+                bot_factory,
+                make_source,
+                clock,
+                status=status,
+                settings={"recrawl_every_hours": 1},
+                last_ingested_at=last,
+            )
+            == 0
+        )
 
     @pytest.mark.parametrize("status", [SourceStatus.NEEDS_REVIEW, SourceStatus.FAILED])
     async def test_review_and_failed_sources_are_recrawled(
         self, queue, bot_factory, make_source, clock, status
     ) -> None:
         last = clock.now() - timedelta(days=2)
-        assert await self._due(
-            queue, bot_factory, make_source, clock,
-            status=status, settings={"recrawl_every_hours": 1}, last_ingested_at=last,
-        ) == 1
+        assert (
+            await self._due(
+                queue,
+                bot_factory,
+                make_source,
+                clock,
+                status=status,
+                settings={"recrawl_every_hours": 1},
+                last_ingested_at=last,
+            )
+            == 1
+        )
 
     async def test_files_are_never_recrawled(self, queue, bot_factory, make_source, clock) -> None:
         last = clock.now() - timedelta(days=2)
-        assert await self._due(
-            queue, bot_factory, make_source, clock,
-            kind=SourceKind.FILE, settings={"recrawl_every_hours": 1}, last_ingested_at=last,
-        ) == 0
+        assert (
+            await self._due(
+                queue,
+                bot_factory,
+                make_source,
+                clock,
+                kind=SourceKind.FILE,
+                settings={"recrawl_every_hours": 1},
+                last_ingested_at=last,
+            )
+            == 0
+        )
 
     async def test_crawl_sources_count_and_run_once(
         self, queue, bot_factory, make_source, clock
@@ -260,8 +296,10 @@ class TestRecrawlDue:
         bot = await bot_factory()
         for _ in range(3):
             await make_source(
-                bot, kind=SourceKind.CRAWL,
-                settings={"recrawl_every_hours": 1}, last_ingested_at=last,
+                bot,
+                kind=SourceKind.CRAWL,
+                settings={"recrawl_every_hours": 1},
+                last_ingested_at=last,
             )
         assert await queue.enqueue_recrawl_due() == 3
         # They are queued now, so a second sweep finds nothing new.

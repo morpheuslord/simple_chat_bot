@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import ipaddress
+
 import httpx
 from scb_worker.processing import UrlGuard, WebCrawler
 from scb_worker.processing.crawler import Resolver
@@ -19,6 +21,13 @@ class FakeResolver(Resolver):
     async def resolve(self, host: str, port: int) -> list[str]:
         if host in self.table:
             return self.table[host]
+        if host == "localhost":
+            return ["127.0.0.1"]
+        try:
+            ipaddress.ip_address(host)
+            return [host]  # a literal address resolves to itself
+        except ValueError:
+            pass
         if host.startswith("nx"):
             raise FetchError("not found")
         return ["93.184.216.34"]

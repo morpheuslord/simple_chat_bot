@@ -55,14 +55,17 @@ class KnowledgeRepository:
             source = await session.get(KnowledgeSource, source_id)
             if source is None:
                 return None
-            upload_path = None
+            # Uploads are found through a media row (settings.media_id) or a plain
+            # relative path (settings.path) under MEDIA_DIR.
+            raw_path = (source.settings or {}).get("path")
+            upload_path = raw_path if isinstance(raw_path, str) else None
             media_id = (source.settings or {}).get("media_id")
             if source.kind is SourceKind.FILE and media_id:
                 try:
                     media = await session.get(Media, uuid.UUID(str(media_id)))
                 except ValueError:
                     media = None
-                upload_path = media.path if media else None
+                upload_path = media.path if media else upload_path
             return SourceRecord(
                 id=source.id,
                 bot_id=source.bot_id,

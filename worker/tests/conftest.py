@@ -15,12 +15,11 @@ from scb_core.db.models import KnowledgeSource, Media
 from scb_core.knowledge.embedding import KnowledgeEmbedder
 from scb_core.knowledge.jobs import IngestionQueue
 from scb_core.redis_store import RedisStore
-from worker_fakes import FakeResolver, Site
-
 from scb_worker.ingestion.ingestor import SourceIngestor
 from scb_worker.ingestion.media import MediaStore
 from scb_worker.ingestion.repository import KnowledgeRepository
 from scb_worker.processing import SourceProcessor
+from worker_fakes import FakeResolver, Site
 
 
 class FakeEmbedder(KnowledgeEmbedder):
@@ -148,9 +147,7 @@ def shared_processor() -> SourceProcessor:
 
 
 @pytest.fixture
-def ingest_env(
-    database: Database, tmp_path: Path, shared_processor: SourceProcessor
-) -> IngestEnv:
+def ingest_env(database: Database, tmp_path: Path, shared_processor: SourceProcessor) -> IngestEnv:
     site = Site()
     site.add("example.com", "/robots.txt", "", "text/plain", status=404)
     processor = SourceProcessor(
