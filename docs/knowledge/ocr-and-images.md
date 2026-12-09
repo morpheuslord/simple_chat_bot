@@ -1,0 +1,59 @@
+# OCR and images
+
+## OCR
+
+OCR runs in the worker with **RapidOCR on CPU**, inside Docling. Models are baked into the image at build time (`scb-worker download-models`), so the worker runs fully offline.
+
+| Input | OCR |
+|---|---|
+| PDF with real text | Not needed. Text layer is used. |
+| Scanned PDF | Full-page OCR |
+| PNG, JPG, WEBP, TIFF | Full-page OCR |
+| Figures inside documents | OCR text kept on the knowledge image |
+
+OCR on a small ARM board is slow. The worker has CPU thread and memory limits (`WORKER_THREADS`, `WORKER_CPUS`, `WORKER_MEMORY`), so a long scan runs for minutes without starving the API.
+
+!!! tip "Improve OCR quality"
+    Use 300 dpi scans, upright pages, good contrast. Avoid photos taken at an angle. For important documents, ask for the original digital file.
+
+## Images become knowledge images
+
+Every figure in a document and every uploaded image is stored as a **knowledge image** with:
+
+- a caption (if the document has one)
+- the OCR text
+- its source, page and position
+- links to the chunks next to it
+
+```mermaid
+flowchart LR
+    DOC["Document"] --> FIG["Figure"]
+    FIG --> KI["Knowledge image<br/>caption, OCR text, location"]
+    DOC --> CH["Nearby chunk"]
+    KI <-->|"chunk_images"| CH
+    KI --> ST["state: held at first"]
+```
+
+## How images reach visitors
+
+An image is shown **only** when:
+
+1. it is `approved`, and
+2. it is linked to a passage the answer **cited**.
+
+The model cannot pick an arbitrary image. The output validator rejects image IDs that are not linked to cited passages. See [Images and signed media](../flows/images.md).
+
+## Why images start held
+
+Screenshots and diagrams often reveal things text screening cannot see: internal URLs, admin consoles, hostnames in a terminal, customer names. So images are `held` by default and a human approves them. Do not skip this.
+
+## What is not done in 0.1.0
+
+The platform does not generate AI descriptions of images. Searchability relies on captions, OCR text and the surrounding chunks. Write captions in your documents.
+
+## Image checklist
+
+- [ ] Remove or blur internal URLs, tokens, usernames, customer data
+- [ ] Give each figure a caption in the source document
+- [ ] Prefer clean diagrams over raw screenshots
+- [ ] Approve images one at a time, looking at each
