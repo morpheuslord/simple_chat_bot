@@ -51,17 +51,35 @@ class TokenPrice(BaseModel):
 
     def cost(self, tokens: TokenCounts) -> Decimal:
         """Cost in USD of the given tokens at this price."""
-        cached = tokens.cache_read_tokens + tokens.cache_write_tokens
-        uncached = max(tokens.input_tokens - cached, 0)
+        return self.rate(
+            Decimal(tokens.input_tokens),
+            Decimal(tokens.output_tokens),
+            Decimal(tokens.cache_read_tokens),
+            Decimal(tokens.cache_write_tokens),
+        )
+
+    def rate(
+        self,
+        input_tokens: Decimal,
+        output_tokens: Decimal,
+        cache_read_tokens: Decimal = Decimal(0),
+        cache_write_tokens: Decimal = Decimal(0),
+    ) -> Decimal:
+        """Cost in USD for (possibly fractional, averaged) token counts.
+
+        `input_tokens` includes the cached ones; those are charged at the
+        cache prices instead of the input price.
+        """
+        uncached = max(input_tokens - cache_read_tokens - cache_write_tokens, Decimal(0))
         read = self.input_per_mtok if self.cache_read_per_mtok is None else self.cache_read_per_mtok
         write = (
             self.input_per_mtok if self.cache_write_per_mtok is None else self.cache_write_per_mtok
         )
         total = (
-            Decimal(uncached) * self.input_per_mtok
-            + Decimal(tokens.cache_read_tokens) * read
-            + Decimal(tokens.cache_write_tokens) * write
-            + Decimal(tokens.output_tokens) * self.output_per_mtok
+            uncached * self.input_per_mtok
+            + cache_read_tokens * read
+            + cache_write_tokens * write
+            + output_tokens * self.output_per_mtok
         )
         return total / MILLION
 

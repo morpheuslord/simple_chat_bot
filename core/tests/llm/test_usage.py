@@ -7,10 +7,10 @@ from decimal import Decimal
 from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, UserPromptPart
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.usage import RequestUsage
+from scb_core.db.enums import ProviderKind, UsageStage
 from scb_core.llm.factory import BuiltModel, ModelChoice
 from scb_core.llm.prices import ModelPriceEntry, PriceBook, TokenPrice
-from scb_core.llm.providers import ProviderKind
-from scb_core.llm.usage import UsageRecorder, UsageStage
+from scb_core.llm.usage import UsageRecorder
 
 MAIN = ModelChoice(ProviderKind.OLLAMA, "main-model", True)
 BACKUP = ModelChoice(ProviderKind.OPENAI_COMPATIBLE, "backup-model", True)

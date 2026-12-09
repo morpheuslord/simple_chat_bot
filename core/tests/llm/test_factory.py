@@ -17,13 +17,14 @@ from pydantic_ai.models.ollama import OllamaModel
 from pydantic_ai.models.openai import OpenAIChatModel, OpenAIResponsesModel
 from pydantic_ai.models.openrouter import OpenRouterModel
 from scb_core.bots import ModelRef
+from scb_core.db.enums import ProviderKind
 from scb_core.llm.factory import (
     ModelCallLimits,
     ModelFactory,
     ModelNotSinglePassCapable,
     ModelUnavailable,
 )
-from scb_core.llm.providers import ProviderConfig, ProviderCredentials, ProviderKind
+from scb_core.llm.providers import ProviderConfig, ProviderCredentials
 
 from .conftest import InMemoryProviders
 

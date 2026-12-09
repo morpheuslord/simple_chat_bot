@@ -5,14 +5,13 @@ from __future__ import annotations
 from decimal import Decimal
 
 import pytest
+from scb_core.db.enums import PriceSource, ProviderKind
 from scb_core.llm.prices import (
     ModelPriceEntry,
     PriceBook,
-    PriceSource,
     TokenCounts,
     TokenPrice,
 )
-from scb_core.llm.providers import ProviderKind
 
 
 def _price(**kw: str) -> TokenPrice:
