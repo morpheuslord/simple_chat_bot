@@ -3,13 +3,10 @@ name: docs
 # Builds the MkDocs site and publishes it to GitHub Pages.
 # One-time setup: repository Settings, Pages, Source = "GitHub Actions".
 on:
+  # Every push to main rebuilds and republishes the site, so it never lags
+  # behind the code it documents.
   push:
     branches: [main]
-    paths:
-      - "docs/**"
-      - "mkdocs.yml"
-      - "CHANGELOG.md"
-      - ".github/workflows/docs.yml"
   workflow_dispatch:
 
 permissions:

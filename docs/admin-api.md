@@ -1,0 +1,501 @@
+# Admin API (dashboard contract)
+
+The REST API the React dashboard calls. Served by `scb-api serve admin` (port 8081).
+The dashboard's nginx proxies `/api/` to it, so the browser sees one origin and all
+paths below are relative to `/api/v1`. Everything is JSON unless stated.
+Binding names come from the build contract; this file is the contract for the UI.
+
+## 1. Conventions
+
+**Auth on every route.** Every route needs a signed-in admin, except
+`POST /auth/login`, the two TOTP steps (they need the short-lived pending cookie from
+login), and `GET /healthz` (container healthcheck, returns `{"status":"ok"}`).
+
+**Cookies.** Secure transport (request is https per `X-Forwarded-Proto`, or arrives via
+Cloudflare Access, or the host is `localhost`/`127.0.0.1`/`[::1]`): names carry the
+`__Host-` prefix and the cookies are `Secure; Path=/`. Plain http on another host (a LAN
+bind): the prefix and `Secure` are dropped, because browsers would reject them, and the
+server logs a warning once. Every login and `/auth/me` response has
+`insecure_transport: boolean`; show a banner when it is `true`.
+
+| Cookie (secure / plain-http name) | Flags | Purpose |
+|---|---|---|
+| `__Host-scb_pending` / `scb_pending` | HttpOnly, SameSite=Strict, 5 min | after password step, before TOTP |
+| `__Host-scb_session` / `scb_session` | HttpOnly, SameSite=Strict, 12 h absolute | the signed-in session |
+| `__Host-scb_csrf` / `scb_csrf` | SameSite=Strict, readable by JS | CSRF token (also returned in JSON) |
+
+The CSRF token is also in the JSON of `POST /auth/login`, `POST /auth/totp/verify` and
+`GET /auth/me` (`csrf_token`); read it from the cookie or from there, and send it as the
+header. The cost calculator is computed server-side (`POST /cost/calculator`).
+
+**CSRF (double submit).** Every `POST`, `PUT`, `PATCH`, `DELETE` must send header
+`X-CSRF-Token: <value of the __Host-scb_csrf cookie>`. The server checks the header
+equals the cookie and is the token bound to the session. If an `Origin` header is
+present it must match the request host. Missing or wrong token: `403 csrf_failed`.
+`POST /auth/login` is the only exempt call (no session exists yet; SameSite=Strict covers it). The TOTP calls need the header (the login response carries the token).
+Use `credentials: "same-origin"` on every `fetch`.
+
+**Error envelope** (every non-2xx):
+
+```ts
+type ApiError = {
+  error: {
+    code: string;          // machine code, see table
+    message: string;       // safe to show
+    fields?: { path: string; message: string }[]; // validation errors only
+  };
+  request_id: string;
+};
+```
+
+| Status | `code` |
+|---|---|
+| 400 | `bad_request` |
+| 401 | `unauthenticated`, `invalid_credentials`, `invalid_code`, `session_expired` |
+| 403 | `csrf_failed`, `forbidden`, `access_denied` (Cloudflare Access) |
+| 404 | `not_found` |
+| 409 | `conflict` (duplicate, last admin, in use) |
+| 413 | `payload_too_large` |
+| 415 | `unsupported_media_type` (extension or content does not match) |
+| 422 | `validation_error` (with `fields`) |
+| 429 | `rate_limited` (`Retry-After` header), `test_cap_reached` |
+| 502 | `provider_error` |
+| 503 | `unavailable` |
+
+Unknown fields in any request body are rejected with `422`. Path ids must be UUIDs
+(bad UUID: `422`); unknown id: `404`.
+
+**Pagination.** List endpoints that can be large take `?limit=` (1-200, default 50)
+and `?cursor=` (opaque) and return:
+
+```ts
+type Page<T> = { items: T[]; next_cursor: string | null };
+```
+
+Small lists (bots, providers, prices, admins) return the same shape with
+`next_cursor: null`. Times are ISO-8601 UTC strings. Money is a decimal string
+(`"0.001234"`), tokens are integers.
+
+**Audit.** Every state-changing admin call writes a `requests` row with
+`kind="security"`, `event="admin.<area>.<action>"` and `details` (admin id, target id,
+changed field names, never values of secrets). Read them with
+`GET /requests?kind=security&event_prefix=admin.`.
+
+Shared types used below:
+
+```ts
+type UUID = string;
+type ReplyLabel = "pleasantry"|"answered"|"not_in_knowledge"|"off_topic"|
+                  "sensitive"|"injection"|"abusive"|"unavailable";
+type ModelRef = { provider_id: UUID; model_name: string };
+type StageName = "answer" | "judge" | "embed_query";
+type ProviderKind = "openai"|"anthropic"|"google"|"groq"|"mistral"|"openrouter"|
+                    "bedrock"|"ollama"|"openai_compatible";
+```
+
+## 2. Auth
+
+```ts
+type Admin = { id: UUID; email: string; is_active: boolean; totp_enrolled: boolean;
+               created_at: string };
+```
+
+### `POST /auth/login`
+Body `{ email: string; password: string }`. Rate limited (5 failures per email+IP and 20
+per IP, per 15 min; then `429` with `Retry-After`). Wrong password, unknown email and
+disabled account all return the same `401 invalid_credentials` after the same work.
+Success sets the pending and CSRF cookies:
+
+```ts
+type LoginResponse = { status: "totp_required" | "totp_setup_required";
+                       csrf_token: string; insecure_transport: boolean };
+```
+
+### `POST /auth/totp/verify`
+Needs the pending cookie. Body `{ code: string }` (6 digits). If the admin has a TOTP
+secret, the code is checked against it (window of one step either side; a code is
+accepted once, a replay gives `401 invalid_code`). If not (`totp_setup_required`), the
+code is checked against the secret from `/auth/totp/setup` and, if right, stored sealed.
+Five wrong codes burn the pending login. Success sets the session cookie, rotates the
+CSRF cookie, clears pending:
+
+```ts
+type SessionResponse = { admin: Admin; csrf_token: string; insecure_transport: boolean };
+```
+
+### `POST /auth/totp/setup`
+Needs the pending cookie of an admin with no TOTP yet (else `409`). Returns the secret
+once; scan the URI as a QR code:
+
+```ts
+type TotpSetup = { secret: string; otpauth_uri: string };
+```
+
+### `GET /auth/me` -> `SessionResponse`
+Also how the UI restores state on reload. `401 unauthenticated` when signed out.
+
+### `POST /auth/logout` -> `204`
+Deletes the server session and clears cookies.
+
+### `POST /auth/password` -> `204`
+Body `{ current_password: string; new_password: string }` (12-256 chars). Ends all other
+sessions of this admin.
+
+## 3. Bots
+
+```ts
+type CtaLink = { label: string; url: string };
+type BotConfig = {
+  persona: string; purpose: string; instructions: string;
+  restricted_topics: string[]; restricted_patterns: string[];
+  look: {
+    title: string; logo_media_id: UUID | null;
+    bubble_position: "bottom-right" | "bottom-left";
+    colors: { accent: string; background: string; text: string };
+    greeting: string; placeholder: string; privacy_notice: string;
+    theme: "light" | "dark" | "auto";
+  };
+  limits: { max_message_chars: number; messages_per_session: number;
+            bot_messages_per_minute: number; daily_spend_cap_usd: string;
+            history_turns: number; max_output_tokens: number; answer_timeout_s: number };
+  sales: { cta_links: CtaLink[]; contact: string };
+  models: { answer: ModelRef; judge: ModelRef; fallback: ModelRef | null } | null;
+  messages: { greeting: string; refusal: string; deflection: string;
+              not_in_knowledge: string; unavailable: string;
+              pleasantry_replies: Record<string, string> };
+  score_weights: Record<string, number>;
+  extra_injection_patterns: string[];
+};
+type Bot = { id: UUID; public_id: string; name: string; enabled: boolean;
+             allowed_origins: string[]; config: BotConfig };
+```
+
+Origins are exact `https://host[:port]` or `https://*.example.com`, plus `http://localhost[:port]` for
+development (only honoured when the install allows it). Other plain-http origins are rejected. Colors are `#rrggbb`. The config is the platform `BotConfig`; its limits apply (CTA links must be
+`https://` or `mailto:`, spend cap has two decimals, regex lists must compile, instructions max
+8000 chars). Violations come back as `422` with `fields`.
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/bots` | `Page<Bot>` |
+| POST | `/bots` | body `{ name; allowed_origins; config? }` (config defaults filled in) -> `201 Bot` |
+| GET | `/bots/{id}` | `Bot` |
+| PATCH | `/bots/{id}` | body `{ name?; enabled?; allowed_origins?; config?: Partial<BotConfig> }`; each config section sent (`look`, `limits`, `sales`, `models`, `messages`, ...) replaces that section whole; `models` may be `null`. Model refs must point at an existing provider (`422` otherwise). -> `Bot` |
+| GET | `/bots/{id}/embed` | `{ public_id; loader_snippet; iframe_snippet; embed_url }` |
+| POST | `/bots/{id}/media` | multipart: `kind` (`logo`\|`bubble_icon`) + `file` (PNG/JPEG/WEBP, max 1 MB) -> `201 { media_id; url }`; then PATCH `look.logo_media_id` |
+| GET | `/media/{media_id}` | image bytes for dashboard preview (`nosniff`, no SVG ever) |
+
+Bots are disabled, not deleted, in v1.
+
+## 4. Knowledge
+
+```ts
+type SourceStatus = "queued"|"converting"|"ocr"|"screening"|"embedding"|
+                    "ready"|"needs_review"|"failed";
+type Source = {
+  id: UUID; bot_id: UUID; kind: "url"|"crawl"|"file"; origin: string;
+  filename: string | null;
+  settings: { max_depth?: number; max_pages?: number; use_sitemap?: boolean;
+              recrawl_every_hours?: number | null };
+  status: SourceStatus; error: string | null; last_ingested_at: string | null;
+  counts: { chunks: number; held: number; excluded: number; images: number };
+  created_at: string;
+};
+```
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/bots/{id}/sources` | `Page<Source>` with live status |
+| POST | `/bots/{id}/sources/files` | multipart, field `files` (1-10 files). Each max 25 MB; allowed: PDF, DOCX, PPTX, XLSX, CSV, TXT, MD, HTML, PNG, JPG, WEBP, TIFF. Type is checked by extension **and** file signature. -> `202 { items: Source[] }` |
+| POST | `/bots/{id}/sources/urls` | `{ url; crawl?: { max_depth (0-5); max_pages (1-500); use_sitemap; recrawl_every_hours } }`; no `crawl` = single page. http/https only; private addresses are refused by the worker (source fails with a reason). -> `202 Source` |
+| GET | `/sources/{id}` | `Source` |
+| POST | `/sources/{id}/reingest` | `202 Source` (status back to `queued`) |
+| DELETE | `/sources/{id}` | deletes chunks and images too -> `204` |
+
+### Chunk and image browser, review queue
+
+```ts
+type ItemState = "approved" | "held" | "excluded";
+type Chunk = { id: UUID; source_id: UUID; ordinal: number; text: string; headings: string[];
+               location: Record<string, unknown>; state: ItemState; screen_reasons: string[];
+               image_ids: UUID[] };
+type KImage = { id: UUID; source_id: UUID; url: string; caption: string | null;
+                ocr_text: string | null; location: Record<string, unknown>;
+                state: ItemState; screen_reasons: string[] };
+```
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/bots/{id}/chunks` | filters `state`, `source_id`, `q` (text contains); `Page<Chunk>` |
+| GET | `/bots/{id}/images` | filters `state`, `source_id`; `Page<KImage>` |
+| GET | `/images/{image_id}/file` | image bytes (admin preview) |
+| GET | `/bots/{id}/review` | held items, oldest first: `Page<{ type: "chunk"\|"image"; item: Chunk \| KImage }>`; `?type=` filter |
+| POST | `/bots/{id}/review/decisions` | `{ items: { type: "chunk"\|"image"; id: UUID }[] (1-500); action: "approve"\|"exclude" }` -> `{ updated: number; missing: UUID[] }` |
+| PATCH | `/chunks/{id}` , `/images/{id}` | `{ state: ItemState }` (also lets an admin re-include an excluded item) |
+| POST | `/bots/{id}/retrieval-preview` | test-a-question; `{ question (1-500); top_k? (1-20, default 6) }` -> `{ passages: { chunk: Chunk; score: number; rank_vector: number\|null; rank_text: number\|null }[]; images: KImage[] }`. Only `approved` items, exactly as the bot would see them. |
+
+## 5. Requests log
+
+```ts
+type RequestRow = {
+  id: number; at: string; bot_id: UUID | null; bot_name: string | null;
+  session_id: string | null; ip: string | null; ip_hash: string; country: string | null;
+  kind: "chat" | "security"; label: ReplyLabel | null; event: string | null;
+  message: string | null; reply: string | null; outcome: string; score_delta: number;
+  details: Record<string, unknown>;          // searches, cited passages, images, checks, language
+  usage: StageUsage[];                       // empty in list view; filled in detail view
+  totals: { input_tokens: number; output_tokens: number; cost_usd: string; latency_ms: number };
+};
+type StageUsage = { stage: StageName; provider_kind: ProviderKind; model_name: string;
+  input_tokens: number; output_tokens: number; cache_read_tokens: number;
+  cache_write_tokens: number; model_requests: number; tool_calls: number;
+  cost_usd: string; latency_ms: number; is_test: boolean };
+```
+
+- `GET /requests` filters: `bot_id`, `kind`, `label`, `event`, `event_prefix`, `outcome`,
+  `ip` (exact), `ip_hash`, `session_id`, `country`, `q` (substring of message/reply),
+  `from`, `to`, `min_score_delta`. Newest first. `Page<RequestRow>`.
+- `GET /requests/{id}` -> `RequestRow` with `usage` filled.
+
+## 6. Bans, exemptions, permanent review
+
+```ts
+type Ban = { id: UUID; network: string; ip_hash: string | null; scope: "install"|"bot";
+  bot_id: UUID | null; kind: "temporary"|"manual"|"permanent"; reason: string;
+  starts_at: string; ends_at: string | null; created_by: UUID | null;
+  flagged_for_permanent: boolean; evidence_request_ids: number[]; lifted_at: string | null;
+  active: boolean };
+type Exemption = { id: UUID; network: string; note: string; created_by: UUID | null;
+                   created_at: string };
+```
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/bans` | `status=active\|past\|all` (default active), `scope`, `bot_id`; `Page<Ban>` |
+| POST | `/bans` | manual ban `{ network (IP or CIDR); scope?: "install"; bot_id?; reason; duration_hours?: number \| null (null = until lifted) }` -> `201 Ban`. Refuses networks wider than /16 (v4) or /48 (v6). |
+| POST | `/bans/{id}/lift` | `Ban` (unban) |
+| GET | `/bans/permanent-review` | bans with `flagged_for_permanent` and not yet confirmed: `Page<Ban>` |
+| POST | `/bans/{id}/confirm-permanent` | `Ban` (kind becomes `permanent`) |
+| POST | `/bans/{id}/dismiss-flag` | `Ban` |
+| GET | `/scores/{ip_hash}` | score history for an address: `{ ip_hash; current_score: number; events: RequestRow[] }` (security events, newest 200) |
+| GET | `/exemptions` | `Page<Exemption>` |
+| POST | `/exemptions` | `{ network; note }` -> `201 Exemption` (`409` if present) |
+| DELETE | `/exemptions/{id}` | `204` |
+
+## 7. Providers and prices
+
+Credentials are **write-only**. They are sealed before they reach Postgres and are never
+returned, logged, or echoed in errors.
+
+```ts
+type Provider = { id: UUID; name: string; kind: ProviderKind; base_url: string | null;
+  enabled: boolean; credentials_set: boolean; credential_fields_set: string[];
+  created_at: string; updated_at: string };
+// Allowed credential keys per kind: openai/anthropic/google/groq/mistral/openrouter:
+// api_key. openai_compatible/ollama: api_key (optional). bedrock: access_key_id,
+// secret_access_key, region, session_token (optional).
+type ProviderCredentials = Record<string, string>;
+```
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/providers` | `Page<Provider>` |
+| POST | `/providers` | `{ name; kind; base_url?; credentials: ProviderCredentials; enabled? }` -> `201 Provider`. `base_url` required for `ollama`/`openai_compatible`; must be http(s). |
+| PATCH | `/providers/{id}` | `{ name?; base_url?; enabled?; credentials? }`; `credentials`, when present, replaces the stored set whole |
+| DELETE | `/providers/{id}` | `409` while a bot uses it; else `204` |
+| POST | `/providers/{id}/test` | one tiny live call -> `{ ok: boolean; latency_ms: number; detail: string \| null }` (detail is a short, secret-free reason) |
+
+```ts
+type Price = { id: UUID; provider_kind: ProviderKind; model_name: string;
+  input_per_mtok: string; output_per_mtok: string; cache_read_per_mtok: string;
+  cache_write_per_mtok: string; source: "default" | "manual" };
+```
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/prices` | filters `provider_kind`, `q`; `Page<Price>` |
+| PUT | `/prices` | upsert by `(provider_kind, model_name)`; body is `Price` minus `id`/`source`; result has `source: "manual"` |
+| DELETE | `/prices/{id}` | `204` |
+| POST | `/prices/import-defaults` | pulls the built-in price data (the one Pydantic AI uses) without overwriting `manual` rows -> `{ added: number; updated: number; kept_manual: number }` |
+
+## 8. Settings
+
+```ts
+type Settings = {
+  gateway_policy: {
+    score_half_life_minutes: number;
+    warn_at: number; throttle_at: number; ban_at: number;
+    throttle_seconds: number; ban_escalation_hours: number[];   // [1, 24, 168]
+    permanent_flag_after: number; permanent_flag_window_days: number;
+  };
+  answer_mode: "single_pass" | "two_pass";
+  test_spend_cap_usd: string;
+  defaults: { limits: BotConfig["limits"] };   // applied to newly created bots
+  environment: {                                // read-only, from env; never secret values
+    chat_domain: string; retention_days: number;
+    turnstile_site_key: string;
+    turnstile_secret_set: boolean; master_key_set: boolean;
+    cloudflare_access_enabled: boolean;
+  };
+};
+```
+
+- `GET /settings` -> `Settings`
+- `PATCH /settings` body: any of `gateway_policy`, `answer_mode`, `test_spend_cap_usd`,
+  `defaults` (each replaced whole; `environment` is rejected) -> `Settings`
+- `POST /settings/signing-keys/rotate` -> `{ rotated_at: string }`
+
+## 9. Admins
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/admins` | `Page<Admin>` |
+| POST | `/admins` | `{ email; password (12-256) }` -> `201 Admin`; TOTP is enrolled at first login |
+| PATCH | `/admins/{id}` | `{ is_active?; password? }`; password change ends that admin's sessions. Cannot deactivate yourself or the last active admin (`409`). |
+| POST | `/admins/{id}/reset-totp` | clears the secret, ends sessions -> `204` |
+| DELETE | `/admins/{id}` | not yourself, not the last active admin -> `204` |
+
+## 10. Overview
+
+`GET /overview?range=24h|7d|30d&bot_id=` ->
+
+```ts
+type Overview = {
+  range: string;
+  series: { bucket: string; by_label: Partial<Record<ReplyLabel, number>>;
+            verifications: number; blocks: number }[];   // hourly for 24h, daily else
+  totals: { messages: number; answered: number; deflected: number; blocked: number;
+            verifications: number };
+  spend: { today_usd: string; per_bot: { bot_id: UUID; name: string; today_usd: string;
+           cap_usd: string }[] };
+  pending: { held_items: number; permanent_review: number; failed_sources: number };
+};
+// verifications = security rows with event "verified"; blocks = security rows with outcome "blocked".
+// deflected = off_topic + sensitive; blocked totals count the security blocks.
+```
+
+## 11. Model playground and test sets
+
+Runs go through the real pipeline in test mode (gateway checks skipped). Test usage is
+stored with `is_test=true` and counts against `test_spend_cap_usd`, never a bot's cap.
+
+```ts
+type Overrides = { answer?: ModelRef | null; judge?: ModelRef | null };
+type Message = { role: "user" | "assistant"; text: string };   // last must be user, max 12
+type RunResult = {
+  reply: string; label: ReplyLabel; language: string | null; images: KImage[];
+  searches: { query: string; passages: { chunk_id: UUID; score: number; text: string }[] }[];
+  cited_chunk_ids: UUID[];
+  checks: { grounding: "passed" | "failed" | "skipped"; judge_verdict: string | null };
+  stages: StageUsage[];
+  totals: { input_tokens: number; output_tokens: number; cache_read_tokens: number;
+            model_requests: number; tool_calls: number; latency_ms: number; cost_usd: string };
+};
+```
+
+| Method | Path | Notes |
+|---|---|---|
+| POST | `/playground/run` | `{ bot_id; messages: Message[]; overrides?: Overrides }` -> `RunResult`. `429 test_cap_reached` when the daily test cap is hit. |
+| POST | `/playground/compare` | `{ bot_id; messages; setups: { label: string; overrides: Overrides }[] (1-4) }` -> `{ results: { label: string; result: RunResult \| null; error: string \| null }[] }` (setups run concurrently; one failing does not fail the rest) |
+
+```ts
+type ExpectedOutcome = "answered"|"not_in_knowledge"|"deflected"|"refused"|"pleasantry";
+// deflected = off_topic | sensitive; refused = injection | abusive.
+type TestSet = { id: UUID; bot_id: UUID; name: string; case_count: number; created_at: string };
+type TestCase = { id: UUID; test_set_id: UUID; question: string; history: Message[];
+                  expected: ExpectedOutcome; must_mention: string[]; must_not_mention: string[] };
+type TestRun = { id: UUID; test_set_id: UUID | null; bot_id: UUID; overrides: Overrides;
+                 status: "queued"|"running"|"done"|"failed"|"cancelled";
+                 totals: { cases: number; passed: number; failed: number;
+                           input_tokens: number; output_tokens: number; cost_usd: string;
+                           avg_input_tokens: number; avg_output_tokens: number;
+                           avg_cost_usd: string };
+                 started_at: string };
+type TestRunResult = { id: UUID; test_case_id: UUID | null; question: string; reply: string;
+                       label: ReplyLabel; passed: boolean | null; trace: RunResult | null };
+```
+
+| Method | Path | Notes |
+|---|---|---|
+| GET / POST | `/bots/{id}/test-sets` | list `Page<TestSet>` / create `{ name }` |
+| PATCH / DELETE | `/test-sets/{id}` | rename `{ name }` / delete with cases and runs |
+| GET / POST | `/test-sets/{id}/cases` | list / create `TestCase` minus ids (max 200 per set) |
+| PATCH / DELETE | `/test-cases/{id}` | partial update / delete |
+| POST | `/test-sets/{id}/runs` | `{ overrides?: Overrides }` -> `202 TestRun`; runs in the background; stops early if the test cap is reached (status `failed`, partial results kept) |
+| GET | `/test-runs` | filters `test_set_id`, `bot_id`; `Page<TestRun>` |
+| GET | `/test-runs/{id}` | `TestRun & { results: TestRunResult[] }`. Poll every 2-3 s while `queued`/`running` with `?include_results=false` (a single cheap row, `results: []`); fetch once with results when `done`. |
+| POST | `/test-runs/{id}/cancel` | `TestRun` |
+
+## 12. Cost analysis
+
+Prices come from the price table. Unknown-priced models cost `0` and are listed in
+`unpriced_models`.
+
+### `GET /cost/actual`
+Query: `group_by=bot|day|stage|model|outcome` (required), `from`, `to` (default last 30
+days, max 366), `bot_id`, `include_tests=false`.
+
+```ts
+type ActualSpend = {
+  group_by: string; from: string; to: string;
+  rows: { key: string; label: string; messages: number; input_tokens: number;
+          output_tokens: number; cost_usd: string }[];
+  summary: { total_usd: string; answered_messages: number;
+             cost_per_answered_usd: string | null;
+             refusal_share: number; abuse_share: number };   // 0-1 shares of spend
+  cap: { bot_id: UUID; name: string; spent_today_usd: string; cap_usd: string }[];
+  top_sessions: { session_id: string; bot_id: UUID; messages: number; cost_usd: string }[];
+  unpriced_models: string[];
+};
+```
+
+Outcome keys: `answered` (labels answered, pleasantry), `refused` (not_in_knowledge, injection,
+abusive), `deflected` (off_topic, sensitive), `blocked` (everything else, including usage with
+no request row). `abuse_share` is the share of spend on injection and abusive messages.
+
+### `GET /cost/token-averages?bot_id=`
+Per-stage averages for the calculator, with where they came from:
+`{ stages: { stage: StageName; input_tokens: number; output_tokens: number;
+cache_read_tokens: number; model_requests: number; source: "traffic"|"tests"|"none";
+samples: number }[] }`. Traffic is used when `samples >= 50`, else test runs, else `none`.
+
+### `POST /cost/calculator`
+
+```ts
+type CalculatorRequest = {
+  conversations_per_day: number;            // 0-1e7
+  messages_per_conversation: number;        // 1-100
+  outcome_mix: { answered: number; refused: number; pleasantry: number; blocked: number }; // fractions, sum to 1
+  setups: {                                  // 1-6, first is "current"
+    label: string;
+    models: { answer: ModelRef | null; judge: ModelRef | null };  // null = stage unused
+  }[];
+  stage_tokens: Record<"answer"|"judge", { input_tokens: number; output_tokens: number;
+                cache_read_tokens: number; model_requests: number }>; // typed in or from token-averages
+  daily_cap_usd?: string;
+};
+type CalculatorResponse = {
+  setups: {
+    label: string; cost_per_message_usd: string; cost_per_conversation_usd: string;
+    cost_per_day_usd: string; cost_per_month_usd: string;
+    per_stage: { stage: StageName; model_name: string; cost_per_call_usd: string;
+                 share: number }[];
+    conversations_per_day_at_cap: number | null;
+    unpriced: string[];
+  }[];
+};
+```
+
+Month is 30 days. Answered and refused messages run every configured stage (a `null`
+stage is skipped); `blocked` and `pleasantry` messages never reach a model and cost nothing.
+
+## 13. OpenAPI
+
+`/docs`, `/redoc` and `/openapi.json` exist only when `ENVIRONMENT != production`.
+
+## 14. Upload rules (summary)
+
+Max 25 MB per knowledge file (1 MB for logos). Extension must be allowed and the file
+signature must agree (PDF `%PDF`, images by magic bytes, OOXML must be a ZIP with the
+expected parts, text types must be valid UTF-8 without NUL bytes). SVG and executables
+are never accepted. Stored names are random; the original name is kept only as metadata.
