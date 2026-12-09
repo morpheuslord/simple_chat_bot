@@ -324,7 +324,7 @@ async def test_guarded_messages_never_call_a_model(
     assert kit.retriever.queries == []
     assert len(reply.usage) == 1
     row = reply.usage[0]
-    assert (row.provider_kind, row.cost_usd, row.model_requests) == ("none", 0, 0)
+    assert (row.provider_kind, row.cost_usd, row.model_requests) == ("none", Decimal(0), 0)
 
 
 async def test_rtl_question_reaches_the_model(bot: BotView) -> None:

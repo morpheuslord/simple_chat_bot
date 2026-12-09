@@ -32,21 +32,23 @@ class TestBadIds:
     @pytest.mark.parametrize(
         "bad", ["not-a-uuid", "123", "'; DROP TABLE bots;--", "%00", "x" * 500]
     )
-    async def test_bad_uuid_is_422(self, signed_in: Harness, method: str, template: str, bad: str):
+    async def test_bad_uuid_is_422(
+        self, signed_in: Harness, method: str, template: str, bad: str
+    ) -> None:
         r = await signed_in.call(
             method, template.format(bad), json={} if method in ("PATCH", "POST") else None
         )
         assert r.status_code == 422, r.text
 
-    async def test_unknown_uuid_is_404(self, signed_in: Harness):
+    async def test_unknown_uuid_is_404(self, signed_in: Harness) -> None:
         assert (await signed_in.get(f"/bots/{uuid4()}")).status_code == 404
 
-    async def test_request_id_must_be_an_int(self, signed_in: Harness):
+    async def test_request_id_must_be_an_int(self, signed_in: Harness) -> None:
         assert (await signed_in.get("/requests/abc")).status_code == 422
 
 
 class TestBots:
-    async def test_create_and_list(self, signed_in: Harness):
+    async def test_create_and_list(self, signed_in: Harness) -> None:
         r = await signed_in.post(
             "/bots",
             json={
@@ -97,39 +99,39 @@ class TestBots:
             {"name": "x", "config": {"score_weights": {"a": -5}}},
         ],
     )
-    async def test_hostile_or_invalid_bodies(self, signed_in: Harness, body):
+    async def test_hostile_or_invalid_bodies(self, signed_in: Harness, body) -> None:
         r = await signed_in.post("/bots", json=body)
         assert r.status_code == 422, r.text
         assert r.json()["error"]["code"] == "validation_error"
         assert not signed_in.bots.rows
 
-    async def test_errors_do_not_echo_input(self, signed_in: Harness):
+    async def test_errors_do_not_echo_input(self, signed_in: Harness) -> None:
         r = await signed_in.post(
             "/bots", json={"name": "x", "allowed_origins": ["http://SECRET-MARKER.test"]}
         )
         assert r.status_code == 422
         assert "SECRET-MARKER" not in r.text
 
-    async def test_malformed_json(self, signed_in: Harness):
+    async def test_malformed_json(self, signed_in: Harness) -> None:
         r = await signed_in.post(
             "/bots", content=b"{not json", headers={"Content-Type": "application/json"}
         )
         assert r.status_code == 422
 
-    async def test_json_array_and_null_bodies(self, signed_in: Harness):
+    async def test_json_array_and_null_bodies(self, signed_in: Harness) -> None:
         for payload in ("[]", "null", '"text"', "5"):
             r = await signed_in.post(
                 "/bots", content=payload, headers={"Content-Type": "application/json"}
             )
             assert r.status_code == 422, payload
 
-    async def test_huge_json_body_is_413(self, signed_in: Harness):
+    async def test_huge_json_body_is_413(self, signed_in: Harness) -> None:
         big = json.dumps({"name": "x", "config": {"instructions": "y" * (2 * 1024 * 1024)}})
         r = await signed_in.post("/bots", content=big, headers={"Content-Type": "application/json"})
         assert r.status_code == 413
         assert r.json()["error"]["code"] == "payload_too_large"
 
-    async def test_patch_passes_only_sent_sections(self, signed_in: Harness):
+    async def test_patch_passes_only_sent_sections(self, signed_in: Harness) -> None:
         bot = (await signed_in.post("/bots", json={"name": "x"})).json()
         r = await signed_in.patch(
             f"/bots/{bot['id']}", json={"enabled": False, "config": {"look": {"title": "Hi"}}}
@@ -139,12 +141,12 @@ class TestBots:
         assert update["enabled"] is False and update["name"] is None
         assert list(update["config"]) == ["look"]
 
-    async def test_patch_can_clear_models_with_null(self, signed_in: Harness):
+    async def test_patch_can_clear_models_with_null(self, signed_in: Harness) -> None:
         bot = (await signed_in.post("/bots", json={"name": "x"})).json()
         await signed_in.patch(f"/bots/{bot['id']}", json={"config": {"models": None}})
         assert signed_in.bots.last_update["config"] == {"models": None}
 
-    async def test_patch_rejects_unknown_and_wrongly_typed(self, signed_in: Harness):
+    async def test_patch_rejects_unknown_and_wrongly_typed(self, signed_in: Harness) -> None:
         bot = (await signed_in.post("/bots", json={"name": "x"})).json()
         for body in (
             {"public_id": "b_x"},
@@ -161,16 +163,16 @@ class TestPaging:
         "query",
         ["limit=0", "limit=201", "limit=-1", "limit=abc", "limit=1.5", "cursor=" + "x" * 600],
     )
-    async def test_bad_paging(self, signed_in: Harness, query: str):
+    async def test_bad_paging(self, signed_in: Harness, query: str) -> None:
         assert (await signed_in.get(f"/bots?{query}")).status_code == 422
 
-    async def test_limit_edges_are_accepted(self, signed_in: Harness):
+    async def test_limit_edges_are_accepted(self, signed_in: Harness) -> None:
         assert (await signed_in.get("/bots?limit=1")).status_code == 200
         assert (await signed_in.get("/bots?limit=200")).status_code == 200
 
 
 class TestOtherBodies:
-    async def test_ban_validation(self, signed_in: Harness):
+    async def test_ban_validation(self, signed_in: Harness) -> None:
         for body in (
             {"network": "1.2.3.4"},
             {"network": "1.2.3.4", "reason": ""},
@@ -183,7 +185,7 @@ class TestOtherBodies:
             r = await signed_in.post("/bans", json=body)
             assert r.status_code == 422, body
 
-    async def test_review_decision_limits(self, signed_in: Harness):
+    async def test_review_decision_limits(self, signed_in: Harness) -> None:
         bot = uuid4()
         item = {"type": "chunk", "id": str(uuid4())}
         for body in (
@@ -196,7 +198,7 @@ class TestOtherBodies:
             r = await signed_in.post(f"/bots/{bot}/review/decisions", json=body)
             assert r.status_code == 422, body
 
-    async def test_url_source_validation(self, signed_in: Harness):
+    async def test_url_source_validation(self, signed_in: Harness) -> None:
         bot = uuid4()
         for body in (
             {"url": "ftp://example.com/x"},
@@ -211,14 +213,14 @@ class TestOtherBodies:
                 await signed_in.post(f"/bots/{bot}/sources/urls", json=body)
             ).status_code == 422, body
 
-    async def test_url_source_ok(self, signed_in: Harness):
+    async def test_url_source_ok(self, signed_in: Harness) -> None:
         bot = uuid4()
         r = await signed_in.post(
             f"/bots/{bot}/sources/urls", json={"url": "https://example.com/docs", "crawl": {}}
         )
         assert r.status_code == 202 and r.json()["kind"] == "crawl"
 
-    async def test_playground_rules(self, signed_in: Harness):
+    async def test_playground_rules(self, signed_in: Harness) -> None:
         bot = str(uuid4())
         msg = {"role": "user", "text": "hi"}
         for body in (
@@ -235,7 +237,7 @@ class TestOtherBodies:
         ):
             assert (await signed_in.post("/playground/run", json=body)).status_code == 422, body
 
-    async def test_compare_allows_at_most_four_setups(self, signed_in: Harness):
+    async def test_compare_allows_at_most_four_setups(self, signed_in: Harness) -> None:
         bot = str(uuid4())
         setups = [{"label": f"s{i}"} for i in range(5)]
         body = {"bot_id": bot, "messages": [{"role": "user", "text": "hi"}], "setups": setups}
@@ -243,7 +245,7 @@ class TestOtherBodies:
         body["setups"] = []
         assert (await signed_in.post("/playground/compare", json=body)).status_code == 422
 
-    async def test_calculator_rules(self, signed_in: Harness):
+    async def test_calculator_rules(self, signed_in: Harness) -> None:
         tokens = {"input_tokens": 1000, "output_tokens": 100}
         base = {
             "conversations_per_day": 100,
@@ -265,14 +267,14 @@ class TestOtherBodies:
             r = await signed_in.post("/cost/calculator", json={**base, **patch})
             assert r.status_code == 422, patch
 
-    async def test_cost_actual_requires_group_by(self, signed_in: Harness):
+    async def test_cost_actual_requires_group_by(self, signed_in: Harness) -> None:
         assert (await signed_in.get("/cost/actual")).status_code == 422
         assert (await signed_in.get("/cost/actual?group_by=planet")).status_code == 422
 
-    async def test_overview_range(self, signed_in: Harness):
+    async def test_overview_range(self, signed_in: Harness) -> None:
         assert (await signed_in.get("/overview?range=1y")).status_code == 422
 
-    async def test_test_case_rules(self, signed_in: Harness):
+    async def test_test_case_rules(self, signed_in: Harness) -> None:
         sid = uuid4()
         for body in (
             {"question": "", "expected": "answered"},
@@ -288,7 +290,7 @@ class TestOtherBodies:
                 await signed_in.post(f"/test-sets/{sid}/cases", json=body)
             ).status_code == 422, body
 
-    async def test_settings_rejects_environment_and_nonsense(self, signed_in: Harness):
+    async def test_settings_rejects_environment_and_nonsense(self, signed_in: Harness) -> None:
         for body in (
             {"environment": {"chat_domain": "evil.test"}},
             {"gateway_policy": {"ban_at": 0}},
@@ -297,7 +299,7 @@ class TestOtherBodies:
         ):
             assert (await signed_in.patch("/settings", json=body)).status_code == 422, body
 
-    async def test_request_filters(self, signed_in: Harness):
+    async def test_request_filters(self, signed_in: Harness) -> None:
         for q in (
             "kind=other",
             "label=cheerful",
@@ -308,7 +310,7 @@ class TestOtherBodies:
         ):
             assert (await signed_in.get(f"/requests?{q}")).status_code == 422, q
 
-    async def test_price_rules(self, signed_in: Harness):
+    async def test_price_rules(self, signed_in: Harness) -> None:
         for body in (
             {"provider_kind": "openai", "model_name": "m"},
             {

@@ -15,7 +15,7 @@ from scb_core.llm.prices import (
 
 
 def _price(**kw: str) -> TokenPrice:
-    return TokenPrice(**{k: Decimal(v) for k, v in kw.items()})  # type: ignore[arg-type]
+    return TokenPrice(**{k: Decimal(v) for k, v in kw.items()})
 
 
 def test_cost_splits_uncached_and_cached_input() -> None:
