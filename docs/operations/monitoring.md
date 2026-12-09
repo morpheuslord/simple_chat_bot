@@ -13,10 +13,11 @@ flowchart LR
 
 | Check | Command or place |
 |---|---|
-| Service health | `docker compose -p scb ps` |
-| Public API | image healthcheck calls `scb-api healthcheck --port 8080` |
-| Admin API | `scb-api healthcheck --port 8081`, and `GET /api/v1/healthz` returns `{"status":"ok"}` |
-| Dashboard | `GET /healthz` returns `ok` |
+| Service health | `docker compose -p scb ps` (compose has health checks for `postgres`, `redis` and `api-admin`. The images add checks for `api-public`, `worker` and `dashboard`) |
+| Public API | image healthcheck calls `scb-api healthcheck --port 8080`, which does `GET /healthz` on the container. The route checks Redis and Postgres and answers `{"status":"ok"}` or `503 {"status":"unhealthy"}`. It only answers callers that did not come through Cloudflare. Through the tunnel (any request with `CF-Connecting-IP`) it is a plain `404`, so you cannot monitor it from outside. |
+| Admin API | `scb-api healthcheck --port 8081`, and `GET /healthz` on port 8081 returns `{"status":"ok"}`. It is at the root, not under `/api/v1`, and is skipped by the Cloudflare Access check. |
+| Dashboard (nginx) | `GET /healthz` returns `ok`. The image healthcheck uses it. Through the dashboard port, `/api/...` is proxied to the admin API, so the admin `/healthz` is not reachable there. |
+| Worker | image healthcheck calls `scb-worker healthcheck`: exit 0 when the worker's Redis heartbeat (refreshed every 15 s, expires after 60 s) is present, 1 with "worker heartbeat missing" otherwise |
 | Postgres | `pg_isready -U scb -d scb` |
 | Redis | `redis-cli ping` |
 
@@ -38,12 +39,13 @@ Application logs never contain visitor messages, tokens, keys or full request bo
 | Many `unavailable` replies | Overview | Provider down, key wrong, or cap reached |
 | Many blocks and failed verifications | Overview, Requests | Bots hitting Turnstile |
 | Failed sources, held items | Overview pending | Ingestion problems or review backlog |
+| Worker unhealthy | `docker compose ps` | Heartbeat missing: the worker is down, stuck on a very long job, or cannot reach Redis |
 | Worker memory near the limit | `docker stats` | Large scan. Raise `WORKER_MEMORY` or process fewer files at once |
 | Disk usage growth | host | Request logs, media, Postgres volume |
 
 ## Tracing
 
-Set `OTEL_EXPORTER_OTLP_ENDPOINT` (for example `http://collector:4318`) to export OpenTelemetry traces. Prompts and messages are excluded. The collector must be reachable from the `egress` network.
+Set `OTEL_EXPORTER_OTLP_ENDPOINT` (for example `http://collector:4318`) to export OpenTelemetry traces. Prompts and messages are excluded. The collector must be reachable from the `egress` network. The variable is passed to every app container.
 
 ## Alerts you may want
 
