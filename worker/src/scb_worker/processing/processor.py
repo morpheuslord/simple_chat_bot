@@ -22,8 +22,8 @@ StageCallback = Callable[[str], Awaitable[None]]
 class SourceProcessor:
     """Turns an uploaded file or a URL into a screened `ConvertedSource`.
 
-    `on_stage` (optional) is told "converting" and then "screening" so the job
-    runner can show progress. Heavy work runs in a thread, off the event loop.
+    `on_stage` (optional) hears "converting", "ocr" (PDFs and images only) and "screening",
+    so the job runner can show progress. Heavy work runs in a thread, off the event loop.
     """
 
     MAX_TOPIC_HINTS = 20
@@ -52,6 +52,9 @@ class SourceProcessor:
         on_stage: StageCallback | None = None,
     ) -> ConvertedSource:
         await self._announce(on_stage, "converting")
+        fmt = await asyncio.to_thread(self._converter.detect, filename, data)
+        if fmt in {SourceFormat.PDF, SourceFormat.IMAGE}:
+            await self._announce(on_stage, "ocr")
         result = await asyncio.to_thread(self._convert_file, filename, data)
         return await self._finish(result, extra_patterns, on_stage)
 
