@@ -2,20 +2,25 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from decimal import Decimal
 from uuid import uuid4
 
 import pytest
 from pydantic import SecretStr
 from scb_core.bots import ModelRef
+from scb_core.clock import FrozenClock
 from scb_core.crypto import DecryptionError, KeyDerivation, SecretBox
 from scb_core.db import Database
-from scb_core.db.enums import PriceSource, ProviderKind
-from scb_core.db.models import ModelPrice, Provider
+from scb_core.db.enums import PriceSource, ProviderKind, UsageStage
+from scb_core.db.models import ModelPrice, Provider, StageUsage
 from scb_core.llm.factory import ModelCallLimits, ModelFactory
 from scb_core.llm.prices import PriceTable, TokenCounts
 from scb_core.llm.providers import ProviderCredentials, ProviderCredentialSealer, ProviderStore
+from scb_core.llm.usage import StageUsageRecord, StageUsageWriter
 from scb_core.settings import AppSettings
+from scb_core.testing import BotFactory
+from sqlalchemy import select
 
 
 @pytest.fixture
@@ -134,3 +139,44 @@ async def test_price_table_rows_win_and_zero_cache_means_unset(database: Databas
     assert (await PriceTable(database).load(use_defaults=False)).price(
         ProviderKind.OPENAI, "gpt-4.1-mini"
     ) is None
+
+
+async def test_price_table_book_is_cached_until_the_ttl(database: Database) -> None:
+    clock = FrozenClock()
+    table = PriceTable(database, clock, ttl=timedelta(seconds=60))
+    first = await table.book()
+    assert first.price(ProviderKind.OLLAMA, "m") is None
+    async with database.session() as session:
+        session.add(
+            ModelPrice(
+                provider_kind=ProviderKind.OLLAMA,
+                model_name="m",
+                input_per_mtok=Decimal(1),
+                output_per_mtok=Decimal(1),
+            )
+        )
+        await session.commit()
+    assert await table.book() is first
+    clock.advance(61)
+    assert (await table.book()).price(ProviderKind.OLLAMA, "m") is not None
+
+
+async def test_usage_writer_saves_rows_and_ignores_empty(
+    database: Database, bot_factory: BotFactory
+) -> None:
+    bot = await bot_factory()
+    writer = StageUsageWriter(database)
+    await writer.save(bot.id, [])
+    record = StageUsageRecord(
+        stage=UsageStage.JUDGE,
+        provider_kind="x" * 50,
+        model_name="m" * 300,
+        cost_usd=Decimal("0.000001"),
+        is_test=True,
+    )
+    await writer.save(bot.id, [record])
+    async with database.session() as session:
+        rows = list(await session.scalars(select(StageUsage)))
+    assert len(rows) == 1
+    assert (len(rows[0].provider_kind), len(rows[0].model_name)) == (32, 200)
+    assert rows[0].is_test and rows[0].request_id is None

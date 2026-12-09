@@ -23,7 +23,7 @@ from scb_core.llm.providers import (
     ProviderSource,
     ProviderStore,
 )
-from scb_core.llm.usage import StageUsageRecord, UsageRecorder
+from scb_core.llm.usage import StageUsageRecord, StageUsageWriter, UsageRecorder
 
 __all__ = [
     "BuiltModel",
@@ -43,6 +43,7 @@ __all__ = [
     "ProviderSource",
     "ProviderStore",
     "StageUsageRecord",
+    "StageUsageWriter",
     "TokenCounts",
     "TokenPrice",
     "UsageRecorder",
