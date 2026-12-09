@@ -1,0 +1,186 @@
+site_name: Simple Chat Bot
+site_description: A self-hosted, source-locked website chatbot platform. Documentation for version 0.1.0.
+site_url: https://morpheuslord.github.io/simple_chat_bot/
+repo_url: https://github.com/morpheuslord/simple_chat_bot
+repo_name: morpheuslord/simple_chat_bot
+edit_uri: edit/main/docs/
+copyright: Simple Chat Bot 0.1.0
+
+# Material for MkDocs is in maintenance mode (its authors now work on a
+# successor called Zensical). It still builds and gets security fixes. The
+# docs dependency group pins mkdocs below 2 on purpose, because 2.x drops the
+# plugin system this site relies on.
+theme:
+  name: material
+  language: en
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: indigo
+      accent: indigo
+      toggle:
+        icon: material/weather-night
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: indigo
+      accent: indigo
+      toggle:
+        icon: material/weather-sunny
+        name: Switch to light mode
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.indexes
+    - navigation.top
+    - navigation.footer
+    - navigation.tracking
+    - toc.follow
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+    - content.tabs.link
+    - content.action.edit
+  icon:
+    repo: fontawesome/brands/github
+
+# The plans and the raw design spec are build inputs, not site pages.
+# The design spec is included through docs/internals/design-spec.md.
+exclude_docs: |
+  superpowers/**
+
+plugins:
+  - search
+  - glightbox
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - def_list
+  - footnotes
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.keys
+  - pymdownx.snippets:
+      base_path: ["."]
+      check_paths: true
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.tabbed:
+      alternate_style: true
+
+nav:
+  - Home: index.md
+  - Concepts:
+      - concepts/index.md
+      - Threat model and security stance: concepts/threat-model.md
+      - The three layers: concepts/three-layers.md
+      - Bots: concepts/bots.md
+      - Knowledge: concepts/knowledge.md
+      - Single-pass answering: concepts/single-pass-answering.md
+      - Grounding check: concepts/grounding-check.md
+      - Scoring and bans: concepts/scoring-and-bans.md
+      - Privacy: concepts/privacy.md
+  - Architecture:
+      - architecture/index.md
+      - Components: architecture/components.md
+      - Network layout: architecture/network.md
+      - Process roles: architecture/process-roles.md
+      - Data model: architecture/data-model.md
+      - Redis keyspace: architecture/redis-keyspace.md
+  - Flows:
+      - flows/index.md
+      - Page load and iframe: flows/page-load.md
+      - Embed page checks: flows/embed-checks.md
+      - Challenge and session key: flows/challenge-and-session.md
+      - Chat message gates: flows/chat-gates.md
+      - Answer pipeline: flows/answer-pipeline.md
+      - Ingestion: flows/ingestion.md
+      - Images and signed media: flows/images.md
+      - Ban escalation: flows/ban-escalation.md
+      - Session lifecycle: flows/session-lifecycle.md
+      - Admin login: flows/admin-login.md
+      - Release pipeline: flows/release-pipeline.md
+      - Komodo deploy: flows/komodo-deploy.md
+  - Getting started:
+      - getting-started/index.md
+      - Prerequisites: getting-started/prerequisites.md
+      - Cloudflare setup: getting-started/cloudflare.md
+      - Komodo stack: getting-started/komodo.md
+      - First admin: getting-started/first-admin.md
+      - Providers and prices: getting-started/first-provider.md
+      - First bot: getting-started/first-bot.md
+      - Embedding on your site: getting-started/embedding.md
+      - Verify it works: getting-started/verify.md
+  - Configuration:
+      - configuration/index.md
+      - Environment variables: configuration/environment.md
+      - Bot settings: configuration/bot-settings.md
+      - Gateway policy: configuration/gateway-policy.md
+      - Score weights: configuration/score-weights.md
+      - Rate limits: configuration/rate-limits.md
+      - Answer mode: configuration/answer-mode.md
+  - Dashboard:
+      - dashboard/index.md
+      - Overview: dashboard/overview.md
+      - Bots: dashboard/bots.md
+      - Knowledge: dashboard/knowledge.md
+      - Requests: dashboard/requests.md
+      - Bans: dashboard/bans.md
+      - Model playground: dashboard/playground.md
+      - Test sets: dashboard/test-sets.md
+      - Cost analysis: dashboard/cost-analysis.md
+      - Providers and pricing: dashboard/providers.md
+      - Settings: dashboard/settings.md
+      - Admins: dashboard/admins.md
+  - Knowledge guide:
+      - knowledge/index.md
+      - Supported formats: knowledge/formats.md
+      - OCR and images: knowledge/ocr-and-images.md
+      - Screening and review queue: knowledge/screening.md
+      - Web crawler: knowledge/crawler.md
+      - Writing good knowledge: knowledge/writing-knowledge.md
+  - Providers and models:
+      - providers/index.md
+      - Provider reference: providers/reference.md
+      - Thinking off: providers/thinking-off.md
+      - Pricing table: providers/pricing.md
+      - Choosing cheap models: providers/choosing-models.md
+  - API reference:
+      - api/index.md
+      - Public API: api/public.md
+      - Admin API: admin-api.md
+  - Operations:
+      - operations.md
+      - Upgrades: operations/upgrades.md
+      - Backup and restore: operations/backup-restore.md
+      - Key rotation: operations/key-rotation.md
+      - Retention: operations/retention.md
+      - Monitoring and logs: operations/monitoring.md
+      - Troubleshooting: operations/troubleshooting.md
+  - Development:
+      - development/index.md
+      - Repository layout: development/repo-layout.md
+      - Local development: development/local-dev.md
+      - Testing: development/testing.md
+      - Coding rules: development/coding-rules.md
+      - Adding a provider: development/adding-a-provider.md
+      - Adding a file type: development/adding-a-file-type.md
+  - Releasing:
+      - releasing/index.md
+      - Versioning: releasing/versioning.md
+      - Publishing a release: releasing/publishing.md
+      - Edge images: releasing/edge.md
+      - Docs site: releasing/docs-site.md
+  - Internals:
+      - Design spec: internals/design-spec.md
+  - Changelog: changelog.md
