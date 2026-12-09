@@ -9,13 +9,9 @@ import re
 from pydantic import BaseModel, ConfigDict, Field
 
 from scb_core.bots import BotView
-from scb_core.pipeline.models import (
-    GroundingReport,
-    Passage,
-    SensitivityScreen,
-    SentenceCheck,
-    TextEmbedder,
-)
+from scb_core.knowledge.embedding import KnowledgeEmbedder
+from scb_core.pipeline.models import GroundingReport, Passage, SentenceCheck
+from scb_core.screening import SensitivityScanner
 
 logger = logging.getLogger(__name__)
 
@@ -115,8 +111,8 @@ class GroundingCheck:
 
     def __init__(
         self,
-        embedder: TextEmbedder,
-        scanner: SensitivityScreen,
+        embedder: KnowledgeEmbedder,
+        scanner: SensitivityScanner,
         policy: GroundingPolicy | None = None,
         splitter: SentenceSplitter | None = None,
         facts: FactExtractor | None = None,

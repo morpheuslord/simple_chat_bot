@@ -10,7 +10,7 @@ from scb_core.db.enums import TestRunStatus
 from scb_core.db.models import Bot, TestCase, TestRun, TestRunResult, TestSet
 from sqlalchemy import func, select
 
-from ..errors import BadRequest, Conflict, NotFound, Unavailable
+from ..errors import BadRequest, Conflict, NotFound
 from ..ports import BanActions, RunExecutor
 from ..schemas.common import Page, PageParams
 from ..schemas.lab import (
@@ -305,16 +305,3 @@ class BanAdminFacade:
     async def remove_exemption(self, exemption_id: UUID) -> None:
         await self._reader.get_exemption(exemption_id)
         await self._actions.remove_exemption(exemption_id)
-
-
-class NotYetWired:
-    """Stands in for a service another workstream has not delivered; every call says so."""
-
-    def __init__(self, what: str) -> None:
-        self._what = what
-
-    def __getattr__(self, name: str) -> Any:
-        async def unavailable(*_: Any, **__: Any) -> Any:
-            raise Unavailable(f"{self._what} is not available in this build.")
-
-        return unavailable

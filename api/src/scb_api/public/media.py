@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 from uuid import UUID
@@ -15,7 +16,7 @@ from scb_core.abuse.events import ScoringEvent
 from scb_core.crypto import TokenAudience, TokenExpired, TokenInvalid
 from scb_core.db.enums import MediaKind
 from scb_core.db.models import Media
-from scb_core.knowledge.images import StoredImage
+from scb_core.knowledge.images import ApprovedImage, StoredImage
 from sqlalchemy import select
 
 if TYPE_CHECKING:
@@ -27,9 +28,11 @@ if TYPE_CHECKING:
 
 
 class KnowledgeImageSource(Protocol):
-    """Finds an approved knowledge image of a bot (provided by the knowledge package)."""
+    """Approved knowledge images of a bot (`KnowledgeImageStore` in the knowledge package)."""
 
     async def find(self, bot: BotView, image_id: UUID) -> StoredImage | None: ...
+
+    async def approved(self, bot_id: UUID, image_ids: Sequence[UUID]) -> list[ApprovedImage]: ...
 
 
 class MediaFiles:
@@ -43,8 +46,8 @@ class MediaFiles:
         self._database = database
         self._root = media_dir.resolve()
 
-    async def logo(self, bot: BotView) -> StoredImage | None:
-        media_id = bot.config.look.logo_media_id
+    async def look_image(self, bot: BotView, media_id: UUID | None) -> StoredImage | None:
+        """A logo or bubble icon of this bot (either upload kind fits either slot)."""
         if media_id is None:
             return None
         async with self._database.session() as session:
@@ -74,7 +77,8 @@ class MediaFiles:
 
 
 class MediaController:
-    """``/media/{public_id}/logo`` and ``/v1/media/{image_id}?sig=…``.
+    """``/media/{public_id}/logo``, ``/media/{public_id}/bubble-icon`` and
+    ``/v1/media/{image_id}?sig=…``.
 
     Every failure is an empty 404. A forged or mismatched media signature
     is scored as tampering; an expired one is not.
@@ -99,15 +103,25 @@ class MediaController:
         self._images = images
         self.router = APIRouter()
         self.router.add_api_route("/media/{public_id}/logo", self.logo, methods=["GET"])
+        self.router.add_api_route(
+            "/media/{public_id}/bubble-icon", self.bubble_icon, methods=["GET"]
+        )
         self.router.add_api_route("/v1/media/{image_id}", self.image, methods=["GET"])
 
     async def logo(self, public_id: str) -> Response:
+        return await self._look_image(public_id, "logo_media_id")
+
+    async def bubble_icon(self, public_id: str) -> Response:
+        return await self._look_image(public_id, "bubble_icon_media_id")
+
+    async def _look_image(self, public_id: str, field: str) -> Response:
         if not self._PUBLIC_ID.match(public_id):
             return Response(status_code=404)
         bot = await self._bots.get_public(public_id)
         if bot is None or not bot.enabled:
             return Response(status_code=404)
-        return self._files.response(await self._files.logo(bot), cache_seconds=300)
+        image = await self._files.look_image(bot, getattr(bot.config.look, field))
+        return self._files.response(image, cache_seconds=300)
 
     async def image(self, image_id: str, request: Request) -> Response:
         try:

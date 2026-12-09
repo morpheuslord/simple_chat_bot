@@ -20,17 +20,22 @@ logger = logging.getLogger(__name__)
 class ProviderCredentials(BaseModel):
     """What sits inside the sealed `providers.credentials` blob, as JSON.
 
-    Most providers only need `api_key`. Bedrock uses the AWS fields (or an
-    `api_key` for Bedrock API keys). Ollama usually needs nothing.
+    The field names are the ones the admin API accepts. Most providers only
+    need `api_key`. Bedrock uses the AWS fields (or an `api_key` for Bedrock
+    API keys). Ollama usually needs nothing.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     api_key: SecretStr | None = None
-    aws_access_key_id: str | None = None
-    aws_secret_access_key: SecretStr | None = None
-    aws_session_token: SecretStr | None = None
+    access_key_id: str | None = None
+    secret_access_key: SecretStr | None = None
+    session_token: SecretStr | None = None
     region: str | None = None
+
+    def field_names(self) -> list[str]:
+        """Names of the fields that hold a value (never the values)."""
+        return sorted(name for name, value in self if value is not None)
 
 
 class ProviderConfig(BaseModel):
@@ -63,6 +68,7 @@ class ProviderCredentialSealer:
     Credentials are stored as JSON sealed by `SecretBox`, bound to the
     provider row id, so a sealed blob copied into another row won't open.
     The admin API writes with `seal`; the model layer reads with `open`.
+    There is no other format: anything that can't be opened here is unusable.
     """
 
     def __init__(self, box: SecretBox) -> None:

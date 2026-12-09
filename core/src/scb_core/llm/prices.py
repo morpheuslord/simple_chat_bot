@@ -161,6 +161,23 @@ class PriceBook:
             source=PriceSource.DEFAULT,
         )
 
+    def catalog(self) -> list[ModelPriceEntry]:
+        """Every model genai-prices can price, for each provider kind we support.
+
+        The dashboard's "import defaults" fills the price table from this.
+        """
+        providers = {p.id: p for p in get_snapshot().providers}
+        entries: dict[tuple[ProviderKind, str], ModelPriceEntry] = {}
+        for kind, catalog_id in self._CATALOG_IDS.items():
+            provider = providers.get(catalog_id) if catalog_id else None
+            for model in provider.models if provider else []:
+                price = self.default_price(kind, model.id)
+                if price is not None and (kind, model.id) not in entries:
+                    entries[(kind, model.id)] = ModelPriceEntry(
+                        provider_kind=kind, model_name=model.id, price=price
+                    )
+        return list(entries.values())
+
     @staticmethod
     def _flat(value: object) -> Decimal | None:
         """Our calls are small, so tiered prices use their base tier."""

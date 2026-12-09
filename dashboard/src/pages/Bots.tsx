@@ -123,6 +123,9 @@ function RowList<T>({ rows, onChange, blank, render, addLabel }: { rows: T[]; on
   );
 }
 
+type LookImageKind = "logo" | "bubble_icon";
+const LOOK_IMAGE_FIELD = { logo: "logo_media_id", bubble_icon: "bubble_icon_media_id" } as const;
+
 export function BotEditor({ bot }: { bot: Bot }) {
   const api = useApi();
   const qc = useQueryClient();
@@ -153,15 +156,16 @@ export function BotEditor({ bot }: { bot: Bot }) {
     },
   });
 
+  // One upload flow for both look images; the kind decides which look field it fills.
   const upload = useMutation({
-    mutationFn: async (file: File) => {
+    mutationFn: async ({ kind, file }: { kind: LookImageKind; file: File }) => {
       if (!["image/png", "image/jpeg", "image/webp"].includes(file.type)) throw new Error("Use a PNG, JPEG or WEBP image.");
       if (file.size > 1024 * 1024) throw new Error("The image must be 1 MB or smaller.");
-      return api.uploadBotMedia(bot.id, "logo", file);
+      return { kind, res: await api.uploadBotMedia(bot.id, kind, file) };
     },
-    onSuccess: (res) => {
+    onSuccess: ({ kind, res }) => {
       setUploadError(null);
-      setLook({ logo_media_id: res.media_id });
+      setLook({ [LOOK_IMAGE_FIELD[kind]]: res.media_id });
     },
     onError: (e) => setUploadError(e instanceof Error ? e.message : "Upload failed."),
   });
@@ -169,7 +173,31 @@ export function BotEditor({ bot }: { bot: Bot }) {
   const lim = (k: keyof BotDraft["limits"], label: string, hint?: string) => (
     <TextField key={k} label={label} hint={hint} inputMode="decimal" value={draft.limits[k]} onChange={(v) => setLimit(k, v)} error={errors[`limits.${k}`]} />
   );
-  const logoUrl = draft.look.logo_media_id ? api.mediaUrl(draft.look.logo_media_id) : null;
+  const lookImageUrl = (kind: LookImageKind) => {
+    const id = draft.look[LOOK_IMAGE_FIELD[kind]];
+    return id ? api.mediaUrl(id) : null;
+  };
+  const lookImageField = (kind: LookImageKind, label: string, removeLabel: string) => (
+    <label className="field">
+      <span className="lbl">{label} (PNG, JPEG or WEBP, up to 1 MB)</span>
+      <input
+        type="file"
+        aria-label={label}
+        accept="image/png,image/jpeg,image/webp"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) upload.mutate({ kind, file: f });
+          e.target.value = "";
+        }}
+      />
+      {upload.isPending && upload.variables?.kind === kind && <span className="hint">Uploading…</span>}
+      {draft.look[LOOK_IMAGE_FIELD[kind]] && (
+        <button className="small" style={{ alignSelf: "flex-start" }} onClick={() => setLook({ [LOOK_IMAGE_FIELD[kind]]: null })}>
+          {removeLabel}
+        </button>
+      )}
+    </label>
+  );
 
   return (
     <>
@@ -270,29 +298,13 @@ export function BotEditor({ bot }: { bot: Bot }) {
             <TextField label="Greeting" value={draft.look.greeting} onChange={(v) => setLook({ greeting: v })} maxLength={500} />
             <TextField label="Input placeholder" value={draft.look.placeholder} onChange={(v) => setLook({ placeholder: v })} maxLength={120} />
             <AreaField label="Privacy notice" rows={2} value={draft.look.privacy_notice} onChange={(v) => setLook({ privacy_notice: v })} maxLength={500} />
-            <label className="field">
-              <span className="lbl">Logo (PNG, JPEG or WEBP, up to 1 MB)</span>
-              <input
-                type="file"
-                accept="image/png,image/jpeg,image/webp"
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  if (f) upload.mutate(f);
-                  e.target.value = "";
-                }}
-              />
-              {uploadError && <span className="err">{uploadError}</span>}
-              {upload.isPending && <span className="hint">Uploading…</span>}
-              {draft.look.logo_media_id && (
-                <button className="small" style={{ alignSelf: "flex-start" }} onClick={() => setLook({ logo_media_id: null })}>
-                  Remove logo
-                </button>
-              )}
-            </label>
+            {lookImageField("logo", "Logo", "Remove logo")}
+            {lookImageField("bubble_icon", "Bubble icon", "Use the default bubble icon")}
+            {uploadError && <span className="err">{uploadError}</span>}
           </Section>
 
           <Card title="Live preview">
-            <WidgetPreview look={draft.look} logoUrl={logoUrl} />
+            <WidgetPreview look={draft.look} logoUrl={lookImageUrl("logo")} bubbleIconUrl={lookImageUrl("bubble_icon")} />
           </Card>
 
           <Section title="Limits">

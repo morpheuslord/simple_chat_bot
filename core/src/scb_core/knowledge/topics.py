@@ -1,11 +1,23 @@
-"""Extractive topic summary of a bot's knowledge. No model call."""
+"""The bot's knowledge topic summary: built from approved chunks, no model call.
+
+The worker refreshes it after ingestion and the admin API after review
+decisions, both through `TopicSummaryStore`.
+"""
 
 from __future__ import annotations
 
 import re
+import uuid
 from collections import Counter
 from collections.abc import Iterable
 from typing import ClassVar
+
+from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert
+
+from scb_core.db import Database
+from scb_core.db.enums import ItemState
+from scb_core.db.models import BotTopicSummary, KnowledgeChunk
 
 
 class TopicSummarizer:
@@ -61,3 +73,37 @@ class TopicSummarizer:
         if len(summary) <= self.MAX_CHARS:
             return summary
         return summary[: self.MAX_CHARS - 1].rsplit(" ", 1)[0] + "…"
+
+
+class TopicSummaryStore:
+    """Rebuilds and saves a bot's topic summary from its approved chunks."""
+
+    MAX_CHUNKS: ClassVar[int] = 5000
+
+    def __init__(self, database: Database, summarizer: TopicSummarizer | None = None) -> None:
+        self._database = database
+        self._summarizer = summarizer or TopicSummarizer()
+
+    async def refresh(self, bot_id: uuid.UUID) -> str:
+        async with self._database.session() as session:
+            rows = (
+                await session.execute(
+                    select(KnowledgeChunk.headings, KnowledgeChunk.text)
+                    .where(
+                        KnowledgeChunk.bot_id == bot_id,
+                        KnowledgeChunk.state == ItemState.APPROVED,
+                    )
+                    .order_by(KnowledgeChunk.source_id, KnowledgeChunk.ordinal)
+                    .limit(self.MAX_CHUNKS)
+                )
+            ).all()
+            summary = self._summarizer.build((r[0] for r in rows), (r[1] for r in rows))
+            statement = insert(BotTopicSummary).values(bot_id=bot_id, summary=summary)
+            await session.execute(
+                statement.on_conflict_do_update(
+                    index_elements=[BotTopicSummary.bot_id],
+                    set_={"summary": summary, "updated_at": func.now()},
+                )
+            )
+            await session.commit()
+        return summary

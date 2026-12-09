@@ -282,12 +282,16 @@ class ModelFactory:
         base_url = config.base_url or None
         if creds.api_key is not None:
             return BedrockProvider(
-                api_key=creds.api_key, region_name=creds.region, base_url=base_url
+                api_key=creds.api_key.get_secret_value(),
+                region_name=creds.region,
+                base_url=base_url,
             )
+        secret = creds.secret_access_key
+        token = creds.session_token
         return BedrockProvider(
-            aws_access_key_id=creds.aws_access_key_id,
-            aws_secret_access_key=creds.aws_secret_access_key,
-            aws_session_token=creds.aws_session_token,
+            aws_access_key_id=creds.access_key_id,
+            aws_secret_access_key=secret.get_secret_value() if secret else None,
+            aws_session_token=token.get_secret_value() if token else None,
             region_name=creds.region,
             base_url=base_url,
         )

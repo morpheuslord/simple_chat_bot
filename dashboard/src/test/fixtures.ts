@@ -10,7 +10,7 @@ export const sampleBot: Bot = {
     persona: "friendly", purpose: "sell", instructions: "",
     restricted_topics: ["pricing"], restricted_patterns: ["secret\\d+"],
     look: {
-      title: "Hi", logo_media_id: null, bubble_position: "bottom-right",
+      title: "Hi", logo_media_id: null, bubble_icon_media_id: null, bubble_position: "bottom-right",
       colors: { accent: "#112233", background: "#ffffff", text: "#000000" },
       greeting: "Hello", placeholder: "Ask", privacy_notice: "We log chats", theme: "auto",
     },

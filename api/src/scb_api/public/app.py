@@ -18,7 +18,7 @@ from scb_api.public.gateway import PublicGateway
 from scb_api.public.health import HealthController
 from scb_api.public.media import KnowledgeImageSource, MediaController, MediaFiles
 from scb_api.public.pages import PageRenderer
-from scb_api.public.responder import PlaceholderResponder, Responder
+from scb_api.public.responder import Responder
 from scb_api.public.session import SessionController
 from scb_api.security.challenges import ChallengeService
 from scb_api.security.errors import ErrorCode, GatewayRejection
@@ -118,10 +118,9 @@ class PublicApp:
 class PublicAppFactory:
     """Wires the real services from settings into a PublicApp.
 
-    The responder and the knowledge image source can be injected (tests).
-    Otherwise the real answer pipeline and image store are built; if the
-    pipeline can't be built (no local embedding model or scanner), the bot
-    answers with its "unavailable" message.
+    The responder, the knowledge image source and the pipeline assembly can
+    be injected (tests). Otherwise the real answer pipeline and image store
+    are built from `AnswerPipelineAssembly`.
     """
 
     IP_HASH_LABEL = "scb/ip-hash/v1"
@@ -133,6 +132,7 @@ class PublicAppFactory:
         *,
         responder: Responder | None = None,
         images: KnowledgeImageSource | None = None,
+        assembly: AnswerPipelineAssembly | None = None,
         clock: Clock | None = None,
         http: httpx.AsyncClient | None = None,
         static_dir: Path | None = None,
@@ -149,8 +149,10 @@ class PublicAppFactory:
         self._policies = policies
         self.bans = BanService(self.database, self.store, self._clock, policies, self._log)
         self.exemptions = ExemptionList(self.database, self.store)
-        assembly = AnswerPipelineAssembly(settings, self.database, self.store, self._clock)
-        self._responder: Responder = responder or assembly.pipeline() or PlaceholderResponder()
+        assembly = assembly or AnswerPipelineAssembly(
+            settings, self.database, self.store, self._clock
+        )
+        self._responder: Responder = responder or assembly.pipeline()
         self._images: KnowledgeImageSource = images or assembly.images()
         self._usage = assembly.usage_writer()
 
@@ -200,7 +202,9 @@ class PublicAppFactory:
             SessionController(
                 gateway, bots, codec, ChallengeService(store, clock), sessions, turnstile, local
             ),
-            ChatController(gateway, bots, codec, sessions, self._responder, local, self._usage),
+            ChatController(
+                gateway, bots, codec, sessions, self._responder, self._images, local, self._usage
+            ),
             MediaController(gateway, bots, codec, sessions, media, self._images),
             assets,
             HealthController([store.ping, self._database_ok]),

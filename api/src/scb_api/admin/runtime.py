@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
 
 from fastapi import FastAPI
 from scb_core.abuse import (
@@ -18,15 +17,19 @@ from scb_core.bots import BotRepository
 from scb_core.clock import Clock
 from scb_core.crypto import KeyDerivation, SecretBox, SigningKeyRing
 from scb_core.db import Database
+from scb_core.knowledge.jobs import IngestionQueue as CoreIngestionQueue
+from scb_core.knowledge.topics import TopicSummaryStore
+from scb_core.llm import PriceBook
+from scb_core.pipeline.assembly import AnswerPipelineAssembly
 from scb_core.redis_store import RedisStore
 from scb_core.request_log import RequestLog
 from scb_core.settings import AppSettings
 
 from .app import AdminAppFactory, AdminServices
 from .config import AdminConfig
+from .ports import IngestionQueue
 from .services.bans import GatewayBanActions
 from .services.bots import BotAdminService, MediaFiles
-from .services.estimator import CostEstimator
 from .services.identity import (
     AdminIpHasher,
     RedisEphemeralStore,
@@ -35,9 +38,11 @@ from .services.identity import (
     SqlSessionStore,
 )
 from .services.knowledge import SqlKnowledgeService
-from .services.lab import BanAdminFacade, NotYetWired, SqlTestLabService
+from .services.lab import BanAdminFacade, SqlTestLabService
+from .services.playground import PipelinePlayground, PipelineRunExecutor, TestModeRunner
 from .services.providers import (
-    NoDefaultPrices,
+    DefaultPriceSource,
+    ModelProbe,
     SqlPriceService,
     SqlProviderService,
     SqlSettingsService,
@@ -47,14 +52,17 @@ from .services.reports import SqlBanReader, SqlCostService, SqlOverviewService, 
 
 @dataclass
 class Integrations:
-    """Pieces owned by other workstreams. Anything left out answers 503 until it is wired."""
+    """Parts the admin app shares with the rest of the platform.
 
-    ingestion_queue: Any = field(default_factory=lambda: NotYetWired("The ingestion queue"))
-    retrieval: Any = field(default_factory=lambda: NotYetWired("Retrieval"))
-    test_runner: Any = field(default_factory=lambda: NotYetWired("Test runs"))
-    playground: Any = field(default_factory=lambda: NotYetWired("The playground"))
-    provider_probe: Any = field(default_factory=lambda: NotYetWired("Provider checks"))
-    default_prices: Any = field(default_factory=NoDefaultPrices)
+    Left as None, the real ones are built: the answer pipeline assembly (the
+    same retriever, model factory, credential sealer and spend ledger the
+    public app uses), the worker's ingestion queue, and genai-prices as the
+    default price list. Tests pass their own.
+    """
+
+    assembly: AnswerPipelineAssembly | None = None
+    ingestion_queue: IngestionQueue | None = None
+    default_prices: DefaultPriceSource = field(default_factory=PriceBook)
 
 
 class AdminRuntime:
@@ -78,6 +86,13 @@ class AdminRuntime:
         self._integrations = integrations or Integrations()
         self._keys = KeyDerivation.from_settings(settings)
         self._box = SecretBox.from_key_derivation(self._keys)
+        self.assembly = self._integrations.assembly or AnswerPipelineAssembly(
+            settings, database, redis, self._clock
+        )
+        self.queue: IngestionQueue = self._integrations.ingestion_queue or CoreIngestionQueue(
+            redis, database, self._clock
+        )
+        self.executor: PipelineRunExecutor | None = None
 
     def config(self) -> AdminConfig:
         s = self._settings
@@ -104,6 +119,11 @@ class AdminRuntime:
         actions = GatewayBanActions(
             db, bans, ExemptionList(db, self._redis), scores, resolver, self._clock
         )
+        a = self.assembly
+        repository = BotRepository(db)
+        knowledge = SqlKnowledgeService(db, files, self.queue, a.retriever, TopicSummaryStore(db))
+        runner = TestModeRunner(repository, a.pipeline(), a.spend, a.usage_writer(), knowledge)
+        self.executor = PipelineRunExecutor(db, runner)
         return AdminServices(
             clock=self._clock,
             sealer=self._box,
@@ -111,17 +131,17 @@ class AdminRuntime:
             directory=SqlAdminDirectory(db),
             sessions=SqlSessionStore(db),
             audit_sink=SqlAuditSink(db, AdminIpHasher(resolver)),
-            bots=BotAdminService(BotRepository(db), db, files, s.chat_domain),
-            knowledge=SqlKnowledgeService(db, files, i.ingestion_queue, i.retrieval),
+            bots=BotAdminService(repository, db, files, s.chat_domain, a.factory),
+            knowledge=knowledge,
             request_log=SqlRequestLogService(db, self._clock, scores),
             bans=BanAdminFacade(reader, actions),
-            providers=SqlProviderService(db, self._box, i.provider_probe),
+            providers=SqlProviderService(db, a.sealer, ModelProbe(db, repository, a.factory)),
             prices=SqlPriceService(db, i.default_prices),
             settings=SqlSettingsService(db, s, ring, self._clock),
             overview=SqlOverviewService(db, self._clock),
-            playground=i.playground,
-            test_lab=SqlTestLabService(db, i.test_runner),
-            cost=SqlCostService(db, self._clock, CostEstimator(db)),
+            playground=PipelinePlayground(runner),
+            test_lab=SqlTestLabService(db, self.executor),
+            cost=SqlCostService(db, self._clock, a.prices),
         )
 
     def build(self) -> FastAPI:
@@ -136,7 +156,9 @@ def create_admin_app(settings: AppSettings | None = None) -> FastAPI:
     database = Database(settings.database_url)
     redis = RedisStore(settings.redis_url)
     runtime = AdminRuntime(settings, database, redis)
-    factory = AdminAppFactory(
-        runtime.config(), runtime.services(), closers=[database.dispose, redis.close]
-    )
+    services = runtime.services()
+    closers = [database.dispose, redis.close]
+    if runtime.executor is not None:
+        closers.insert(0, runtime.executor.close)
+    factory = AdminAppFactory(runtime.config(), services, closers=closers)
     return factory.build()

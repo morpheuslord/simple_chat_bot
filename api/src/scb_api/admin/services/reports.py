@@ -9,8 +9,17 @@ from typing import Any, ClassVar, cast
 from uuid import UUID
 
 from scb_core.abuse import ScoreKeeper
+from scb_core.bots import ModelRef
 from scb_core.db import Database
-from scb_core.db.enums import BanKind, BanScope, ItemState, RequestKind, SourceStatus, UsageStage
+from scb_core.db.enums import (
+    BanKind,
+    BanScope,
+    ItemState,
+    ProviderKind,
+    RequestKind,
+    SourceStatus,
+    UsageStage,
+)
 from scb_core.db.models import (
     Ban,
     Bot,
@@ -19,13 +28,24 @@ from scb_core.db.models import (
     KnowledgeImage,
     KnowledgeSource,
     ModelPrice,
+    Provider,
     RequestRecord,
     SettingEntry,
     StageUsage,
 )
+from scb_core.llm import PriceTable
+from scb_core.pipeline import (
+    CallAverages,
+    CostCalculator,
+    ModelSetup,
+    PricedModel,
+    StageAverages,
+    TrafficProfile,
+)
+from scb_core.pipeline import OutcomeMix as CoreOutcomeMix
 from sqlalchemy import Select, and_, case, func, or_, select
 
-from ..errors import BadRequest, NotFound
+from ..errors import BadRequest, NotFound, ValidationFailed
 from ..ports import Clock
 from ..schemas.common import Page, PageParams
 from ..schemas.lab import (
@@ -34,12 +54,15 @@ from ..schemas.lab import (
     CalculatorOut,
     CalculatorRequest,
     CapRow,
+    SetupCost,
     SpendRow,
     SpendSummary,
     StageAverage,
+    StageTokens,
     TokenAveragesOut,
     TopSession,
 )
+from ..schemas.lab import StageCost as CalcStageCost
 from ..schemas.providers import (
     BotSpend,
     OverviewBucket,
@@ -57,7 +80,6 @@ from ..schemas.security import (
     ScoreHistoryOut,
     StageUsageOut,
 )
-from .estimator import CostEstimator
 from .paging import OffsetPager
 from .policy import PolicyMapper
 
@@ -507,16 +529,20 @@ class SqlBanReader:
 
 
 class SqlCostService:
-    """Actual spend and token averages. The what-if calculator lives in `CostEstimator`."""
+    """Actual spend, token averages, and the what-if calculator.
+
+    The calculator is the pipeline's `CostCalculator`, priced from the same
+    price table (plus genai-prices defaults) the pipeline uses for spend.
+    """
 
     MIN_TRAFFIC_SAMPLES = 50
     TOP_SESSIONS = 10
     MAX_DAYS = 366
 
-    def __init__(self, database: Database, clock: Clock, estimator: CostEstimator) -> None:
+    def __init__(self, database: Database, clock: Clock, prices: PriceTable) -> None:
         self._db = database
         self._clock = clock
-        self._estimator = estimator
+        self._prices = prices
 
     @staticmethod
     def _outcome_case() -> Any:
@@ -664,6 +690,11 @@ class SqlCostService:
         return [f"{kind}/{model}" for kind, model in rows.all()]
 
     async def token_averages(self, bot_id: UUID | None) -> TokenAveragesOut:
+        """Per-stage averages per model request, from rows that made a request.
+
+        Tokens are divided by the requests behind them, and `model_requests` is
+        the average per stage run, matching what the calculator multiplies.
+        """
         U = StageUsage
         out: list[StageAverage] = []
         async with self._db.session() as s:
@@ -674,26 +705,27 @@ class SqlCostService:
                         await s.execute(
                             select(
                                 func.count(),
-                                func.coalesce(func.avg(U.input_tokens), 0),
-                                func.coalesce(func.avg(U.output_tokens), 0),
-                                func.coalesce(func.avg(U.cache_read_tokens), 0),
-                                func.coalesce(func.avg(U.model_requests), 0),
+                                func.coalesce(func.sum(U.input_tokens), 0),
+                                func.coalesce(func.sum(U.output_tokens), 0),
+                                func.coalesce(func.sum(U.cache_read_tokens), 0),
+                                func.coalesce(func.sum(U.model_requests), 0),
                             ).where(
                                 U.stage == UsageStage(stage),
                                 U.is_test.is_(is_test),
+                                U.model_requests > 0,
                                 *([U.bot_id == bot_id] if bot_id else []),
                             )
                         )
                     ).one()
-                    n = int(row[0])
+                    n, requests = int(row[0]), int(row[4])
                     enough = n >= self.MIN_TRAFFIC_SAMPLES if not is_test else n > 0
                     if enough:
                         choice = StageAverage(
                             stage=stage,
-                            input_tokens=round(float(row[1])),
-                            output_tokens=round(float(row[2])),
-                            cache_read_tokens=round(float(row[3])),
-                            model_requests=round(float(row[4]), 2),
+                            input_tokens=round(int(row[1]) / requests),
+                            output_tokens=round(int(row[2]) / requests),
+                            cache_read_tokens=round(int(row[3]) / requests),
+                            model_requests=round(requests / n, 2),
                             source=source,
                             samples=n,
                         )
@@ -713,4 +745,93 @@ class SqlCostService:
         return TokenAveragesOut(stages=out)
 
     async def calculate(self, body: CalculatorRequest) -> CalculatorOut:
-        return await self._estimator.estimate(body)
+        """What-if cost per setup, in the order sent (the first is "current")."""
+        kinds = await self._provider_kinds(body)
+        calculator = CostCalculator(await self._prices.book())
+        mix = body.outcome_mix
+        profile = TrafficProfile(
+            conversations_per_day=Decimal(str(body.conversations_per_day)),
+            messages_per_conversation=Decimal(str(body.messages_per_conversation)),
+            mix=CoreOutcomeMix(
+                answered=Decimal(str(mix.answered)),
+                refused=Decimal(str(mix.refused)),
+                pleasantry=Decimal(str(mix.pleasantry)),
+                blocked=Decimal(str(mix.blocked)),
+            ),
+        )
+        averages = StageAverages(
+            answer=self._call(body.stage_tokens.answer),
+            judge=self._call(body.stage_tokens.judge),
+            judge_rate=Decimal(1),
+        )
+
+        def priced(ref: ModelRef | None) -> PricedModel | None:
+            if ref is None:
+                return None
+            return PricedModel(provider_kind=kinds[ref.provider_id], model_name=ref.model_name)
+
+        out = []
+        for setup in body.setups:
+            estimate = calculator.estimate(
+                profile,
+                ModelSetup(
+                    name=setup.label,
+                    answer=priced(setup.models.answer),
+                    judge=priced(setup.models.judge),
+                ),
+                averages,
+                body.daily_cap_usd,
+            )
+            out.append(
+                SetupCost(
+                    label=setup.label,
+                    cost_per_message_usd=estimate.per_message,
+                    cost_per_conversation_usd=estimate.per_conversation,
+                    cost_per_day_usd=estimate.per_day,
+                    cost_per_month_usd=estimate.per_month,
+                    per_stage=[
+                        CalcStageCost(
+                            stage=st.stage.value,
+                            model_name=st.model_name,
+                            cost_per_call_usd=st.per_call,
+                            share=float(st.share),
+                        )
+                        for st in estimate.stages
+                    ],
+                    conversations_per_day_at_cap=(
+                        None
+                        if estimate.conversations_per_day_under_cap is None
+                        else float(estimate.conversations_per_day_under_cap)
+                    ),
+                    unpriced=estimate.missing_prices,
+                )
+            )
+        return CalculatorOut(setups=out)
+
+    async def _provider_kinds(self, body: CalculatorRequest) -> dict[UUID, ProviderKind]:
+        wanted = {
+            ref.provider_id
+            for setup in body.setups
+            for ref in (setup.models.answer, setup.models.judge)
+            if ref is not None
+        }
+        async with self._db.session() as s:
+            rows = await s.execute(
+                select(Provider.id, Provider.kind).where(Provider.id.in_(wanted))
+            )
+            kinds = {pid: ProviderKind(kind) for pid, kind in rows.all()}
+        if wanted - set(kinds):
+            raise ValidationFailed(
+                "A setup refers to a provider that does not exist.",
+                fields=[{"path": "body.setups", "message": "unknown provider"}],
+            )
+        return kinds
+
+    @staticmethod
+    def _call(tokens: StageTokens) -> CallAverages:
+        return CallAverages(
+            input_tokens=Decimal(tokens.input_tokens),
+            output_tokens=Decimal(tokens.output_tokens),
+            cache_read_tokens=Decimal(tokens.cache_read_tokens),
+            model_requests=Decimal(str(tokens.model_requests)),
+        )

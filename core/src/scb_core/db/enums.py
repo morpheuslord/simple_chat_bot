@@ -24,6 +24,7 @@ class MediaKind(StrEnum):
     LOGO = "logo"
     BUBBLE_ICON = "bubble_icon"
     KNOWLEDGE_IMAGE = "knowledge_image"
+    SOURCE_FILE = "source_file"  # an uploaded knowledge file, before conversion
 
 
 class SourceKind(StrEnum):

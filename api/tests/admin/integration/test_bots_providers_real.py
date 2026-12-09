@@ -4,11 +4,13 @@
 from __future__ import annotations
 
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
+from scb_core.bots import ModelRef
 from scb_core.crypto import DecryptionError
 from scb_core.db.models import Media, Provider, SigningKeyRecord
+from scb_core.llm import ModelCallLimits, ModelFactory, ProviderStore
 from sqlalchemy import select
 
 from .conftest import RealHarness
@@ -119,6 +121,33 @@ class TestBots:
         cleared = await admin.patch(f"/bots/{bot['id']}", json={"config": {"models": None}})
         assert cleared.json()["config"]["models"] is None
 
+    async def test_models_that_always_think_are_refused(self, admin: RealHarness) -> None:
+        """Single-pass capability comes from ModelFactory.describe on the real model classes."""
+        admin.services.bots._factory = ModelFactory(  # type: ignore[attr-defined]
+            ProviderStore(admin.database, admin.seeder.sealer)
+        )
+        provider = await make_provider(admin)
+        quick = {"provider_id": provider["id"], "model_name": "gpt-4.1-mini"}
+        thinker = {"provider_id": provider["id"], "model_name": "o3"}
+        bot = (await admin.post("/bots", json={"name": "x"})).json()
+        ok = await admin.patch(
+            f"/bots/{bot['id']}", json={"config": {"models": {"answer": quick, "judge": quick}}}
+        )
+        assert ok.status_code == 200, ok.text
+        bad = await admin.patch(
+            f"/bots/{bot['id']}",
+            json={"config": {"models": {"answer": quick, "judge": thinker, "fallback": thinker}}},
+        )
+        assert bad.status_code == 422
+        paths = {f["path"] for f in bad.json()["error"]["fields"]}
+        assert paths == {"config.models.judge", "config.models.fallback"}
+        # A disabled provider can't be described; saving is still allowed.
+        await admin.patch(f"/providers/{provider['id']}", json={"enabled": False})
+        later = await admin.patch(
+            f"/bots/{bot['id']}", json={"config": {"models": {"answer": thinker, "judge": quick}}}
+        )
+        assert later.status_code == 200
+
     async def test_list_pages(self, admin: RealHarness) -> None:
         for i in range(3):
             await admin.post("/bots", json={"name": f"bot {i}"})
@@ -217,11 +246,97 @@ class TestProviders:
         assert (await admin.delete(f"/providers/{provider['id']}")).status_code == 204
         assert (await admin.delete(f"/providers/{provider['id']}")).status_code == 404
 
-    async def test_check_needs_the_model_layer(self, admin: RealHarness) -> None:
+    async def test_check_makes_one_call_through_the_model_factory(self, admin: RealHarness) -> None:
         provider = await make_provider(admin)
         r = await admin.post(f"/providers/{provider['id']}/test")
-        assert r.status_code == 503 and r.json()["error"]["code"] == "unavailable"
+        assert r.status_code == 200, r.text
+        # No bot uses it yet, so the provider kind's small default model is tried.
+        assert r.json()["ok"] is True and r.json()["detail"] == "gpt-4.1-nano", r.text
+        assert admin.script.model.calls == 1
+        ref = {"provider_id": provider["id"], "model_name": "gpt-4.1-mini"}
+        await admin.post(
+            "/bots", json={"name": "x", "config": {"models": {"answer": ref, "judge": ref}}}
+        )
+        assert (await admin.post(f"/providers/{provider['id']}/test")).json()[
+            "detail"
+        ] == "gpt-4.1-mini"
         assert (await admin.post(f"/providers/{uuid4()}/test")).status_code == 404
+
+    async def test_check_failures_are_short_and_secret_free(self, admin: RealHarness) -> None:
+        provider = await make_provider(admin)
+        admin.script.model.error = ConnectionError(f"401 for key {API_KEY}")
+        r = await admin.post(f"/providers/{provider['id']}/test")
+        assert r.status_code == 200
+        assert r.json()["ok"] is False and r.json()["detail"] == "gpt-4.1-nano: ConnectionError"
+        assert API_KEY not in r.text
+        await admin.patch(f"/providers/{provider['id']}", json={"enabled": False})
+        off = (await admin.post(f"/providers/{provider['id']}/test")).json()
+        assert off["ok"] is False and off["latency_ms"] == 0
+        custom = await make_provider(
+            admin, kind="openai_compatible", base_url="https://llm.test/v1", credentials={}
+        )
+        none = (await admin.post(f"/providers/{custom['id']}/test")).json()
+        assert none == {
+            "ok": False,
+            "latency_ms": 0,
+            "detail": "Choose a model for this provider on a bot first.",
+        }
+
+    @pytest.mark.parametrize(
+        ("body", "native"),
+        [
+            ({"kind": "openai", "credentials": {"api_key": API_KEY}}, "OpenAIResponsesModel"),
+            ({"kind": "anthropic", "credentials": {"api_key": API_KEY}}, "AnthropicModel"),
+            (
+                {
+                    "kind": "bedrock",
+                    "credentials": {
+                        "access_key_id": "AKIDEXAMPLE",
+                        "secret_access_key": API_KEY,
+                        "region": "eu-west-1",
+                        "session_token": "tok",
+                    },
+                },
+                "BedrockConverseModel",
+            ),
+            (
+                {"kind": "ollama", "base_url": "http://ollama.test:11434/v1", "credentials": {}},
+                "OllamaModel",
+            ),
+        ],
+    )
+    async def test_a_provider_created_here_is_usable_by_the_model_factory(
+        self, admin: RealHarness, body: dict[str, Any], native: str
+    ) -> None:
+        """One sealer, one format: what the admin API writes, ModelFactory reads."""
+        provider = await make_provider(admin, **body)
+        store = ProviderStore(admin.database, admin.seeder.sealer)
+        config = await store.get(UUID(provider["id"]))
+        assert config is not None and config.kind.value == body["kind"]
+        assert config.credentials.field_names() == sorted(body["credentials"])
+        if "api_key" in body["credentials"]:
+            assert config.credentials.api_key is not None
+            assert config.credentials.api_key.get_secret_value() == API_KEY
+        if body["kind"] == "bedrock":
+            assert config.credentials.access_key_id == "AKIDEXAMPLE"
+            assert config.credentials.secret_access_key is not None
+            assert config.credentials.secret_access_key.get_secret_value() == API_KEY
+        ref = ModelRef(provider_id=UUID(provider["id"]), model_name="some-model")
+        built = await ModelFactory(store).build(ref, ModelCallLimits(), require_single_pass=False)
+        assert type(built.model).__name__ == native
+
+    async def test_credentials_sealed_for_another_row_do_not_open(self, admin: RealHarness) -> None:
+        first = await make_provider(admin)
+        second = await make_provider(admin, name="Other")
+        async with admin.database.session() as s:
+            rows = {str(r.id): r for r in await s.scalars(select(Provider))}
+            rows[second["id"]].credentials = rows[first["id"]].credentials
+            await s.commit()
+        store = ProviderStore(admin.database, admin.seeder.sealer)
+        assert await store.get(UUID(second["id"])) is None
+        listing = (await admin.get("/providers")).json()["items"]
+        moved = next(p for p in listing if p["id"] == second["id"])
+        assert moved["credentials_set"] is False and moved["credential_fields_set"] == []
 
     async def test_unknown_provider(self, admin: RealHarness) -> None:
         assert (await admin.patch(f"/providers/{uuid4()}", json={"name": "x"})).status_code == 404
@@ -268,11 +383,15 @@ class TestPrices:
         )
         assert prices["gpt-y"]["source"] == "default"
 
-    async def test_import_without_a_data_source_is_503(self, real: RealHarness) -> None:
+    async def test_import_from_the_real_price_catalog(self, real: RealHarness) -> None:
+        """Without a stand-in, import-defaults reads genai-prices through PriceBook."""
         from scb_api.admin import AdminAppFactory
-        from scb_api.admin.runtime import AdminRuntime
+        from scb_api.admin.runtime import AdminRuntime, Integrations
 
-        runtime = AdminRuntime(real.settings, real.database, real.runtime._redis, real.clock)
+        integrations = Integrations(assembly=real.integrations.assembly, ingestion_queue=real.queue)
+        runtime = AdminRuntime(
+            real.settings, real.database, real.runtime._redis, real.clock, integrations
+        )
         services = runtime.services()
         services.password_hasher = real.hasher
         real.app = AdminAppFactory(runtime.config(), services).build()
@@ -280,7 +399,15 @@ class TestPrices:
         await real.open()
         await real.add_admin()
         await real.sign_in()
-        assert (await real.post("/prices/import-defaults")).status_code == 503
+        manual = {**self.BODY, "model_name": "gpt-4o-mini"}
+        await real.put("/prices", json=manual)
+        imported = (await real.post("/prices/import-defaults")).json()
+        assert imported["added"] > 50 and imported["kept_manual"] == 1
+        listing = (await real.get("/prices?q=gpt-4o-mini&provider_kind=openai")).json()["items"]
+        kept = next(p for p in listing if p["model_name"] == "gpt-4o-mini")
+        assert kept["source"] == "manual" and kept["input_per_mtok"] == "0.150000"
+        claude = (await real.get("/prices?provider_kind=anthropic")).json()["items"]
+        assert claude and all(p["source"] == "default" for p in claude)
 
 
 class TestSettings:
