@@ -21,6 +21,7 @@ from scb_core.pipeline import ConversationHistory
 
 if TYPE_CHECKING:
     from scb_api.public.gateway import PublicGateway
+    from scb_api.public.media import KnowledgeImageSource
     from scb_api.public.responder import Responder
     from scb_api.security.sessions import SessionService
     from scb_core.abuse.guard import Standing
@@ -46,6 +47,7 @@ class ChatController:
         codec: SignedTokenCodec,
         sessions: SessionService,
         responder: Responder,
+        images: KnowledgeImageSource,
         allow_http_localhost: bool = False,
         usage: StageUsageWriter | None = None,
     ) -> None:
@@ -54,6 +56,7 @@ class ChatController:
         self._codec = codec
         self._sessions = sessions
         self._responder = responder
+        self._image_source = images
         self._allow_http_localhost = allow_http_localhost
         self._usage = usage
         self.router = APIRouter()
@@ -196,14 +199,17 @@ class ChatController:
     async def _images(
         self, reply: ChatReply, bot: BotView, sid: str, ttl_s: int
     ) -> list[ReplyImage]:
+        """Signed URLs and captions for the reply's images that are still approved."""
         images: list[ReplyImage] = []
-        for image_id in reply.image_ids:
+        for image in await self._image_source.approved(bot.id, reply.image_ids):
             token = await self._codec.issue(
                 TokenAudience.MEDIA,
-                MediaClaims(image_id=image_id, bot_id=bot.public_id, sid=sid),
+                MediaClaims(image_id=image.id, bot_id=bot.public_id, sid=sid),
                 timedelta(seconds=max(1, ttl_s)),
             )
-            images.append(ReplyImage(url=f"/v1/media/{image_id}?sig={token}"))
+            images.append(
+                ReplyImage(url=f"/v1/media/{image.id}?sig={token}", caption=image.caption)
+            )
         return images
 
     def _age(self, created_at: float | None) -> float:

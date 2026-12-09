@@ -6,7 +6,7 @@ import uuid
 from collections.abc import Sequence
 from datetime import timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import httpx
 import pytest
@@ -24,6 +24,8 @@ from scb_core.settings import AppSettings
 from starlette.routing import BaseRoute
 
 if TYPE_CHECKING:
+    from scb_core.testing import BotFactory
+
     from tests.public.conftest import Harness
 
 CONTRACT_ROUTES = {
@@ -31,6 +33,7 @@ CONTRACT_ROUTES = {
     ("/embed/{public_id}", "GET"),
     ("/static/widget/{name}", "GET"),
     ("/media/{public_id}/logo", "GET"),
+    ("/media/{public_id}/bubble-icon", "GET"),
     ("/v1/media/{image_id}", "GET"),
     ("/v1/session/challenge", "POST"),
     ("/v1/session/verify", "POST"),
@@ -229,6 +232,9 @@ class ImageStub:
     async def find(self, bot: BotView, image_id: uuid.UUID) -> StoredImage | None:
         return self.images.get(image_id)
 
+    async def approved(self, bot_id: uuid.UUID, image_ids: Sequence[uuid.UUID]) -> list[Any]:
+        return []
+
 
 class TestMedia:
     @staticmethod
@@ -239,12 +245,19 @@ class TestMedia:
         return name
 
     async def add_logo(
-        self, harness: Harness, path: str, mime: str = "image/png", bot_id: uuid.UUID | None = None
+        self,
+        harness: Harness,
+        path: str,
+        mime: str = "image/png",
+        bot_id: uuid.UUID | None = None,
+        field: str = "logo_media_id",
+        kind: MediaKind = MediaKind.LOGO,
     ) -> uuid.UUID:
+        """A look image row, set as the bot's logo (or bubble icon with `field`)."""
         async with harness.database.session() as session:
             media = Media(
                 bot_id=bot_id or harness.bot.id,
-                kind=MediaKind.LOGO,
+                kind=kind,
                 path=path,
                 mime=mime,
                 bytes=1,
@@ -255,7 +268,7 @@ class TestMedia:
         media_id = media.id
 
         def change(config: BotConfig) -> None:
-            config.look.logo_media_id = media_id
+            setattr(config.look, field, media_id)
 
         await harness.configure(change)
         return media_id
@@ -268,6 +281,38 @@ class TestMedia:
         assert response.content == b"\x89PNG fake"
         assert response.headers["content-type"] == "image/png"
         assert "sandbox" in response.headers["content-security-policy"]
+
+    async def test_bubble_icon_is_served_and_named_in_the_embed_config(
+        self, harness: Harness
+    ) -> None:
+        name = self.write_media(harness.settings, b"\x89PNG icon")
+        await self.add_logo(harness, name, field="bubble_icon_media_id", kind=MediaKind.BUBBLE_ICON)
+        response = await harness.client.get(f"/media/{harness.bot.public_id}/bubble-icon")
+        assert (response.status_code, response.content) == (200, b"\x89PNG icon")
+        assert "sandbox" in response.headers["content-security-policy"]
+        look = harness.config_of(await harness.embed())["look"]
+        assert look["bubble_icon_url"] == f"/media/{harness.bot.public_id}/bubble-icon"
+        # The logo slot is still empty, so the logo route has nothing to serve.
+        assert look["logo_url"] is None
+        assert (await harness.client.get(f"/media/{harness.bot.public_id}/logo")).status_code == 404
+
+    async def test_bubble_icon_edge_cases(self, harness: Harness, bot_factory: BotFactory) -> None:
+        public_id = harness.bot.public_id
+        assert (await harness.client.get(f"/media/{public_id}/bubble-icon")).status_code == 404
+        other = await bot_factory()
+        foreign = self.write_media(harness.settings, b"other")
+        await self.add_logo(harness, foreign, bot_id=other.id, field="bubble_icon_media_id")
+        assert (await harness.client.get(f"/media/{public_id}/bubble-icon")).status_code == 404
+        unsafe = self.write_media(harness.settings, b"<script>")
+        await self.add_logo(harness, unsafe, mime="text/html", field="bubble_icon_media_id")
+        assert (await harness.client.get(f"/media/{public_id}/bubble-icon")).status_code == 404
+        await self.add_logo(harness, "../../etc/passwd", field="bubble_icon_media_id")
+        assert (await harness.client.get(f"/media/{public_id}/bubble-icon")).status_code == 404
+        good = self.write_media(harness.settings, b"ok")
+        await self.add_logo(harness, good, field="bubble_icon_media_id")
+        await harness.update_bot(enabled=False)
+        assert (await harness.client.get(f"/media/{public_id}/bubble-icon")).status_code == 404
+        assert (await harness.client.get("/media/%3Cx%3E/bubble-icon")).status_code == 404
 
     async def test_no_logo_or_disabled_bot(self, harness: Harness) -> None:
         assert (await harness.client.get(f"/media/{harness.bot.public_id}/logo")).status_code == 404
@@ -304,7 +349,8 @@ class TestMedia:
         assert (await harness.client.get(f"/media/{harness.bot.public_id}/logo")).status_code == 404
 
     async def signed_image(self, harness: Harness) -> tuple[uuid.UUID, str]:
-        image_id = uuid.uuid4()
+        # An approved image row whose file is missing on disk.
+        image_id = await harness.knowledge_image(content=None)
         harness.responder.queue.append(
             ChatReply(text="see", label=ReplyLabel.ANSWERED, image_ids=[image_id])
         )

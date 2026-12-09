@@ -11,8 +11,10 @@ from scb_core.pipeline.grounding import FactExtractor, GroundingCheck, SentenceS
 from scb_core.pipeline.guard import GuardResult, GuardVerdict, PleasantryKind
 from scb_core.pipeline.models import Passage, ReplyLabel
 from scb_core.pipeline.router import ReplyRouter
+from scb_core.screening import SensitivityScanner
+from scb_core.testing import HashEmbeddingModel
 
-from .conftest import PASSAGES, HashEmbedder, RegexScanner, make_bot
+from .conftest import PASSAGES, hash_embedder, make_bot
 
 FACTS = FactExtractor()
 
@@ -57,7 +59,7 @@ def test_sentence_splitter(text: str, count: int) -> None:
 
 
 def _check() -> GroundingCheck:
-    return GroundingCheck(HashEmbedder(), RegexScanner())
+    return GroundingCheck(hash_embedder(), SensitivityScanner())
 
 
 async def test_cta_and_courtesy_sentences_are_skipped() -> None:
@@ -85,15 +87,15 @@ async def test_no_cited_passages_means_nothing_is_supported() -> None:
 
 
 async def test_passage_embeddings_are_reused_when_present() -> None:
-    embedder = HashEmbedder()
+    model = HashEmbeddingModel()
     passage = Passage(id=UUID(int=5), text="Backups run nightly to a second region.")
-    with_vector = passage.model_copy(update={"embedding": HashEmbedder.vector(passage.text)})
-    check = GroundingCheck(embedder, RegexScanner())
+    with_vector = passage.model_copy(update={"embedding": model.vector(passage.text)})
+    check = GroundingCheck(hash_embedder(model), SensitivityScanner())
     report = await check.check(
         "Backups run nightly to a second region.", "en", [with_vector], make_bot()
     )
     assert not report.flagged
-    assert embedder.calls == 1
+    assert model.calls == 1
 
 
 async def test_empty_answer_has_no_sentences() -> None:

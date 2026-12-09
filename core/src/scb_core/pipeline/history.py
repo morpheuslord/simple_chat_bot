@@ -29,13 +29,26 @@ class ConversationHistory:
     through Pydantic AI's `sanitize_messages`.
     """
 
-    @staticmethod
-    def from_turns(turns: Iterable[tuple[str, str]]) -> list[ModelMessage]:
+    @classmethod
+    def from_turns(cls, turns: Iterable[tuple[str, str]]) -> list[ModelMessage]:
         """(visitor text, reply text) pairs, oldest first, as messages."""
+        return cls.from_lines(
+            line for visitor, reply in turns for line in (("user", visitor), ("assistant", reply))
+        )
+
+    @staticmethod
+    def from_lines(lines: Iterable[tuple[str, str]]) -> list[ModelMessage]:
+        """("user"|"assistant", text) lines, oldest first, as messages.
+
+        This is how the dashboard sends a conversation; `trim` later keeps
+        only complete visitor/reply pairs.
+        """
         messages: list[ModelMessage] = []
-        for visitor, reply in turns:
-            messages.append(ModelRequest(parts=[UserPromptPart(visitor)]))
-            messages.append(ModelResponse(parts=[TextPart(reply)]))
+        for role, text in lines:
+            if role == "user":
+                messages.append(ModelRequest(parts=[UserPromptPart(text)]))
+            else:
+                messages.append(ModelResponse(parts=[TextPart(text)]))
         return messages
 
     @staticmethod

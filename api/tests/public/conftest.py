@@ -1,22 +1,24 @@
 """The real public app on real Postgres and Redis.
 
 Only two things are stand-ins: Cloudflare's siteverify (an httpx mock
-transport) and the answer pipeline (a scripted responder, since W6 is not
-merged yet).
+transport) and, by default, the answer pipeline (a scripted responder; tests
+that want the real pipeline set `responder.delegate`).
 """
 
 from __future__ import annotations
 
 import json
 import re
+import uuid
 from collections.abc import AsyncIterator, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
 from fastapi import FastAPI
+from pydantic_ai import Embedder
 from scb_api.public.app import PublicAppFactory
 from scb_api.public.responder import ChatReply, ChatTurn, PlaceholderResponder, Responder
 from scb_core.abuse import ActiveBan, ClientIdentity, IdentityResolver, ScoreKeeper
@@ -26,9 +28,10 @@ from scb_core.crypto import KeyDerivation, SecretBox, SignedTokenCodec, SigningK
 from scb_core.db import Database
 from scb_core.db.enums import RequestKind
 from scb_core.db.models import RequestRecord
+from scb_core.knowledge.embedding import KnowledgeEmbedder
 from scb_core.redis_store import RedisStore
 from scb_core.settings import AppSettings
-from scb_core.testing import BotFactory
+from scb_core.testing import BotFactory, HashEmbeddingModel, RowSeeder
 from sqlalchemy import select
 
 HOST_PAGE = "https://www.example.com/pricing?x=1"
@@ -97,8 +100,13 @@ class Harness:
     turnstile: TurnstileStub
     identities: IdentityResolver
     static_dir: Path
+    embedding_model: HashEmbeddingModel = field(default_factory=HashEmbeddingModel)
     ip: str = VISITOR_IP
     ua: str = UA
+
+    @property
+    def embedder(self) -> KnowledgeEmbedder:
+        return KnowledgeEmbedder(Embedder(self.embedding_model))
 
     @property
     def chat_origin(self) -> str:
@@ -133,6 +141,15 @@ class Harness:
 
     async def exempt(self, network: str) -> None:
         await self.factory.exemptions.add(network, "test")
+
+    @property
+    def seeder(self) -> RowSeeder:
+        """Writes knowledge rows and providers as the worker and admin API would."""
+        return RowSeeder(self.database, self.settings, self.embedder)
+
+    async def knowledge_image(self, **kwargs: Any) -> uuid.UUID:
+        """A knowledge image of this bot (see `RowSeeder.image`)."""
+        return await self.seeder.image(self.bot.id, **kwargs)
 
     # -- request log ------------------------------------------------------
 

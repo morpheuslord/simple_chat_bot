@@ -9,10 +9,12 @@ from scb_api.public.responder import ChatReply, ReplyLabel
 from scb_api.security.tokens import MediaClaims
 from scb_core.abuse.events import ScoringEvent
 from scb_core.crypto import TokenAudience
+from scb_core.db.enums import ItemState
 from scb_core.pipeline import ConversationHistory
 
 if TYPE_CHECKING:
     import httpx
+    from scb_core.testing import BotFactory
 
     from tests.public.conftest import Harness
 
@@ -64,19 +66,42 @@ class TestHappyPath:
         assert await harness.score() == 0
 
     async def test_images_are_signed_same_origin_urls(self, harness: Harness) -> None:
-        image_id = uuid.uuid4()
+        image_id = await harness.knowledge_image(caption="Encryption diagram")
         harness.responder.queue.append(
             ChatReply(text="See this", label=ReplyLabel.ANSWERED, image_ids=[image_id])
         )
         key = await harness.session_key()
         images = (await harness.chat(key, 1)).json()["images"]
         assert len(images) == 1
+        assert images[0]["caption"] == "Encryption diagram"
         url = images[0]["url"]
         assert url.startswith(f"/v1/media/{image_id}?sig=")
         signature = url.split("sig=")[1]
         claims = await harness.codec().verify(signature, TokenAudience.MEDIA, MediaClaims)
         assert claims.image_id == image_id
         assert claims.bot_id == harness.bot.public_id
+
+    async def test_unknown_held_or_foreign_images_are_never_signed(
+        self, harness: Harness, bot_factory: BotFactory
+    ) -> None:
+        held = await harness.knowledge_image(state=ItemState.HELD)
+        excluded = await harness.knowledge_image(state=ItemState.EXCLUDED)
+        approved = await harness.knowledge_image()
+        mine = harness.bot
+        harness.bot = await bot_factory()
+        foreign = await harness.knowledge_image()
+        harness.bot = mine
+        harness.responder.queue.append(
+            ChatReply(
+                text="See",
+                label=ReplyLabel.ANSWERED,
+                image_ids=[uuid.uuid4(), held, excluded, foreign, approved, approved],
+            )
+        )
+        key = await harness.session_key()
+        images = (await harness.chat(key, 1)).json()["images"]
+        assert [i["url"].split("?")[0] for i in images] == [f"/v1/media/{approved}"]
+        assert images[0]["caption"] is None
 
     async def test_pipeline_events_are_scored_and_warn(self, harness: Harness) -> None:
         key = await harness.session_key()
