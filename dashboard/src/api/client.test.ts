@@ -27,7 +27,7 @@ describe("ApiClient", () => {
     const init = lastInit(fetchImpl);
     expect(init.credentials).toBe("same-origin");
     expect((init.headers as Record<string, string>)["X-CSRF-Token"]).toBeUndefined();
-    expect(fetchImpl.mock.calls[0]![0]).toBe("/api/bots");
+    expect(fetchImpl.mock.calls[0]![0]).toBe("/api/v1/bots");
   });
 
   it.each(["POST", "PUT", "PATCH", "DELETE"])("adds the CSRF header on %s", async (method) => {
@@ -38,7 +38,7 @@ describe("ApiClient", () => {
   });
 
   it("falls back to the csrf cookie when no token was set", async () => {
-    const { client, fetchImpl } = setup(jsonResponse(200, {}), { cookieSource: () => "a=b; csrf_token=from%20cookie; c=d" });
+    const { client, fetchImpl } = setup(jsonResponse(200, {}), { cookieSource: () => "a=b; __Host-scb_csrf=from%20cookie; c=d" });
     await client.post("/x", {});
     expect((lastInit(fetchImpl).headers as Record<string, string>)["X-CSRF-Token"]).toBe("from cookie");
   });
@@ -52,7 +52,7 @@ describe("ApiClient", () => {
   it("serialises JSON bodies and skips empty query values", async () => {
     const { client, fetchImpl } = setup(jsonResponse(200, {}));
     await client.post("/x", { n: "é" }, { query: { a: 1, b: "", c: undefined, d: null, e: "x y" } });
-    expect(fetchImpl.mock.calls[0]![0]).toBe("/api/x?a=1&e=x+y");
+    expect(fetchImpl.mock.calls[0]![0]).toBe("/api/v1/x?a=1&e=x+y");
     expect(lastInit(fetchImpl).body).toBe('{"n":"é"}');
   });
 
@@ -66,20 +66,20 @@ describe("ApiClient", () => {
   });
 
   it("calls onUnauthorized on 401 and still throws", async () => {
-    const { client, onUnauthorized } = setup(jsonResponse(401, { error: "unauthorized", request_id: "r1" }));
-    await expect(client.get("/me")).rejects.toMatchObject({ status: 401, code: "unauthorized", requestId: "r1" });
+    const { client, onUnauthorized } = setup(jsonResponse(401, { error: { code: "unauthenticated", message: "no" }, request_id: "r1" }));
+    await expect(client.get("/me")).rejects.toMatchObject({ status: 401, code: "unauthenticated", requestId: "r1" });
     expect(onUnauthorized).toHaveBeenCalledTimes(1);
   });
 
   it("does not redirect on 401 when skipAuthRedirect is set (bad login)", async () => {
-    const { client, onUnauthorized } = setup(jsonResponse(401, { error: "bad_credentials", request_id: "r2" }));
+    const { client, onUnauthorized } = setup(jsonResponse(401, { error: { code: "invalid_credentials", message: "x" }, request_id: "r2" }));
     await expect(client.post("/auth/login", {}, { skipAuthRedirect: true })).rejects.toBeInstanceOf(ApiError);
     expect(onUnauthorized).not.toHaveBeenCalled();
   });
 
   it("reads the error envelope", async () => {
-    const { client } = setup(jsonResponse(400, { error: "bad_request", request_id: "abc" }));
-    await expect(client.get("/x")).rejects.toMatchObject({ status: 400, code: "bad_request", requestId: "abc" });
+    const { client } = setup(jsonResponse(400, { error: { code: "bad_request", message: "Nope" }, request_id: "abc" }));
+    await expect(client.get("/x")).rejects.toMatchObject({ status: 400, code: "bad_request", requestId: "abc", message: "Nope" });
   });
 
   it("uses a generic code when the error body is not JSON", async () => {
@@ -90,6 +90,16 @@ describe("ApiClient", () => {
   it("ignores hostile envelope shapes", async () => {
     const { client } = setup(jsonResponse(500, { error: { nested: true }, request_id: 7 }));
     await expect(client.get("/x")).rejects.toMatchObject({ code: "http_500", requestId: null });
+  });
+
+  it("keeps validation fields and Retry-After", async () => {
+    const { client } = setup(
+      jsonResponse(422, { error: { code: "validation_error", message: "bad", fields: [{ path: "name", message: "required" }, 5] }, request_id: "v" }, { "Retry-After": "30" }),
+    );
+    await expect(client.post("/x", {})).rejects.toMatchObject({
+      fields: [{ path: "name", message: "required" }],
+      retryAfter: 30,
+    });
   });
 
   it("reports a network failure as status 0", async () => {
@@ -111,7 +121,7 @@ describe("ApiClient", () => {
   });
 
   it("passes error text through untouched (rendering escapes it)", async () => {
-    const { client } = setup(jsonResponse(400, { error: "<img src=x onerror=alert(1)>", request_id: "r" }));
-    await expect(client.get("/x")).rejects.toMatchObject({ code: "<img src=x onerror=alert(1)>" });
+    const { client } = setup(jsonResponse(400, { error: { code: "x", message: "<img src=x onerror=alert(1)>" }, request_id: "r" }));
+    await expect(client.get("/x")).rejects.toMatchObject({ message: "<img src=x onerror=alert(1)>" });
   });
 });

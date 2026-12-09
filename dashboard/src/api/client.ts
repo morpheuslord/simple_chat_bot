@@ -1,15 +1,31 @@
+export interface FieldError {
+  path: string;
+  message: string;
+}
+
 /** Error raised for any non-2xx answer or network failure. */
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
   readonly requestId: string | null;
+  readonly fields: FieldError[];
+  readonly retryAfter: number | null;
 
-  constructor(status: number, code: string, requestId: string | null) {
-    super(code);
+  constructor(
+    status: number,
+    code: string,
+    requestId: string | null,
+    message?: string,
+    fields: FieldError[] = [],
+    retryAfter: number | null = null,
+  ) {
+    super(message || code);
     this.name = "ApiError";
     this.status = status;
     this.code = code;
     this.requestId = requestId;
+    this.fields = fields;
+    this.retryAfter = retryAfter;
   }
 }
 
@@ -32,7 +48,7 @@ export interface ApiClientOptions {
 
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 const CSRF_HEADER = "X-CSRF-Token";
-const CSRF_COOKIE = "csrf_token";
+const CSRF_COOKIES = ["__Host-scb_csrf", "scb_csrf"];
 
 /**
  * Small typed fetch wrapper for the admin API. It sends the session cookie,
@@ -40,14 +56,14 @@ const CSRF_COOKIE = "csrf_token";
  * ApiError and reports expired sessions.
  */
 export class ApiClient {
-  private readonly baseUrl: string;
+  readonly baseUrl: string;
   private readonly fetchImpl: typeof fetch;
   private readonly onUnauthorized: () => void;
   private readonly cookieSource: () => string;
   private csrfToken: string | null = null;
 
   constructor(options: ApiClientOptions = {}) {
-    this.baseUrl = (options.baseUrl ?? "/api").replace(/\/+$/, "");
+    this.baseUrl = (options.baseUrl ?? "/api/v1").replace(/\/+$/, "");
     this.fetchImpl = options.fetchImpl ?? ((...args) => fetch(...args));
     this.onUnauthorized = options.onUnauthorized ?? (() => undefined);
     this.cookieSource = options.cookieSource ?? (() => (typeof document === "undefined" ? "" : document.cookie));
@@ -122,11 +138,14 @@ export class ApiClient {
 
   private currentCsrfToken(): string | null {
     if (this.csrfToken) return this.csrfToken;
-    const match = this.cookieSource()
+    const parts = this.cookieSource()
       .split(";")
-      .map((part) => part.trim())
-      .find((part) => part.startsWith(`${CSRF_COOKIE}=`));
-    return match ? decodeURIComponent(match.slice(CSRF_COOKIE.length + 1)) : null;
+      .map((part) => part.trim());
+    for (const name of CSRF_COOKIES) {
+      const match = parts.find((part) => part.startsWith(`${name}=`));
+      if (match) return decodeURIComponent(match.slice(name.length + 1));
+    }
+    return null;
   }
 
   private buildUrl(path: string, query?: RequestOptions["query"]): string {
@@ -140,17 +159,32 @@ export class ApiClient {
 
   private async toError(response: Response): Promise<ApiError> {
     let code = `http_${response.status}`;
+    let message: string | undefined;
+    let fields: FieldError[] = [];
     let requestId = response.headers.get("X-Request-ID");
+    const retry = Number(response.headers.get("Retry-After"));
     try {
       const data: unknown = await response.json();
       if (data && typeof data === "object") {
         const envelope = data as Record<string, unknown>;
-        if (typeof envelope.error === "string") code = envelope.error;
         if (typeof envelope.request_id === "string") requestId = envelope.request_id;
+        const err = envelope.error;
+        if (typeof err === "string") code = err;
+        else if (err && typeof err === "object") {
+          const detail = err as Record<string, unknown>;
+          if (typeof detail.code === "string") code = detail.code;
+          if (typeof detail.message === "string") message = detail.message;
+          if (Array.isArray(detail.fields)) {
+            fields = detail.fields.filter(
+              (f): f is FieldError =>
+                !!f && typeof f === "object" && typeof (f as FieldError).path === "string" && typeof (f as FieldError).message === "string",
+            );
+          }
+        }
       }
     } catch {
       // Not JSON (for example a proxy error page): keep the generic code.
     }
-    return new ApiError(response.status, code, requestId);
+    return new ApiError(response.status, code, requestId, message, fields, Number.isFinite(retry) && retry > 0 ? retry : null);
   }
 }
