@@ -1,4 +1,3 @@
-# ruff: noqa: E501
 """Admin ban, exemption and policy changes against the real gateway services."""
 
 from __future__ import annotations
