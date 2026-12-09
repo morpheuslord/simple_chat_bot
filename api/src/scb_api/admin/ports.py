@@ -207,28 +207,14 @@ class KnowledgeService(Protocol):
     async def preview(self, bot_id: UUID, question: str, top_k: int) -> PreviewOut: ...
 
 
-@dataclass
-class RetrievedPassage:
-    chunk_id: UUID
-    score: float
-    rank_vector: int | None
-    rank_text: int | None
-
-
-class RetrievalPreview(Protocol):
-    """Runs the same hybrid search the bot uses (approved items only)."""
-
-    async def search(
-        self, bot_id: UUID, question: str, top_k: int
-    ) -> tuple[list[RetrievedPassage], list[UUID]]:
-        """Passages in rank order, and the image ids linked to them."""
-        ...
-
-
 class IngestionQueue(Protocol):
-    """Hands a source to the worker."""
+    """Hands a source to the worker (`scb_core.knowledge.jobs.IngestionQueue`).
 
-    async def enqueue(self, source_id: UUID) -> None: ...
+    Sets the source to `queued`, ignores repeats, and raises LookupError
+    for an unknown source.
+    """
+
+    async def enqueue_source(self, source_id: UUID) -> None: ...
 
 
 class BanActions(Protocol):

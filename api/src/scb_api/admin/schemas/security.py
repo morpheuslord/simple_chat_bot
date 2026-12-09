@@ -13,8 +13,11 @@ from .common import ApiModel, MoneyOut, Network, ProviderKind, ReplyLabel, Stage
 
 
 class StageUsageOut(ApiModel):
+    """One stage of a message. `provider_kind` is "none" when no model ran (guard
+    paths, pleasantries) and "local" for the on-box embedding model."""
+
     stage: StageName
-    provider_kind: ProviderKind
+    provider_kind: ProviderKind | Literal["none", "local"]
     model_name: str
     input_tokens: int
     output_tokens: int

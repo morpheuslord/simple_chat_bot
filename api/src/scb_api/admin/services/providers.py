@@ -2,21 +2,33 @@
 
 from __future__ import annotations
 
-import json
+import time
 from datetime import datetime
 from decimal import Decimal
-from typing import Any, Protocol
+from typing import Any, ClassVar, Protocol
 from uuid import UUID, uuid4
 
-from scb_core.crypto import DecryptionError, SecretBox, SigningKeyRing
+from pydantic_ai import Agent
+from pydantic_ai.usage import UsageLimits
+from scb_core.bots import BotRepository, ModelRef
+from scb_core.crypto import DecryptionError, SigningKeyRing
 from scb_core.db import Database
 from scb_core.db.enums import PriceSource, ProviderKind
 from scb_core.db.models import Bot, ModelPrice, Provider, SettingEntry, SigningKeyRecord
+from scb_core.llm import (
+    ModelCallLimits,
+    ModelFactory,
+    ModelPriceEntry,
+    ModelUnavailable,
+    ProviderCredentials,
+    ProviderCredentialSealer,
+)
+from scb_core.pipeline import DailySpendLedger
 from scb_core.settings import AppSettings
 from sqlalchemy import String, cast, select, update
 from sqlalchemy.dialects.postgresql import insert
 
-from ..errors import Conflict, NotFound, Unavailable
+from ..errors import Conflict, NotFound
 from ..ports import Clock, ProviderProbe
 from ..schemas.common import Page, PageParams
 from ..schemas.providers import (
@@ -38,26 +50,27 @@ from .policy import PolicyMapper
 
 
 class SqlProviderService:
-    """Providers table. Credentials are sealed to the row and never leave this class."""
+    """Providers table. Credentials are sealed to the row and never leave this class.
 
-    def __init__(self, database: Database, box: SecretBox, probe: ProviderProbe) -> None:
+    Sealing goes through the model layer's `ProviderCredentialSealer`, so what
+    is written here is exactly what `ProviderStore` opens for `ModelFactory`.
+    """
+
+    def __init__(
+        self, database: Database, sealer: ProviderCredentialSealer, probe: ProviderProbe
+    ) -> None:
         self._db = database
-        self._box = box
+        self._sealer = sealer
         self._probe = probe
 
-    @staticmethod
-    def _context(provider_id: UUID) -> bytes:
-        return b"providers:" + str(provider_id).encode()
-
     def _seal(self, provider_id: UUID, credentials: dict[str, str]) -> bytes:
-        return self._box.seal(json.dumps(credentials).encode(), self._context(provider_id))
+        return self._sealer.seal(provider_id, ProviderCredentials.model_validate(credentials))
 
     def _field_names(self, row: Provider) -> list[str]:
         try:
-            opened = json.loads(self._box.open(row.credentials, self._context(row.id)))
+            return self._sealer.open(row.id, row.credentials).field_names()
         except (DecryptionError, ValueError):
             return []
-        return sorted(opened)
 
     def _out(self, row: Provider) -> ProviderOut:
         fields = self._field_names(row)
@@ -131,10 +144,78 @@ class SqlProviderService:
         return await self._probe.probe(provider_id)
 
 
-class DefaultPriceSource(Protocol):
-    """Where built-in prices come from (the data Pydantic AI uses for cost figures)."""
+class ModelProbe:
+    """`POST /providers/{id}/test`: one tiny live call through `ModelFactory`.
 
-    def prices(self) -> list[PriceUpsert]: ...
+    The model is the one a bot already uses with this provider, else a small
+    default for the provider kind. The answer says whether that model can
+    run with thinking off (single-pass mode). Failures come back as a short
+    reason naming the error type only, never its text, so no secret leaks.
+    """
+
+    PROMPT: ClassVar[str] = "Reply with the single word OK."
+    LIMITS: ClassVar[ModelCallLimits] = ModelCallLimits(max_output_tokens=16, timeout_s=15)
+    DEFAULT_MODELS: ClassVar[dict[ProviderKind, str]] = {
+        ProviderKind.OPENAI: "gpt-4.1-nano",
+        ProviderKind.ANTHROPIC: "claude-haiku-4-5",
+        ProviderKind.GOOGLE: "gemini-2.5-flash-lite",
+        ProviderKind.GROQ: "llama-3.1-8b-instant",
+        ProviderKind.MISTRAL: "mistral-small-latest",
+        ProviderKind.OPENROUTER: "openai/gpt-4.1-nano",
+        ProviderKind.BEDROCK: "amazon.nova-micro-v1:0",
+    }
+
+    def __init__(self, database: Database, bots: BotRepository, factory: ModelFactory) -> None:
+        self._db = database
+        self._bots = bots
+        self._factory = factory
+
+    async def probe(self, provider_id: UUID) -> ProviderTestOut:
+        async with self._db.session() as s:
+            row = await s.get(Provider, provider_id)
+        if row is None:
+            raise NotFound("Provider not found.")
+        model_name = await self._model_for(provider_id) or self.DEFAULT_MODELS.get(row.kind)
+        if model_name is None:
+            return ProviderTestOut(
+                ok=False, latency_ms=0, detail="Choose a model for this provider on a bot first."
+            )
+        ref = ModelRef(provider_id=provider_id, model_name=model_name)
+        started = time.perf_counter()
+        try:
+            built = await self._factory.build(ref, self.LIMITS, require_single_pass=False)
+            await Agent(built.model, output_type=str).run(
+                self.PROMPT, usage_limits=UsageLimits(request_limit=1)
+            )
+        except ModelUnavailable:
+            return ProviderTestOut(
+                ok=False, latency_ms=0, detail="The provider is disabled or not set up fully."
+            )
+        except Exception as exc:  # any SDK or network error; only its type is reported
+            return ProviderTestOut(
+                ok=False, latency_ms=self._ms(started), detail=f"{model_name}: {type(exc).__name__}"
+            )
+        note = "" if built.primary.single_pass_capable else " (can't turn thinking off)"
+        return ProviderTestOut(ok=True, latency_ms=self._ms(started), detail=model_name + note)
+
+    async def _model_for(self, provider_id: UUID) -> str | None:
+        for bot in await self._bots.list():
+            models = bot.config.models
+            refs = (models.answer, models.judge, models.fallback) if models else ()
+            for ref in refs:
+                if ref is not None and ref.provider_id == provider_id:
+                    return ref.model_name
+        return None
+
+    @staticmethod
+    def _ms(started: float) -> int:
+        return int((time.perf_counter() - started) * 1000)
+
+
+class DefaultPriceSource(Protocol):
+    """Where built-in prices come from (`PriceBook`: the data Pydantic AI uses for cost)."""
+
+    def catalog(self) -> list[ModelPriceEntry]: ...
 
 
 class SqlPriceService:
@@ -190,6 +271,19 @@ class SqlPriceService:
         row: ModelPrice = (await s.execute(stmt)).scalar_one()
         return row
 
+    @staticmethod
+    def _upsert_body(entry: ModelPriceEntry) -> PriceUpsert:
+        """A catalog price as a table row; an unknown cache price is stored as 0 (unset)."""
+        price = entry.price
+        return PriceUpsert(
+            provider_kind=entry.provider_kind.value,
+            model_name=entry.model_name[:200],
+            input_per_mtok=price.input_per_mtok,
+            output_per_mtok=price.output_per_mtok,
+            cache_read_per_mtok=price.cache_read_per_mtok or Decimal(0),
+            cache_write_per_mtok=price.cache_write_per_mtok or Decimal(0),
+        )
+
     async def upsert(self, body: PriceUpsert) -> PriceOut:
         async with self._db.session() as s:
             row = await self._upsert(s, body, PriceSource.MANUAL)
@@ -211,7 +305,8 @@ class SqlPriceService:
                 (r.provider_kind.value, r.model_name): r.source
                 for r in await s.scalars(select(ModelPrice))
             }
-            for price in self._defaults.prices():
+            for entry in self._defaults.catalog():
+                price = self._upsert_body(entry)
                 source = existing.get((price.provider_kind, price.model_name))
                 if source is PriceSource.MANUAL:
                     kept += 1
@@ -264,7 +359,9 @@ class SqlSettingsService:
         return SettingsOut(
             gateway_policy=PolicyMapper.to_form(rows.get("gateway_policy")),
             answer_mode=rows.get("answer_mode", "single_pass"),
-            test_spend_cap_usd=Decimal(str(rows.get("test_spend_cap_usd", "1.00"))),
+            test_spend_cap_usd=Decimal(
+                str(rows.get("test_spend_cap_usd", DailySpendLedger.DEFAULT_TEST_CAP_USD))
+            ),
             defaults=SettingsDefaults.model_validate(rows.get("defaults", {})),
             environment=self._environment(),
         )
@@ -304,10 +401,3 @@ class SqlSettingsService:
             await s.commit()
         await self._keys.current()
         return RotateOut(rotated_at=now)
-
-
-class NoDefaultPrices:
-    """Placeholder until the pricing data source (Pydantic AI / genai-prices) is wired."""
-
-    def prices(self) -> list[PriceUpsert]:
-        raise Unavailable("Built-in prices are not available in this build.")
