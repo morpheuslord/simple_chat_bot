@@ -55,8 +55,29 @@ describe("SessionManager session", () => {
   it("tracks messages left and never goes negative", () => {
     const a = make();
     a.start(verified);
-    a.setMessagesLeft(-4);
+    a.recordReply(-4);
     expect(make().current()?.messages_left).toBe(0);
+  });
+
+  it("each reply starts the idle window again", () => {
+    const a = make();
+    a.start(verified);
+    now += 500_000;
+    a.recordReply(9);
+    now += 500_000;
+    expect(a.current()?.expires_at).toBe(now + 100_000);
+    expect(make().current()?.messages_left).toBe(9);
+    now += 100_000;
+    expect(a.current()).toBeNull();
+  });
+
+  it("a reply after the session lapsed does not bring it back", () => {
+    const a = make();
+    a.start(verified);
+    now += 601_000;
+    a.recordReply(5);
+    expect(a.current()).toBeNull();
+    expect(make().current()).toBeNull();
   });
 
   it("clear removes the stored session", () => {
@@ -71,7 +92,16 @@ describe("SessionManager session", () => {
     expect(() => make().nextSeq()).toThrow();
   });
 
-  it.each(["{not json", "null", "42", '{"session_key":""}', '{"session_key":"k","seq":1.5,"expires_at":1,"messages_left":1}', '{"session_key":7}'])(
+  it.each([
+    "{not json",
+    "null",
+    "42",
+    '{"session_key":""}',
+    '{"session_key":"k","seq":1.5,"expires_at":1,"idle_ms":1,"messages_left":1}',
+    '{"session_key":"k","seq":1,"expires_at":9e15,"messages_left":1}',
+    '{"session_key":"k","seq":1,"expires_at":9e15,"idle_ms":"600","messages_left":1}',
+    '{"session_key":7}',
+  ])(
     "discards corrupt storage %j",
     (raw) => {
       window.sessionStorage.setItem("scb:session:b_1", raw);
@@ -102,6 +132,54 @@ describe("SessionManager session", () => {
       a.clear();
       expect(a.current()).toBeNull();
     }
+  });
+});
+
+describe("SessionManager reconnect note", () => {
+  it("is handed over once", () => {
+    expect(make().markReconnect("hello")).toBe(true);
+    const b = make();
+    expect(b.takeReconnect()).toEqual({ pending: "hello" });
+    expect(b.takeReconnect()).toBeNull();
+  });
+
+  it("works without a pending message and stays per bot", () => {
+    make("b_1").markReconnect(null);
+    expect(make("b_2").takeReconnect()).toBeNull();
+    expect(make("b_1").takeReconnect()).toEqual({ pending: null });
+  });
+
+  it.each([
+    ["{bad", null],
+    ["null", null],
+    ["7", null],
+    ['{"pending":5}', { pending: null }],
+    ['{"pending":""}', { pending: null }],
+    ["{}", { pending: null }],
+  ])("reads garbage %j safely", (raw, expected) => {
+    window.sessionStorage.setItem("scb:reconnect:b_1", raw);
+    expect(make().takeReconnect()).toEqual(expected);
+    expect(window.sessionStorage.getItem("scb:reconnect:b_1")).toBeNull();
+  });
+
+  it("clips an oversized pending message", () => {
+    window.sessionStorage.setItem("scb:reconnect:b_1", JSON.stringify({ pending: "x".repeat(10_000) }));
+    expect(make().takeReconnect()?.pending?.length).toBe(4000);
+  });
+
+  it("reports failure when storage is missing or throws", () => {
+    const broken = {
+      getItem: () => {
+        throw new Error("denied");
+      },
+      setItem: () => {
+        throw new Error("quota");
+      },
+      removeItem: () => undefined,
+    } as unknown as Storage;
+    expect(make("b_1", null).markReconnect("x")).toBe(false);
+    expect(make("b_1", broken).markReconnect("x")).toBe(false);
+    expect(make("b_1", broken).takeReconnect()).toBeNull();
   });
 });
 

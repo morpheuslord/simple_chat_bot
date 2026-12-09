@@ -1,4 +1,4 @@
-import type { ReplyImage, SessionState, TranscriptEntry, VerifyResponse } from "./types";
+import type { ReconnectNote, ReplyImage, SessionState, TranscriptEntry, VerifyResponse } from "./types";
 
 const MAX_TRANSCRIPT = 40;
 const MAX_ENTRY_CHARS = 4000;
@@ -30,6 +30,10 @@ export class SessionManager {
     return `scb:log:${this.botId}`;
   }
 
+  private get reconnectKey(): string {
+    return `scb:reconnect:${this.botId}`;
+  }
+
   // Returns the live session, loading from storage on first use.
   current(): SessionState | null {
     if (!this.state) this.state = this.read();
@@ -41,10 +45,12 @@ export class SessionManager {
   }
 
   start(verified: VerifyResponse): SessionState {
+    const idle = Math.max(0, verified.expires_in) * 1000;
     this.state = {
       session_key: verified.session_key,
       seq: 0,
-      expires_at: this.now() + Math.max(0, verified.expires_in) * 1000,
+      expires_at: this.now() + idle,
+      idle_ms: idle,
       messages_left: verified.messages_left,
     };
     this.write();
@@ -60,16 +66,44 @@ export class SessionManager {
     return state.seq;
   }
 
-  setMessagesLeft(count: number): void {
+  // An answer came back: note the budget it reports, and since the server's
+  // idle window starts again with every message, so does ours. The server
+  // still ends the session after its absolute lifetime; we learn that from a
+  // "reverify" answer.
+  recordReply(messagesLeft: number): void {
     const state = this.current();
     if (!state) return;
-    state.messages_left = Math.max(0, count);
+    state.messages_left = Math.max(0, messagesLeft);
+    state.expires_at = this.now() + state.idle_ms;
     this.write();
   }
 
   clear(): void {
     this.state = null;
     this.remove(this.sessionKey);
+  }
+
+  // Leaves a note for the page that comes up after a self-reload. Returns
+  // false when storage is unavailable, so the caller never reloads without it
+  // (the note is what stops a reload loop).
+  markReconnect(pending: string | null): boolean {
+    const note: ReconnectNote = { pending };
+    return this.set(this.reconnectKey, JSON.stringify(note));
+  }
+
+  // Returns and forgets the note left before a self-reload, if there is one.
+  takeReconnect(): ReconnectNote | null {
+    const raw = this.get(this.reconnectKey);
+    if (raw === null) return null;
+    this.remove(this.reconnectKey);
+    try {
+      const data: unknown = JSON.parse(raw);
+      if (typeof data !== "object" || data === null) return null;
+      const pending = (data as { pending?: unknown }).pending;
+      return { pending: typeof pending === "string" && pending !== "" ? pending.slice(0, MAX_ENTRY_CHARS) : null };
+    } catch {
+      return null;
+    }
   }
 
   loadTranscript(): TranscriptEntry[] {
@@ -118,6 +152,7 @@ export class SessionManager {
         d.session_key !== "" &&
         Number.isInteger(d.seq) &&
         Number.isFinite(d.expires_at) &&
+        Number.isFinite(d.idle_ms) &&
         Number.isFinite(d.messages_left)
       ) {
         return d as SessionState;
@@ -141,11 +176,15 @@ export class SessionManager {
     }
   }
 
-  private set(key: string, value: string): void {
+  // Returns whether the value was stored.
+  private set(key: string, value: string): boolean {
+    if (!this.storage) return false;
     try {
-      this.storage?.setItem(key, value);
+      this.storage.setItem(key, value);
+      return true;
     } catch {
       // storage full or blocked: the chat still works for this page
+      return false;
     }
   }
 
