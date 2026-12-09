@@ -75,39 +75,39 @@ class WorkerRunner:
     async def _consume(self) -> None:
         while not self._stop.is_set():
             try:
-                source_id = await self._queue.claim()
+                job = await self._queue.claim_job()
             except Exception:
                 log.exception("could not claim a job")
-                source_id = None
-            if source_id is None:
+                job = None
+            if job is None:
                 with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(self._stop.wait(), self._settings.poll_interval_s)
                 continue
-            await self.process(source_id)
+            await self.process(job.source_id, job.token)
 
-    async def process(self, source_id: uuid.UUID) -> None:
+    async def process(self, source_id: uuid.UUID, token: str = "") -> None:
         """Run one claimed job and settle it: ack, retry, or leave it for recovery."""
-        keeper = asyncio.create_task(self._keep_alive(source_id))
+        keeper = asyncio.create_task(self._keep_alive(source_id, token))
         try:
             await asyncio.wait_for(self._ingestor.ingest(source_id), self._settings.job_timeout_s)
-            await self._queue.ack(source_id)
+            await self._queue.ack(source_id, token)
         except TimeoutError:
             await self._ingestor.fail(source_id, SourceIngestor.TIMEOUT_ERROR)
-            await self._queue.ack(source_id)
+            await self._queue.ack(source_id, token)
         except asyncio.CancelledError:
             # Shutting down mid-job: the claim expires and another worker picks it up.
             await self._ingestor.requeue_status(source_id)
             raise
         except Exception:
             log.exception("ingestion of %s crashed", source_id)
-            if await self._queue.retry(source_id):
+            if await self._queue.retry(source_id, token):
                 await self._ingestor.requeue_status(source_id)
         finally:
             keeper.cancel()
             await asyncio.gather(keeper, return_exceptions=True)
 
-    async def _keep_alive(self, source_id: uuid.UUID) -> None:
+    async def _keep_alive(self, source_id: uuid.UUID, token: str) -> None:
         while True:
             await asyncio.sleep(self._settings.extend_interval_s)
             with contextlib.suppress(Exception):
-                await self._queue.extend(source_id)
+                await self._queue.extend(source_id, token)
