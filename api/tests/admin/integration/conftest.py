@@ -78,6 +78,8 @@ class ModelScript:
         self.model = ScriptedModel(self._respond, name="test-model")
 
     def _respond(self, info: AgentInfo) -> dict[str, Any]:
+        if not info.output_tools:  # a plain-text call, like the provider check
+            return {"reply": "OK"}
         schema = info.output_tools[0].parameters_json_schema
         return {"verdict": "ok"} if "verdict" in schema.get("properties", {}) else self.answer
 
