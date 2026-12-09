@@ -3,8 +3,14 @@ name = "scb-core"
 version = "0.1.0"
 requires-python = ">=3.12,<3.14"
 dependencies = [
-    "pydantic>=2.10",
-    "redis>=5.2",
+    "alembic>=1.20.1",
+    "asyncpg>=0.32.0",
+    "cryptography>=51.0.1",
+    "pgvector>=0.5.1",
+    "pydantic>=2.14.4",
+    "pydantic-settings>=2.16.4",
+    "redis>=8.2.0",
+    "sqlalchemy[asyncio]>=2.1.10",
 ]
 
 [build-system]
