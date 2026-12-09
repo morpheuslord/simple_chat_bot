@@ -3,7 +3,8 @@
 
 const BOT_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 const BUBBLE_SIZE = 80;
-const PANEL_WIDTH = 392;
+// The open panel floats 12px inside the frame so its shadow has room.
+const PANEL_WIDTH = 404;
 const PANEL_MAX_HEIGHT = 680;
 const MARGIN = 12;
 const NARROW_VIEWPORT = 520;
