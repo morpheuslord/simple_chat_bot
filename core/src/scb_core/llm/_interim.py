@@ -90,3 +90,10 @@ class BotView(BaseModel):
     enabled: bool = True
     allowed_origins: list[str] = Field(default_factory=list)
     config: BotConfig = Field(default_factory=BotConfig)
+
+
+class ScreenResult(BaseModel):
+    """Result of a sensitivity scan (owned by W3 in `scb_core.screening`)."""
+
+    flagged: bool
+    reasons: list[str] = Field(default_factory=list)
