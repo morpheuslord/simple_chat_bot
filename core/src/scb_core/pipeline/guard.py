@@ -11,12 +11,11 @@ from enum import StrEnum
 from functools import lru_cache
 
 from pydantic import BaseModel, Field
-
-from scb_core.llm._interim import BotView
+from scb_core.bots import BotView
 
 
 class GuardVerdict(StrEnum):
-    PASS = "pass"
+    PASS = "pass"  # noqa: S105 - a verdict name, not a password
     EMPTY = "empty"
     TOO_LONG = "too_long"
     INJECTION = "injection"

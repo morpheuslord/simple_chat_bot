@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+from typing import ClassVar
 from uuid import UUID
 
 from pydantic import BaseModel, Field
-
-from scb_core.llm._interim import BotView, ScoringEvent
+from scb_core.bots import BotView
+from scb_core.llm._interim import ScoringEvent
 from scb_core.pipeline.guard import GuardResult, GuardVerdict, PleasantryKind
 from scb_core.pipeline.models import ReplyLabel
 
@@ -27,7 +28,7 @@ class ReplyRouter:
     as an invalid model reply, carry no score.
     """
 
-    _EVENTS: dict[ReplyLabel, ScoringEvent] = {
+    _EVENTS: ClassVar[dict[ReplyLabel, ScoringEvent]] = {
         ReplyLabel.OFF_TOPIC: ScoringEvent.OFF_TOPIC,
         ReplyLabel.SENSITIVE: ScoringEvent.SENSITIVE,
         ReplyLabel.NOT_IN_KNOWLEDGE: ScoringEvent.NOT_IN_KNOWLEDGE,

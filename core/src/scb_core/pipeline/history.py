@@ -103,7 +103,10 @@ class HistoryStore:
                     lines.append(("visitor", part.content))
             else:
                 lines.append(
-                    ("assistant", "".join(p.content for p in message.parts if isinstance(p, TextPart)))
+                    (
+                        "assistant",
+                        "".join(p.content for p in message.parts if isinstance(p, TextPart)),
+                    )
                 )
         return lines
 

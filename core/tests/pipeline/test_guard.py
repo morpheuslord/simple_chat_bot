@@ -5,10 +5,10 @@ from __future__ import annotations
 from uuid import uuid4
 
 import pytest
-
-from scb_core.llm._interim import BotConfig, BotLimits, BotView
+from scb_core.bots import BotConfig, BotLimits, BotView
 from scb_core.pipeline.guard import (
     GuardVerdict,
+    InjectionRules,
     InputGuard,
     PleasantryKind,
     TextNormalizer,
@@ -16,7 +16,14 @@ from scb_core.pipeline.guard import (
 
 
 def _bot(**config: object) -> BotView:
-    return BotView(id=uuid4(), public_id="b_test", name="Test", config=BotConfig(**config))  # type: ignore[arg-type]
+    return BotView(
+        id=uuid4(),
+        public_id="b_test",
+        name="Test",
+        enabled=True,
+        allowed_origins=[],
+        config=BotConfig(**config),  # type: ignore[arg-type]
+    )
 
 
 GUARD = InputGuard()
@@ -115,11 +122,16 @@ def test_ordinary_questions_pass(message: str) -> None:
 
 
 def test_bot_extra_patterns_apply() -> None:
-    bot = _bot(extra_injection_patterns=[r"\bcompetitor\w*\b", "", "([unclosed"])
+    bot = _bot(extra_injection_patterns=[r"\bcompetitor\w*\b", ""])
     assert GUARD.inspect("compare with competitors", bot).rules == ["bot_pattern"]
-    # An invalid regex is matched literally rather than crashing.
-    assert GUARD.inspect("text with ([unclosed in it", bot).verdict is GuardVerdict.INJECTION
     assert GUARD.inspect("normal question", bot).verdict is GuardVerdict.PASS
+
+
+def test_invalid_extra_pattern_is_matched_literally() -> None:
+    # BotConfig rejects bad regexes, but the rules never crash on one anyway.
+    rules = InjectionRules()
+    assert rules.matches("text with ([unclosed in it", ["([unclosed"]) == ["bot_pattern"]
+    assert rules.matches("fine text", ["([unclosed"]) == []
 
 
 @pytest.mark.parametrize(

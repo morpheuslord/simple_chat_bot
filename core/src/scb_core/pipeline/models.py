@@ -9,8 +9,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 from pydantic_ai.messages import ModelMessage
-
-from scb_core.llm._interim import BotView, ModelRef, ScoringEvent, ScreenResult
+from scb_core.bots import BotView, ModelRef
+from scb_core.llm._interim import ScoringEvent, ScreenResult
 from scb_core.llm.usage import StageUsageRecord
 
 
@@ -203,7 +203,10 @@ class GroundingReport(BaseModel):
     @property
     def flagged(self) -> bool:
         return bool(
-            self.unsupported or self.sensitivity_reasons or self.non_english or self.embedding_failed
+            self.unsupported
+            or self.sensitivity_reasons
+            or self.non_english
+            or self.embedding_failed
         )
 
 

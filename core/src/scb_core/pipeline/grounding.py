@@ -7,8 +7,7 @@ import math
 import re
 
 from pydantic import BaseModel, ConfigDict, Field
-
-from scb_core.llm._interim import BotView
+from scb_core.bots import BotView
 from scb_core.pipeline.models import (
     GroundingReport,
     Passage,
@@ -34,7 +33,7 @@ class GroundingPolicy(BaseModel):
 class SentenceSplitter:
     """Splits answer text into sentences, keeping list items separate."""
 
-    _BOUNDARY = re.compile(r"(?<=[.!?。！？])\s+|\n+")
+    _BOUNDARY = re.compile(r"(?<=[.!?\u3002\uff01\uff1f])\s+|\n+")
 
     def split(self, text: str) -> list[str]:
         return [s.strip() for s in self._BOUNDARY.split(text) if s and s.strip()]
@@ -137,7 +136,9 @@ class GroundingCheck:
         screen = self._scanner.scan(answer, bot.config.restricted_patterns)
         non_english = self._non_english(answer, language)
         haystack = self._facts.canonical(
-            " ".join([p.text + " " + " ".join(p.headings) for p in cited] + [self._config_text(bot)])
+            " ".join(
+                [p.text + " " + " ".join(p.headings) for p in cited] + [self._config_text(bot)]
+            )
         )
         passage_words = [self._content_words(p.text + " " + " ".join(p.headings)) for p in cited]
         config_words = self._content_words(self._config_text(bot))
@@ -187,7 +188,9 @@ class GroundingCheck:
             embedding_failed=embedding_failed,
         )
 
-    def _score(self, check: SentenceCheck, sims: list[float], passage_words: list[set[str]]) -> None:
+    def _score(
+        self, check: SentenceCheck, sims: list[float], passage_words: list[set[str]]
+    ) -> None:
         """Best passage that is both similar and shares enough words."""
         words = self._content_words(check.text)
         best_sim, best_overlap, grounded = 0.0, 0.0, False
@@ -235,6 +238,12 @@ class GroundingCheck:
     @staticmethod
     def _config_text(bot: BotView) -> str:
         config = bot.config
-        parts = [bot.name, config.persona, config.purpose, config.instructions, config.sales.contact]
+        parts = [
+            bot.name,
+            config.persona,
+            config.purpose,
+            config.instructions,
+            config.sales.contact,
+        ]
         parts += [f"{c.label} {c.url}" for c in config.sales.cta_links]
         return " ".join(p for p in parts if p)
