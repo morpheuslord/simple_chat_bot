@@ -10,7 +10,6 @@ from scb_core.db import Database
 from scb_core.db.enums import ItemState, MediaKind, SourceKind, SourceStatus
 from scb_core.db.models import (
     Bot,
-    BotTopicSummary,
     ChunkImage,
     KnowledgeChunk,
     KnowledgeImage,
@@ -18,10 +17,8 @@ from scb_core.db.models import (
     Media,
 )
 from scb_core.knowledge import ConvertedSource
+from scb_core.knowledge.topics import TopicSummarizer, TopicSummaryStore
 from sqlalchemy import delete, func, select, text
-from sqlalchemy.dialects.postgresql import insert
-
-from scb_worker.ingestion.topics import TopicSummarizer
 
 
 class SourceRecord(BaseModel):
@@ -48,24 +45,28 @@ class KnowledgeRepository:
 
     def __init__(self, database: Database, summarizer: TopicSummarizer | None = None) -> None:
         self._database = database
-        self._summarizer = summarizer or TopicSummarizer()
+        self._topics = TopicSummaryStore(database, summarizer)
 
     async def load_source(self, source_id: uuid.UUID) -> SourceRecord | None:
         async with self._database.session() as session:
             source = await session.get(KnowledgeSource, source_id)
             if source is None:
                 return None
-            # Uploads are found through a media row (settings.media_id) or a plain
-            # relative path (settings.path) under MEDIA_DIR.
-            raw_path = (source.settings or {}).get("path")
-            upload_path = raw_path if isinstance(raw_path, str) else None
+            # Uploads are `source_file` media rows of the same bot, named by
+            # settings.media_id; the path is relative to MEDIA_DIR.
+            upload_path: str | None = None
             media_id = (source.settings or {}).get("media_id")
             if source.kind is SourceKind.FILE and media_id:
                 try:
                     media = await session.get(Media, uuid.UUID(str(media_id)))
                 except ValueError:
                     media = None
-                upload_path = media.path if media else upload_path
+                if (
+                    media is not None
+                    and media.kind is MediaKind.SOURCE_FILE
+                    and media.bot_id == source.bot_id
+                ):
+                    upload_path = media.path
             return SourceRecord(
                 id=source.id,
                 bot_id=source.bot_id,
@@ -178,28 +179,7 @@ class KnowledgeRepository:
 
     async def refresh_topic_summary(self, bot_id: uuid.UUID) -> str:
         """Rebuild the bot's topic summary from its approved chunks."""
-        async with self._database.session() as session:
-            rows = (
-                await session.execute(
-                    select(KnowledgeChunk.headings, KnowledgeChunk.text)
-                    .where(
-                        KnowledgeChunk.bot_id == bot_id,
-                        KnowledgeChunk.state == ItemState.APPROVED,
-                    )
-                    .order_by(KnowledgeChunk.source_id, KnowledgeChunk.ordinal)
-                    .limit(5000)
-                )
-            ).all()
-            summary = self._summarizer.build((r[0] for r in rows), (r[1] for r in rows))
-            statement = insert(BotTopicSummary).values(bot_id=bot_id, summary=summary)
-            await session.execute(
-                statement.on_conflict_do_update(
-                    index_elements=[BotTopicSummary.bot_id],
-                    set_={"summary": summary, "updated_at": func.now()},
-                )
-            )
-            await session.commit()
-        return summary
+        return await self._topics.refresh(bot_id)
 
     async def _remove_old(self, session: Any, source_id: uuid.UUID) -> set[str]:
         old = await session.execute(

@@ -70,15 +70,25 @@ class SourceFactory:
         filename: str,
         data: bytes,
         settings: dict[str, Any] | None = None,
+        *,
+        stored_path: str | None = None,
+        kind: MediaKind = MediaKind.SOURCE_FILE,
+        owner: BotView | None = None,
     ) -> uuid.UUID:
-        relative = f"uploads/{uuid.uuid4().hex}-{filename}"
-        path = self._root / relative
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+        """An uploaded file as the admin API stores it: a `source_file` media row.
+
+        `stored_path` records a path without writing anything; `kind` and
+        `owner` let a test break the media row on purpose.
+        """
+        relative = stored_path or f"uploads/{uuid.uuid4().hex}-{filename}"
+        if stored_path is None:
+            path = self._root / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
         async with self._database.session() as session:
             media = Media(
-                bot_id=bot.id,
-                kind=MediaKind.KNOWLEDGE_IMAGE,
+                bot_id=(owner or bot).id,
+                kind=kind,
                 path=relative,
                 mime="application/octet-stream",
                 bytes=len(data),

@@ -7,7 +7,7 @@ import uuid
 import pytest
 from scb_core.bots import BotConfig
 from scb_core.db import Database
-from scb_core.db.enums import ItemState, SourceKind, SourceStatus
+from scb_core.db.enums import ItemState, MediaKind, SourceKind, SourceStatus
 from scb_core.db.models import (
     BotTopicSummary,
     ChunkImage,
@@ -161,11 +161,34 @@ class TestFailures:
         self, ingest_env: IngestEnv, bot_factory
     ) -> None:
         bot = await bot_factory()
-        source = await ingest_env.sources.url(
-            bot, "x.md", SourceKind.FILE, {"path": "../../../etc/passwd"}
-        )
+        source = await ingest_env.sources.file(bot, "x.md", b"", stored_path="../../../etc/passwd")
         assert await ingest_env.ingestor.ingest(source) is IngestOutcome.FAILED
         assert "not allowed" in (await ingest_env.sources.row(source)).error  # type: ignore[operator]
+
+    async def test_a_plain_settings_path_is_not_an_upload(
+        self, ingest_env: IngestEnv, bot_factory
+    ) -> None:
+        source = await ingest_env.sources.url(
+            await bot_factory(), "x.md", SourceKind.FILE, {"path": "uploads/x.md"}
+        )
+        assert await ingest_env.ingestor.ingest(source) is IngestOutcome.FAILED
+        assert "missing" in (await ingest_env.sources.row(source)).error  # type: ignore[operator]
+
+    @pytest.mark.parametrize("problem", ["wrong kind", "other bot", "bad id"])
+    async def test_upload_media_row_must_be_this_bots_source_file(
+        self, ingest_env: IngestEnv, bot_factory, problem: str
+    ) -> None:
+        bot = await bot_factory()
+        if problem == "wrong kind":
+            source = await ingest_env.sources.file(bot, "a.md", GUIDE, kind=MediaKind.LOGO)
+        elif problem == "other bot":
+            source = await ingest_env.sources.file(bot, "a.md", GUIDE, owner=await bot_factory())
+        else:
+            source = await ingest_env.sources.url(
+                bot, "a.md", SourceKind.FILE, {"media_id": "not-a-uuid"}
+            )
+        assert await ingest_env.ingestor.ingest(source) is IngestOutcome.FAILED
+        assert "missing" in (await ingest_env.sources.row(source)).error  # type: ignore[operator]
 
     async def test_file_source_without_any_upload(self, ingest_env: IngestEnv, bot_factory) -> None:
         source = await ingest_env.sources.url(await bot_factory(), "x.md", SourceKind.FILE)
