@@ -12,9 +12,9 @@ on:
     types: [published]
   workflow_dispatch:
 
+# Least privilege: jobs that need more ask for it themselves.
 permissions:
-  packages: write
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}
@@ -25,6 +25,10 @@ env:
   OWNER: morpheuslord
 
 jobs:
+  # Images are only published when the full CI suite passes on this commit.
+  ci:
+    uses: ./.github/workflows/ci.yml
+
   version-check:
     # A release tag must match every version declared in the code, so the
     # images never carry a different version than the one they are tagged with.
@@ -57,9 +61,12 @@ jobs:
           EOF
 
   images:
-    needs: [version-check]
-    if: always() && (needs.version-check.result == 'success' || needs.version-check.result == 'skipped')
+    needs: [ci, version-check]
+    if: always() && needs.ci.result == 'success' && (needs.version-check.result == 'success' || needs.version-check.result == 'skipped')
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
     strategy:
       fail-fast: false
       matrix:
@@ -92,6 +99,7 @@ jobs:
             type=semver,pattern={{major}}.{{minor}},enable=${{ github.event_name == 'release' }}
             type=raw,value=latest,enable=${{ github.event_name == 'release' && !github.event.release.prerelease }}
             type=raw,value=edge,enable=${{ github.ref == 'refs/heads/main' }}
+            type=sha,prefix=sha-,enable=${{ github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' }}
       - uses: docker/build-push-action@v6
         with:
           context: .
@@ -109,6 +117,8 @@ jobs:
     if: github.event_name == 'release'
     needs: images
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - name: Upload deploy files
