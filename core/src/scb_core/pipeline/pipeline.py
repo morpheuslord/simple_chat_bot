@@ -10,11 +10,12 @@ from pydantic import BaseModel, ConfigDict, Field
 from scb_core.bots import BotView, ModelRef
 from scb_core.db.enums import UsageStage
 from scb_core.llm.factory import BuiltModel, ModelCallLimits, ModelFactory, ModelUnavailable
+from scb_core.llm.prices import PriceTable
 from scb_core.llm.usage import StageUsageRecord, UsageRecorder
 from scb_core.pipeline.agents import CallBudget, CallFailure
 from scb_core.pipeline.grounding import GroundingCheck
 from scb_core.pipeline.guard import GuardVerdict, InputGuard
-from scb_core.pipeline.history import HistoryStore
+from scb_core.pipeline.history import ConversationHistory
 from scb_core.pipeline.judge import JudgeAgent, JudgeContext
 from scb_core.pipeline.models import (
     AnswerTrace,
@@ -95,6 +96,7 @@ class AnswerPipeline:
         recorder: UsageRecorder,
         spend: SpendLedger | None = None,
         settings: PipelineSettings | None = None,
+        prices: PriceTable | None = None,
     ) -> None:
         self._guard = guard
         self._retriever = retriever
@@ -106,6 +108,7 @@ class AnswerPipeline:
         self._recorder = recorder
         self._spend = spend
         self._settings = settings or PipelineSettings()
+        self._prices = prices
 
     async def respond(self, turn: ChatTurn) -> ChatReply:
         run = _Run(turn=turn)
@@ -128,6 +131,8 @@ class AnswerPipeline:
         refs = self._model_refs(run)
         if refs is None:
             return self._unavailable(run, "no answer model configured")
+        if self._prices is not None:
+            self._recorder.update_prices(await self._prices.book())
         answer_ref, fallback_ref, _ = refs
         limits = ModelCallLimits(
             max_output_tokens=bot.config.limits.max_output_tokens,
@@ -240,7 +245,7 @@ class AnswerPipeline:
     async def _context(self, run: _Run, limits: ModelCallLimits) -> AnswerContext:
         bot = run.bot
         turns = bot.config.limits.history_turns
-        transcript = HistoryStore.transcript(run.turn.history, turns)
+        transcript = ConversationHistory.transcript(run.turn.history, turns)
         previous = next((t for role, t in reversed(transcript) if role == "visitor"), "")
         query = f"{previous}\n{run.text}" if previous else run.text
         retrieval = await self._retriever.retrieve(bot.id, query, self._settings.top_k)

@@ -15,9 +15,9 @@ from pydantic_ai.messages import (
     TextPart,
     UserPromptPart,
 )
+from scb_core.abuse.events import ScoringEvent
 from scb_core.bots import BotLimits, BotSales, BotView, CtaLink, ModelRef
 from scb_core.db.enums import UsageStage
-from scb_core.llm._interim import ScoringEvent
 from scb_core.pipeline.agents import CallBudget
 from scb_core.pipeline.models import ChatTurn, ReplyLabel, StageOverrides
 from scb_core.pipeline.pipeline import PipelineSettings
