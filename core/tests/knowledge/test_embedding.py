@@ -8,6 +8,16 @@ from scb_core.knowledge import ChunkDraft, ConvertedSource, ImageDraft, SourceLo
 from scb_core.knowledge.embedding import KnowledgeEmbedder
 
 
+class _RecordingModel(TestEmbeddingModel):
+    """Fake model that remembers the texts it was asked to embed."""
+
+    last_inputs: list[str] | None = None
+
+    async def embed(self, inputs, *, input_type, settings=None):  # type: ignore[no-untyped-def]
+        self.last_inputs = [inputs] if isinstance(inputs, str) else list(inputs)
+        return await super().embed(inputs, input_type=input_type, settings=settings)
+
+
 class TestWithFakeModel:
     async def test_documents_and_query_shapes(self) -> None:
         embedder = KnowledgeEmbedder(Embedder(TestEmbeddingModel()))
@@ -20,7 +30,7 @@ class TestWithFakeModel:
         assert await embedder.embed_documents([]) == []
 
     async def test_query_gets_instruction_prefix_and_documents_do_not(self) -> None:
-        model = TestEmbeddingModel()
+        model = _RecordingModel()
         embedder = KnowledgeEmbedder(Embedder(model))
         await embedder.embed_query("hello")
         assert model.last_inputs == [KnowledgeEmbedder.QUERY_PREFIX + "hello"]
@@ -30,7 +40,7 @@ class TestWithFakeModel:
 
 @pytest.mark.slow
 class TestWithRealModel:
-    @pytest.fixture(scope="class")
+    @pytest.fixture(scope="module")
     def embedder(self) -> KnowledgeEmbedder:
         return KnowledgeEmbedder()
 
