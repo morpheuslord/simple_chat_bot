@@ -17,6 +17,7 @@ from scb_core.abuse.events import ScoringEvent
 from scb_core.abuse.policy import ScoreState
 from scb_core.bots import OriginPolicy
 from scb_core.crypto import TokenAudience, TokenExpired, TokenInvalid
+from scb_core.pipeline import ConversationHistory
 
 if TYPE_CHECKING:
     from scb_api.public.gateway import PublicGateway
@@ -27,6 +28,7 @@ if TYPE_CHECKING:
     from scb_core.abuse.policy import GatewayPolicy
     from scb_core.bots import BotRepository, BotView
     from scb_core.crypto import SignedTokenCodec
+    from scb_core.llm import StageUsageWriter
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +47,7 @@ class ChatController:
         sessions: SessionService,
         responder: Responder,
         allow_http_localhost: bool = False,
+        usage: StageUsageWriter | None = None,
     ) -> None:
         self._gateway = gateway
         self._bots = bots
@@ -52,6 +55,7 @@ class ChatController:
         self._sessions = sessions
         self._responder = responder
         self._allow_http_localhost = allow_http_localhost
+        self._usage = usage
         self.router = APIRouter()
         self.router.add_api_route("/v1/chat", self.chat, methods=["POST"])
 
@@ -103,7 +107,7 @@ class ChatController:
             bot.config.limits.history_turns,
             remaining,
         )
-        await self._gateway.log.chat(
+        request_id = await self._gateway.log.chat(
             identity=identity,
             bot=bot,
             session_id=claims.sid,
@@ -114,6 +118,8 @@ class ChatController:
             score_delta=score_delta,
             details={"request_id": self._gateway.request_id(request), "seq": seq},
         )
+        if self._usage is not None:
+            await self._usage.save(bot.id, reply.usage, request_id=request_id)
         return ChatResponse(
             reply=reply.text,
             label=reply.label.value,
@@ -178,8 +184,9 @@ class ChatController:
         raise GatewayRejection(ErrorCode.REVERIFY, f"session-{status.value}", bot=bot)
 
     async def _answer(self, bot: BotView, sid: str, message: str) -> ChatReply:
-        history = await self._sessions.history(sid)
-        turn = ChatTurn(bot=bot, session_id=sid, message=message, history=list(history))
+        turns = await self._sessions.history(sid)
+        history = ConversationHistory.from_turns((t.user, t.bot) for t in turns)
+        turn = ChatTurn(bot=bot, session_id=sid, message=message, history=history)
         try:
             return await self._responder.respond(turn)
         except Exception:

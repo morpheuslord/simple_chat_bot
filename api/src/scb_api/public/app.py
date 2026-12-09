@@ -44,6 +44,7 @@ from scb_core.bots import BotRepository
 from scb_core.clock import Clock
 from scb_core.crypto import KeyDerivation, SecretBox, SignedTokenCodec, SigningKeyRing
 from scb_core.db import Database
+from scb_core.pipeline.assembly import AnswerPipelineAssembly
 from scb_core.redis_store import RedisStore
 from scb_core.request_log import RequestLog
 from scb_core.settings import AppSettings, get_settings
@@ -117,9 +118,10 @@ class PublicApp:
 class PublicAppFactory:
     """Wires the real services from settings into a PublicApp.
 
-    The responder (answer pipeline) and the knowledge image source are
-    injected; without them the bot answers with its "unavailable" message
-    and knowledge images return 404.
+    The responder and the knowledge image source can be injected (tests).
+    Otherwise the real answer pipeline and image store are built; if the
+    pipeline can't be built (no local embedding model or scanner), the bot
+    answers with its "unavailable" message.
     """
 
     IP_HASH_LABEL = "scb/ip-hash/v1"
@@ -136,8 +138,6 @@ class PublicAppFactory:
         static_dir: Path | None = None,
     ) -> None:
         self._settings = settings
-        self._responder = responder or PlaceholderResponder()
-        self._images = images
         self._clock = clock or Clock()
         self._own_http = http is None
         self._http = http or httpx.AsyncClient()
@@ -149,6 +149,10 @@ class PublicAppFactory:
         self._policies = policies
         self.bans = BanService(self.database, self.store, self._clock, policies, self._log)
         self.exemptions = ExemptionList(self.database, self.store)
+        assembly = AnswerPipelineAssembly(settings, self.database, self.store, self._clock)
+        self._responder: Responder = responder or assembly.pipeline() or PlaceholderResponder()
+        self._images: KnowledgeImageSource = images or assembly.images()
+        self._usage = assembly.usage_writer()
 
     def create(self) -> FastAPI:
         settings, clock, database, store = self._settings, self._clock, self.database, self.store
@@ -196,7 +200,7 @@ class PublicAppFactory:
             SessionController(
                 gateway, bots, codec, ChallengeService(store, clock), sessions, turnstile, local
             ),
-            ChatController(gateway, bots, codec, sessions, self._responder, local),
+            ChatController(gateway, bots, codec, sessions, self._responder, local, self._usage),
             MediaController(gateway, bots, codec, sessions, media, self._images),
             assets,
             HealthController([store.ping, self._database_ok]),
