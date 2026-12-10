@@ -8,7 +8,7 @@ Binding names come from the build contract; this file is the contract for the UI
 ## 1. Conventions
 
 **Auth on every route.** Every route needs a signed-in admin, except
-`POST /auth/login`, the two TOTP steps (they need the short-lived pending cookie from
+`POST /auth/login`, the three TOTP steps `setup`, `verify` and `skip` (they need the short-lived pending cookie from
 login), and `GET /healthz`. `/healthz` is the container healthcheck. It sits at the root of the
 admin app, **not** under `/api/v1`, returns `{"status":"ok"}`, and is never proxied by the
 dashboard's nginx (nginx has its own `/healthz`). Cloudflare Access checks skip it too.
@@ -19,7 +19,8 @@ decides what they have (see section 9 and [Users and access](dashboard/admins.md
 Missing access is `403 forbidden` with a message such as
 `"Your account cannot change bots."`. `GET /auth/me` returns the caller's role and
 full access map, so the UI can hide what the user cannot use. The caller's own
-account routes (`/auth/me`, `/auth/logout`, `/auth/password`) need no area. CSRF is
+account routes (`/auth/me`, `/auth/logout`, `/auth/password`, `/auth/totp/enrol`,
+`/auth/totp/enrol/confirm`, `/auth/totp/disable`) need no area. CSRF is
 checked before access, so a request without the token is `csrf_failed` either way.
 
 **Cookies.** Secure transport (request is https per `X-Forwarded-Proto`, or arrives via
@@ -126,7 +127,10 @@ type Level = "none" | "view" | "edit";
 type Admin = { id: UUID; email: string; is_active: boolean;
                role: Role;
                permissions: Record<Area, Level>;   // effective access, every area present
-               totp_enrolled: boolean; created_at: string };
+               totp_enrolled: boolean;
+               totp_required: boolean;   // this user's own flag (set on /admins)
+               totp_enforced: boolean;   // own flag OR the install-wide require_totp setting
+               created_at: string };
 ```
 
 ### `POST /auth/login`
@@ -136,9 +140,14 @@ disabled account all return the same `401 invalid_credentials` after the same wo
 Success sets the pending and CSRF cookies:
 
 ```ts
-type LoginResponse = { status: "totp_required" | "totp_setup_required";
+type LoginResponse = { status: "totp_required" | "totp_setup_required" | "totp_setup_offered";
                        csrf_token: string; insecure_transport: boolean };
 ```
+
+`totp_required`: the admin has two-factor; send a code. `totp_setup_required`: no
+two-factor yet and it is required (the user's `totp_required`, or the `require_totp`
+setting); set it up. `totp_setup_offered`: no two-factor and not required; set it up or
+call `/auth/totp/skip`.
 
 ### `POST /auth/totp/verify`
 Needs the pending cookie. Body `{ code: string }` (6 digits). If the admin has a TOTP
@@ -166,6 +175,14 @@ once; scan the URI as a QR code:
 type TotpSetup = { secret: string; otpauth_uri: string };
 ```
 
+### `POST /auth/totp/skip` -> `SessionResponse`
+Needs the pending cookie and CSRF token. Finishes the login without two-factor. The
+server checks again at this moment: an admin with two-factor, or one for whom it is
+required (own flag or `require_totp`), gets `403 totp_required` and keeps the pending
+login (setup still works). Success drops the pending login, so a replay gets `401`.
+Audited as `admin.auth.totp_skipped` then `admin.auth.login`; refusals as
+`admin.auth.totp_skip_refused`.
+
 ### `GET /auth/me` -> `SessionResponse`
 Also how the UI restores state on reload. `401 unauthenticated` when signed out.
 
@@ -175,6 +192,24 @@ Deletes the server session and clears cookies.
 ### `POST /auth/password` -> `204`
 Body `{ current_password: string; new_password: string }` (12-256 chars). Ends all other
 sessions of this admin.
+
+### `POST /auth/totp/enrol` -> `TotpSetup`
+Signed in, CSRF token. Starts two-factor setup for the caller: a new secret, held for 5
+minutes against this session only. `409` when two-factor is already set up; `429` while
+the admin's two-factor step is locked.
+
+### `POST /auth/totp/enrol/confirm` -> `SessionResponse`
+Body `{ code }`. Checks the code against the secret from `/auth/totp/enrol` and stores
+it sealed. `400` when setup was not started (or expired, or started in another session),
+`401 invalid_code` for a wrong code (the session stays valid), `409` when already set
+up. Wrong codes count against the same per-admin lockout as the login code. Ends the
+caller's other sessions. Audited as `admin.auth.totp_enrolled`.
+
+### `POST /auth/totp/disable` -> `SessionResponse`
+Body `{ code }`: a current code. Turns the caller's two-factor off. `409` when it is not
+set up; `403 totp_required` when it is required for the caller (checked before the
+code); `401 invalid_code` for a wrong or reused code. Ends the caller's other sessions.
+Audited as `admin.auth.totp_disabled` (refusals `admin.auth.totp_disable_refused`).
 
 ## 3. Bots
 
@@ -218,6 +253,8 @@ development (accepted and stored, but only honoured when `ENVIRONMENT` is not `p
 | GET | `/bots/{id}` | `Bot` |
 | PATCH | `/bots/{id}` | body `{ name?; enabled?; allowed_origins?; config?: Partial<BotConfig> }`; each config section sent (`look`, `limits`, `sales`, `models`, `messages`, ...) replaces that section whole; `models` may be `null`. Model refs must point at an existing provider, and every model (`answer`, `judge`, `fallback`) must be able to run with thinking off (`ModelFactory.describe`); otherwise `422` with `fields` such as `config.models.answer: not single-pass capable`. A provider that is merely disabled is accepted. -> `Bot` |
 | GET | `/bots/{id}/embed` | `{ public_id; loader_snippet; iframe_snippet; embed_url }` |
+| GET | `/bots/{id}/cache` | Answer-cache counts for the bot's current cache: `{ enabled; entries; hits; misses; hit_rate: number\|null; last_cleared_at: datetime\|null; ttl_hours; max_entries; top: { question; hits; created_at }[] }` (`top` is the 20 most-served entries). `404` for an unknown bot, `503` when Redis can't be reached. Area `bots`, view. |
+| POST | `/bots/{id}/cache/clear` | Starts a fresh cache (new generation) and resets hits and misses. Audited as `bot.cache_clear`. -> the new stats. Area `bots`, edit. |
 | POST | `/bots/{id}/media` | multipart: `kind` (`logo`\|`bubble_icon`) + `file` (PNG/JPEG/WEBP, max 1 MB) -> `201 { media_id; url }`; then PATCH `look.logo_media_id` or `look.bubble_icon_media_id`. Visitors fetch them, unsigned, from the public routes `/media/{public_id}/logo` and `/media/{public_id}/bubble-icon`. |
 | GET | `/media/{media_id}` | image bytes for dashboard preview (`nosniff`, no SVG ever) |
 
@@ -242,7 +279,7 @@ type Source = {
 | Method | Path | Notes |
 |---|---|---|
 | GET | `/bots/{id}/sources` | `Page<Source>` with live status |
-| POST | `/bots/{id}/sources/files` | multipart, field `files` (1-10 files). Each max 25 MB; allowed: PDF, DOCX, PPTX, XLSX, CSV, TXT, MD, HTML, PNG, JPG, WEBP, TIFF. Type is checked by extension **and** file signature. Each file is written under `MEDIA_DIR` and recorded as a `media` row of kind `source_file` (migration `0002`); the source's `settings.media_id` names it, and that is the only way the worker finds an upload. The source is then queued with `IngestionQueue.enqueue_source`. -> `202 { items: Source[] }` |
+| POST | `/bots/{id}/sources/files` | multipart, field `files` (1-10 files). Each file at most 1 GB, and all files in one request together at most 1 GB (the dashboard sends one file per request); allowed: PDF, DOCX, PPTX, XLSX, CSV, TXT, MD, HTML, PNG, JPG, WEBP, TIFF. Type is checked by extension **and** file signature. Each file is written under `MEDIA_DIR` and recorded as a `media` row of kind `source_file` (migration `0002`); the source's `settings.media_id` names it, and that is the only way the worker finds an upload. The source is then queued with `IngestionQueue.enqueue_source`. -> `202 { items: Source[] }` |
 | POST | `/bots/{id}/sources/urls` | `{ url; crawl?: { max_depth (0-5); max_pages (1-500); use_sitemap; recrawl_every_hours } }`; no `crawl` = single page. http/https only; private addresses are refused by the worker (source fails with a reason). -> `202 Source` |
 | GET | `/sources/{id}` | `Source` |
 | POST | `/sources/{id}/reingest` | `202 Source`. `IngestionQueue.enqueue_source` sets the status back to `queued` and queues the job once, however often it is called (`404` for an unknown source) |
@@ -359,6 +396,11 @@ type Price = { id: UUID; provider_kind: ProviderKind; model_name: string;
 | GET | `/prices` | filters `provider_kind`, `q`; `Page<Price>` |
 | PUT | `/prices` | upsert by `(provider_kind, model_name)`; body is `Price` minus `id`/`source`; result has `source: "manual"` |
 | DELETE | `/prices/{id}` | `204` |
+| GET | `/prices/catalog` | the genai-prices catalog in use -> `{ auto_update: boolean; origin: "bundled" \| "remote"; bundled_version: string; fetched_at: string \| null; models: number; last_attempt_at, last_success_at: string \| null; last_error: string \| null }` |
+| POST | `/prices/catalog/refresh` | downloads and checks the latest genai-prices list now, from `api-admin` (needs `providers: edit`). A failed or refused download is not an HTTP error: the old list stays and the result's `last_error` says why. Audited as `price.catalog_refresh` |
+| GET | `/prices/catalog/models` | filters `provider_kind`, `q` (max 100); up to 20 catalog models for the price form's suggestions -> `Page<{ provider_kind; model_name; input_per_mtok; output_per_mtok }>` |
+| GET | `/prices/in-use` | models bots use or that ran in the last 30 days -> `Page<{ provider_kind; model_name; state: "auto" \| "manual" \| "missing"; price_id: string \| null; input_per_mtok, output_per_mtok: string \| null; bots: string[] }>` |
+| POST | `/prices/{id}/revert` | turns a manual row back into the catalog price (`source: "default"`) -> `Price`; `409` when the catalog does not know the model. Audited as `price.revert` |
 | POST | `/prices/import-defaults` | copies the `genai-prices` catalog (the data Pydantic AI uses) for every provider kind into the table as `default` rows, without overwriting `manual` rows -> `{ added: number; updated: number; kept_manual: number }`. Unknown cache prices are stored as 0, which means "not set" |
 
 ## 8. Settings
@@ -385,7 +427,13 @@ type Settings = {
 
 - `GET /settings` -> `Settings`
 - `PATCH /settings` body: any of `gateway_policy`, `answer_mode`, `test_spend_cap_usd`,
-  `defaults` (each replaced whole; `environment` is rejected) -> `Settings`
+  `defaults`, `require_totp` (each replaced whole; `environment` is rejected) -> `Settings`
+- `require_totp` (boolean, default `false`): every dashboard user must use two-factor.
+  Switching it on needs the caller to have two-factor (`409` otherwise) and signs out
+  everyone without it; saving it again while on changes nothing. Audited in
+  `admin.settings.update` as `two_factor_for_everyone` (and `signed_out_users`).
+- `auto_price_updates` (boolean, default `true`) in `Settings`/`PATCH /settings` turns the worker's daily
+  genai-prices refresh on or off (off for installs without internet)
 - `POST /settings/signing-keys/rotate` -> `{ rotated_at: string }`
 
 ## 9. Users and access
@@ -396,8 +444,8 @@ everything else `users: edit`.
 | Method | Path | Notes |
 |---|---|---|
 | GET | `/admins` | `Page<Admin>` |
-| POST | `/admins` | `{ email; password (12-256); role: Role; permissions?: Partial<Record<Area, Level>> }` -> `201 Admin`. `permissions` is required for `custom` and refused for any other role (`422`); areas left out are `none`. TOTP is enrolled at first login. |
-| PATCH | `/admins/{id}` | any of `{ is_active?; password?; role?; permissions? }` -> `Admin`. `permissions` alone only for a user who is (or becomes) `custom`, else `422`. `role: "custom"` without `permissions` keeps the access the user has today. A change of role, access or password, or a deactivation, ends that user's sessions. |
+| POST | `/admins` | `{ email; password (12-256); role: Role; permissions?: Partial<Record<Area, Level>>; totp_required?: boolean }` -> `201 Admin`. `permissions` is required for `custom` and refused for any other role (`422`); areas left out are `none`. TOTP is offered at first login, and required when `totp_required` (default `false`) is true. |
+| PATCH | `/admins/{id}` | any of `{ is_active?; password?; role?; permissions?; totp_required? }` -> `Admin`. `totp_required` follows the access rules (not on yourself: `409`; only users you can manage: `403`); switching it on for a user without two-factor ends their sessions. `permissions` alone only for a user who is (or becomes) `custom`, else `422`. `role: "custom"` without `permissions` keeps the access the user has today. A change of role, access or password, or a deactivation, ends that user's sessions. |
 | POST | `/admins/{id}/reset-totp` | clears the secret, ends sessions -> `204` |
 | DELETE | `/admins/{id}` | -> `204` |
 
@@ -428,7 +476,7 @@ Which area each route belongs to:
 | `providers` | `/providers*`, `/prices*` |
 | `settings` | `/settings`, `/settings/signing-keys/rotate` |
 | `users` | `/admins*` |
-| none | `/auth/me`, `/auth/logout`, `/auth/password` (any signed-in user) |
+| none | `/auth/me`, `/auth/logout`, `/auth/password`, `/auth/totp/enrol`, `/auth/totp/enrol/confirm`, `/auth/totp/disable` (any signed-in user) |
 
 Refusals:
 
@@ -441,7 +489,8 @@ Refusals:
   role, extra fields.
 
 Every change is audited as `admin.admin.create|update|reset_totp|delete` with the
-target id, changed field names, and the resulting `role` and `permissions`.
+target id, changed field names, and the resulting `role`, `permissions` and
+`two_factor_required` (the user's `totp_required`).
 
 ## 10. Overview
 
@@ -595,7 +644,7 @@ that names a provider that does not exist is refused with `422` (`fields` path `
 
 ## 14. Upload rules (summary)
 
-Max 25 MB per knowledge file (1 MB for logos). Extension must be allowed and the file
+Max 1 GB per knowledge file and per request (1 MB for logos). Uploads are streamed to `MEDIA_DIR/.staging` in 1 MB pieces, hashed and checked there, then renamed into place, so a large file costs disk space, not memory. A refused or failed upload leaves nothing behind in staging. Extension must be allowed and the file
 signature must agree (PDF `%PDF`, images by magic bytes, OOXML must be a ZIP with the
 expected parts, text types must be valid UTF-8 without NUL bytes). SVG and executables
 are never accepted. Stored names are random; the original name is kept only as metadata.

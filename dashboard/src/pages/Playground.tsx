@@ -5,6 +5,7 @@ import { EXPECTED_OUTCOMES, type CompareSetup, type ExpectedOutcome, type Messag
 import { useApi, useAuth } from "../app/context";
 import { ReadOnlyNote } from "../components/access";
 import { BotSelect, ModelPicker } from "../components/pickers";
+import { ReplyText } from "../components/ReplyText";
 import { LabelBadge, TraceView } from "../components/Trace";
 import { Badge, Card, ConfirmButton, Drawer, Empty, ErrorNote, Loading, PageHead, SelectField, Tabs, TextField, AreaField, Banner } from "../components/ui";
 import { Conversation } from "../lib/conversation";
@@ -149,7 +150,7 @@ function CompareTab({ botId }: { botId: string }) {
               {r.result && (
                 <div className="stack">
                   <LabelBadge label={r.result.label} />
-                  <div className="pre-wrap">{r.result.reply}</div>
+                  <ReplyText text={r.result.reply} />
                   <dl className="kv compact">
                     <dt>Input</dt><dd>{Format.int(r.result.totals.input_tokens)}</dd>
                     <dt>Output</dt><dd>{Format.int(r.result.totals.output_tokens)}</dd>

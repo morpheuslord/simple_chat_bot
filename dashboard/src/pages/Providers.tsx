@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { PROVIDER_KINDS, type Price, type Provider, type ProviderKind } from "../api/types";
+import { PROVIDER_KINDS, type ModelInUse, type Price, type PriceCatalog, type Provider, type ProviderKind } from "../api/types";
 import { useApi, useAuth } from "../app/context";
 import { ReadOnlyNote } from "../components/access";
 import { Badge, Banner, Card, ConfirmButton, Empty, ErrorNote, Loading, Modal, PageHead, SelectField, Tabs, TextField, Toggle } from "../components/ui";
@@ -201,16 +201,29 @@ function PriceTable() {
     onSuccess: () => { setD(BLANK_PRICE); refresh(); },
   });
   const remove = useMutation({ mutationFn: (id: string) => api.deletePrice(id), onSuccess: refresh });
+  const revert = useMutation({ mutationFn: (id: string) => api.revertPrice(id), onSuccess: refresh });
   const importDefaults = useMutation({ mutationFn: () => api.importPrices(), onSuccess: refresh });
-  const edit = (p: Price) => setD({ provider_kind: p.provider_kind, model_name: p.model_name, input: p.input_per_mtok, output: p.output_per_mtok, cacheRead: p.cache_read_per_mtok, cacheWrite: p.cache_write_per_mtok });
-  const bad = (v: string) => (v !== "" && !isPrice(v) ? "Number with up to 6 decimals" : undefined);
+  const catalog = useQuery({ queryKey: ["prices", "catalog"], queryFn: () => api.priceCatalog() });
   const editable = useAuth().can("providers", "edit");
+  const suggestions = useQuery({
+    queryKey: ["prices", "suggest", d.provider_kind, d.model_name],
+    queryFn: () => api.catalogModels({ provider_kind: d.provider_kind, q: d.model_name.trim() }),
+    enabled: editable,
+  });
+  const edit = (p: Price) => setD({ provider_kind: p.provider_kind, model_name: p.model_name, input: p.input_per_mtok, output: p.output_per_mtok, cacheRead: p.cache_read_per_mtok, cacheWrite: p.cache_write_per_mtok });
+  const fill = (m: ModelInUse) => setD({ ...BLANK_PRICE, provider_kind: (PROVIDER_KINDS as readonly string[]).includes(m.provider_kind) ? (m.provider_kind as ProviderKind) : "openai", model_name: m.model_name });
+  const bad = (v: string) => (v !== "" && !isPrice(v) ? "Number with up to 6 decimals" : undefined);
   return (
     <>
+      <CatalogCard catalog={catalog.data} error={catalog.error} editable={editable} onRefreshed={refresh} />
+      <ModelsInUse editable={editable} catalog={catalog.data} onSetPrice={fill} onRevert={(id) => revert.mutate(id)} />
       {editable && <Card title="Add or override a price (USD per 1M tokens)">
         <form className="grid cols-4" onSubmit={(e) => { e.preventDefault(); if (valid) save.mutate(); }}>
           <SelectField label="Provider kind" value={d.provider_kind} onChange={(v) => setD({ ...d, provider_kind: v as ProviderKind })} options={PROVIDER_KINDS.map((k) => ({ value: k, label: k }))} />
-          <TextField label="Model" value={d.model_name} onChange={(v) => setD({ ...d, model_name: v })} maxLength={200} />
+          <TextField label="Model" value={d.model_name} onChange={(v) => setD({ ...d, model_name: v })} maxLength={200} list="catalog-models" autoComplete="off" hint="Suggestions come from the genai-prices catalog." />
+          <datalist id="catalog-models">
+            {suggestions.data?.items.map((m) => <option key={m.model_name} value={m.model_name}>{`$${m.input_per_mtok} in / $${m.output_per_mtok} out`}</option>)}
+          </datalist>
           <TextField label="Input" inputMode="decimal" value={d.input} onChange={(v) => setD({ ...d, input: v })} error={bad(d.input)} />
           <TextField label="Output" inputMode="decimal" value={d.output} onChange={(v) => setD({ ...d, output: v })} error={bad(d.output)} />
           <TextField label="Cache read" inputMode="decimal" value={d.cacheRead} onChange={(v) => setD({ ...d, cacheRead: v })} error={bad(d.cacheRead)} />
@@ -223,16 +236,16 @@ function PriceTable() {
       </Card>}
       <Card
         title="Price table"
-        actions={editable && <button className="small" disabled={importDefaults.isPending} onClick={() => importDefaults.mutate()}>Import built-in prices</button>}
+        actions={editable && <button className="small" disabled={importDefaults.isPending} onClick={() => importDefaults.mutate()}>Import all catalog prices</button>}
       >
         {importDefaults.data && <Banner tone="ok">Added {importDefaults.data.added}, updated {importDefaults.data.updated}, kept {importDefaults.data.kept_manual} manual prices.</Banner>}
         <div className="row bottom filter-row table-filters">
           <SelectField label="Kind" value={kind} onChange={setKind} placeholder="All kinds" options={PROVIDER_KINDS.map((k) => ({ value: k, label: k }))} />
           <TextField label="Model contains" value={search} onChange={setSearch} maxLength={100} />
         </div>
-        <ErrorNote error={q.error || remove.error || importDefaults.error} />
+        <ErrorNote error={q.error || remove.error || importDefaults.error || revert.error} />
         {q.isPending && <Loading />}
-        {q.data?.items.length === 0 && <Empty>No prices match. Import the built-in prices or add one above.</Empty>}
+        {q.data?.items.length === 0 && <Empty>No saved prices match. Models without a row still use the catalog price automatically.</Empty>}
         {q.data && q.data.items.length > 0 && (
           <div className="table-wrap">
             <table>
@@ -246,10 +259,11 @@ function PriceTable() {
                     <td className="num">{p.output_per_mtok}</td>
                     <td className="num">{p.cache_read_per_mtok}</td>
                     <td className="num">{p.cache_write_per_mtok}</td>
-                    <td><Badge tone={p.source === "manual" ? "info" : ""}>{p.source}</Badge></td>
+                    <td><SourceBadge state={p.source === "manual" ? "manual" : "auto"} catalog={catalog.data} /></td>
                     <td>
                       {editable && <div className="row">
                         <button className="small" onClick={() => edit(p)}>Edit</button>
+                        {p.source === "manual" && <button className="small" disabled={revert.isPending} onClick={() => revert.mutate(p.id)}>Revert to auto</button>}
                         <ConfirmButton label="Delete" confirmLabel="Confirm" onConfirm={() => remove.mutate(p.id)} />
                       </div>}
                     </td>
@@ -261,5 +275,95 @@ function PriceTable() {
         )}
       </Card>
     </>
+  );
+}
+
+/** Where a price comes from, in words: the catalog (and when it was fetched), a manual override, or nothing. */
+export function SourceBadge({ state, catalog }: { state: ModelInUse["state"]; catalog?: PriceCatalog }) {
+  if (state === "manual") return <Badge tone="info">Manual override</Badge>;
+  if (state === "missing") return <Badge tone="bad">Missing price</Badge>;
+  const when = catalog?.origin === "remote" ? `updated ${Format.dateTime(catalog.fetched_at)}` : `built-in genai-prices ${catalog?.bundled_version ?? ""}`.trim();
+  return (
+    <span title="From the genai-prices catalog">
+      <Badge tone="ok">Auto</Badge> <span className="hint">{when}</span>
+    </span>
+  );
+}
+
+function CatalogCard({ catalog, error, editable, onRefreshed }: { catalog?: PriceCatalog; error: unknown; editable: boolean; onRefreshed: () => void }) {
+  const api = useApi();
+  const qc = useQueryClient();
+  const canSettings = useAuth().can("settings", "edit");
+  const refreshNow = useMutation({ mutationFn: () => api.refreshPriceCatalog(), onSuccess: onRefreshed });
+  const toggle = useMutation({
+    mutationFn: (on: boolean) => api.updateSettings({ auto_price_updates: on }),
+    onSuccess: () => { void qc.invalidateQueries({ queryKey: ["prices", "catalog"] }); void qc.invalidateQueries({ queryKey: ["settings"] }); },
+  });
+  const failed = catalog?.last_error;
+  return (
+    <Card
+      title="Automatic prices"
+      actions={editable && <button className="small" disabled={refreshNow.isPending} onClick={() => refreshNow.mutate()}>{refreshNow.isPending ? "Refreshing…" : "Refresh now"}</button>}
+    >
+      <ErrorNote error={error || refreshNow.error || toggle.error} />
+      {!catalog && !error && <Loading />}
+      {catalog && (
+        <div className="stack">
+          <p>
+            Models without a manual price use the <a href="https://github.com/pydantic/genai-prices" target="_blank" rel="noreferrer">genai-prices</a> catalog
+            {" "}({catalog.models} models).{" "}
+            {catalog.origin === "remote" ? <>Catalog downloaded {Format.dateTime(catalog.fetched_at)}.</> : <>Using the data built into genai-prices {catalog.bundled_version}; no newer list has been downloaded yet.</>}
+            {catalog.last_success_at && <> Last successful check {Format.dateTime(catalog.last_success_at)}.</>}
+          </p>
+          {failed && <Banner tone="warn">The last refresh ({Format.dateTime(catalog.last_attempt_at)}) failed: {failed} The previous prices are still in use.</Banner>}
+          {!failed && refreshNow.isSuccess && <Banner tone="ok">Prices are up to date.</Banner>}
+          {canSettings ? (
+            <Toggle label="Update prices automatically every day" checked={catalog.auto_update} onChange={(on) => toggle.mutate(on)} />
+          ) : (
+            <p className="hint">Automatic daily updates are {catalog.auto_update ? "on" : "off"}.</p>
+          )}
+          {!catalog.auto_update && <p className="hint">Automatic updates are off (for example on an install without internet). "Refresh now" still tries once.</p>}
+        </div>
+      )}
+    </Card>
+  );
+}
+
+function ModelsInUse({ editable, catalog, onSetPrice, onRevert }: { editable: boolean; catalog?: PriceCatalog; onSetPrice: (m: ModelInUse) => void; onRevert: (id: string) => void }) {
+  const api = useApi();
+  const q = useQuery({ queryKey: ["prices", "in-use"], queryFn: () => api.modelsInUse() });
+  const missing = q.data?.items.filter((m) => m.state === "missing").length ?? 0;
+  return (
+    <Card title="Models in use">
+      <ErrorNote error={q.error} />
+      {q.isPending && <Loading />}
+      {missing > 0 && <Banner tone="warn">{missing === 1 ? "1 model has" : `${missing} models have`} no price. The catalog does not know {missing === 1 ? "it" : "them"}, so enter a price by hand or {missing === 1 ? "its" : "their"} cost counts as zero.</Banner>}
+      {q.data?.items.length === 0 && <Empty>No bot uses a model yet and nothing ran in the last 30 days.</Empty>}
+      {q.data && q.data.items.length > 0 && (
+        <div className="table-wrap">
+          <table>
+            <thead><tr><th>Kind</th><th>Model</th><th>Used by</th><th className="num">Input</th><th className="num">Output</th><th>Price</th><th /></tr></thead>
+            <tbody>
+              {q.data.items.map((m) => (
+                <tr key={`${m.provider_kind}/${m.model_name}`}>
+                  <td>{m.provider_kind}</td>
+                  <td className="mono">{m.model_name}</td>
+                  <td>{m.bots.length ? m.bots.join(", ") : <span className="hint">recent traffic</span>}</td>
+                  <td className="num">{m.input_per_mtok ?? Format.dash}</td>
+                  <td className="num">{m.output_per_mtok ?? Format.dash}</td>
+                  <td><SourceBadge state={m.state} catalog={catalog} /></td>
+                  <td>
+                    {editable && <div className="row">
+                      {m.state === "missing" && <button className="small primary" onClick={() => onSetPrice(m)}>Set price</button>}
+                      {m.state === "manual" && m.price_id && <button className="small" onClick={() => onRevert(m.price_id!)}>Revert to auto</button>}
+                    </div>}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </Card>
   );
 }

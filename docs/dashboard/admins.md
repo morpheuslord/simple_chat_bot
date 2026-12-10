@@ -1,8 +1,9 @@
 # Users and access
 
 The **Users** page (`/users`; old `/admins` links redirect there) lists everyone who
-can sign in to the dashboard. Everyone signs in with a password and a TOTP second
-factor, and each user has a **role** that decides which parts of the dashboard they
+can sign in to the dashboard. Everyone signs in with a password; a TOTP second
+factor is optional unless it is required for that user or for everyone (see
+[Two-factor sign-in](#two-factor-sign-in)). Each user has a **role** that decides which parts of the dashboard they
 can see or change. The API keeps the `/admins` path; see
 [Admin API, section 9](../admin-api.md).
 
@@ -48,8 +49,8 @@ The page shows the same comparison under **Compare the preset roles**.
 
 At the top, **How access works** states the rules below, so nobody is surprised by a
 refused save. Under it is the user table: email (yours is marked **you**), role,
-whether the account can sign in, whether two-factor is set up, and when it was
-created.
+whether the account can sign in, two-factor (**set up** or **not yet**, and
+**required** or **optional**), and when it was created.
 
 Each row has **Edit**, or **View** when you cannot change that user. **View** opens
 the same drawer read-only, with the reason at the top.
@@ -61,8 +62,9 @@ is read-only: no **Add user** button, and every row opens with **View**.
 
 **Add user** opens a drawer:
 
-1. **Email**, and a **password** of 12 to 256 characters. Share the password safely;
-   the new user sets up two-factor the first time they sign in.
+1. **Email**, and a **password** of 12 to 256 characters. Share the password safely.
+   **Require two-factor sign-in**: on, they must set it up the first time they sign
+   in; off (the default), it is offered and they may skip it.
 2. **Role**: Owner, Editor, Viewer or Custom. New users start as **Viewer** (or as
    Custom with no access, if even Viewer is more than you have).
 3. The **access table** shows the effective level of every area. Picking a preset
@@ -78,7 +80,8 @@ The same drawer, plus:
 | Role and access table | Changes the role or the per-area levels. Saving ends that user's sessions. |
 | **Can sign in** | Switching it off signs them out at once. Their history stays. |
 | **New password** | Optional; leave empty to keep the current one. Setting one ends their sessions. |
-| **Reset two-factor** | Asks to confirm, then clears their TOTP secret and signs them out. They enrol a new device at their next sign-in. |
+| **Require two-factor sign-in** | On: they cannot skip two-factor at sign-in or turn it off themselves. Switching it on for someone who has not set it up signs them out; they set it up at their next sign-in. The hint says when it is already required for everyone under Settings. |
+| **Reset two-factor** | Asks to confirm, then clears their TOTP secret and signs them out. They enrol a new device at their next sign-in; if two-factor is not required for them, they may also skip it, so switch the requirement on when you want them back on two-factor. |
 | **Delete user** | Opens a confirmation. Deleting cannot be undone; their past actions stay in the audit log. |
 
 **Save changes** sends only what changed and stays disabled until something has
@@ -102,8 +105,11 @@ shows the reason instead of letting the save fail.
   users whose access is no wider than their own, and cannot hand out more than they
   have (`403`). Roles and table cells above your own access are disabled. This stops
   a user manager from taking over a stronger account by resetting its password.
+- **Whether two-factor is required follows the same rules as access**: not for
+  yourself (`409`), and only for users you can manage (`403`).
 - **Saving a change to someone's role, access, password or sign-in status ends all
-  their sessions**, so the change applies at once. A user whose role changes simply
+  their sessions**, so the change applies at once. So does requiring two-factor of
+  someone who has not set it up. A user whose role changes simply
   signs in again.
 - The first user created from the environment at install time is an owner. When
   upgrading, every existing user becomes an owner, so nobody loses access.
@@ -131,8 +137,28 @@ Click your email at the bottom of the sidebar to open **Your account** (`/accoun
 Every user can open it, whatever their role. It shows:
 
 - your role and a read-only table of your access in every area;
+- **Two-factor sign-in**: **Set up two-factor** shows a QR code and asks for the
+  first code; **Turn off two-factor** asks for a current code and is not offered
+  while two-factor is required for you. Either way your other sessions are signed out.
 - **Change your password**: current password, then the new one twice (12 to 256
   characters). Your other sessions are signed out.
+
+Without two-factor, every page shows a reminder with a link here. You can dismiss it
+for the rest of the session; when two-factor is required for you, the reminder stays.
+
+## Two-factor sign-in
+
+| Situation at sign-in | What happens |
+|---|---|
+| Two-factor set up | The code is asked for. It can never be skipped. |
+| Not set up, required for you or for everyone | The QR code is shown; you must set it up to get in. |
+| Not set up, not required | The QR code is shown with **Skip for now**. |
+
+"Required" means the user's own **Require two-factor sign-in** switch, or **Require
+two-factor for every user** on the [Settings](settings.md) page. Existing users
+from before this option keep their two-factor (everyone had to enrol until then).
+Optional two-factor makes the dashboard weaker if a password leaks; see the
+[threat model](../concepts/threat-model.md#optional-two-factor-on-the-dashboard).
 
 ## What each user sees
 

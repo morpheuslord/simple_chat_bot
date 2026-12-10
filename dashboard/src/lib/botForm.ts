@@ -1,5 +1,5 @@
 import type { FieldError } from "../api/client";
-import { LAUNCHER_ICONS, LOOK_FONTS, type Bot, type BotConfig, type BotLook } from "../api/types";
+import { LAUNCHER_ICONS, LOOK_FONTS, type Bot, type BotCacheSettings, type BotConfig, type BotLook } from "../api/types";
 import { Format } from "./format";
 
 export type FormErrors = Record<string, string>;
@@ -12,6 +12,7 @@ export interface BotDraft {
   persona: string;
   purpose: string;
   instructions: string;
+  diagrams: boolean;
   restrictedTopics: string;
   restrictedPatterns: string;
   extraInjectionPatterns: string;
@@ -19,6 +20,7 @@ export interface BotDraft {
   contact: string;
   look: BotLook;
   limits: Record<keyof BotConfig["limits"], string>;
+  cache: { enabled: boolean } & Record<Exclude<keyof BotCacheSettings, "enabled">, string>;
   messages: Omit<BotConfig["messages"], "pleasantry_replies"> & { pleasantry: { key: string; text: string }[] };
   scoreWeights: { key: string; value: string }[];
   models: { answer: string; judge: string; fallback: string };
@@ -37,6 +39,15 @@ const LIMITS = {
   max_output_tokens: { min: 16, max: 16000 },
   answer_timeout_s: { min: 1, max: 120 },
 } as const;
+
+/** The answer cache's bounds, as the server checks them (core BotCache). */
+export const CACHE_RANGES = {
+  similarity_threshold: { min: 0.85, max: 0.99 },
+  ttl_hours: { min: 1, max: 720 },
+  max_entries: { min: 10, max: 1000 },
+} as const;
+
+const CACHE_DEFAULTS: BotCacheSettings = { enabled: true, similarity_threshold: 0.95, ttl_hours: 168, max_entries: 500 };
 
 /** Server defaults for a bot's look (core BotLook). A bot saved before 0.1.1 is filled in from these. */
 const LOOK_DEFAULTS: BotLook = {
@@ -62,6 +73,7 @@ const CONFIG_DEFAULTS: BotConfig = {
   persona: "a knowledgeable, friendly technical salesperson",
   purpose: "",
   instructions: "",
+  diagrams: true,
   restricted_topics: [],
   restricted_patterns: [],
   look: LOOK_DEFAULTS,
@@ -85,6 +97,7 @@ const CONFIG_DEFAULTS: BotConfig = {
     header_mismatch: 5, protocol_violation: 5, abusive: 6, injection: 8, tampering: 10,
   },
   extra_injection_patterns: [],
+  cache: CACHE_DEFAULTS,
 };
 
 /** Whole-pixel (or whole-second) bounds of every numeric look field, as the server checks them. */
@@ -138,6 +151,7 @@ const STEP_PREFIXES: [string, BotStepKey][] = [
   ["persona", "behaviour"],
   ["purpose", "behaviour"],
   ["instructions", "behaviour"],
+  ["diagrams", "behaviour"],
   ["restrictedTopics", "behaviour"],
   ["restrictedPatterns", "behaviour"],
   ["extraInjectionPatterns", "behaviour"],
@@ -146,6 +160,7 @@ const STEP_PREFIXES: [string, BotStepKey][] = [
   ["cta", "sales"],
   ["contact", "sales"],
   ["limits", "models"],
+  ["cache", "models"],
   ["models", "models"],
   ["weight", "models"],
   ["scoreWeights", "models"],
@@ -162,8 +177,8 @@ const SERVER_PATHS: [RegExp, (m: RegExpMatchArray) => string][] = [
   [/^sales\.contact(\..*)?$/, () => "contact"],
   [/^score_weights(\..*)?$/, () => "scoreWeights"],
   [/^models(\..*)?$/, () => "models"],
-  [/^(look|limits|messages)\.(.+)$/, (m) => `${m[1]}.${m[2]}`],
-  [/^(persona|purpose|instructions)(\..*)?$/, (m) => m[1]!],
+  [/^(look|limits|messages|cache)\.(.+)$/, (m) => `${m[1]}.${m[2]}`],
+  [/^(persona|purpose|instructions|diagrams)(\..*)?$/, (m) => m[1]!],
 ];
 
 // Readable names for the review summary; anything missing is spelled out from its key.
@@ -174,6 +189,7 @@ const LABELS: Record<string, string> = {
   persona: "Persona",
   purpose: "Purpose",
   instructions: "Extra instructions",
+  diagrams: "Diagrams in answers",
   restrictedTopics: "Topics to deflect",
   restrictedPatterns: "Keyword patterns",
   extraInjectionPatterns: "Extra injection patterns",
@@ -187,6 +203,10 @@ const LABELS: Record<string, string> = {
   "look.bubble_icon_media_id": "Bubble icon",
   "look.starter_questions": "Starter questions",
   "look.launcher.teaser_delay_s": "Launcher teaser delay",
+  "cache.enabled": "Answer cache",
+  "cache.similarity_threshold": "Cache similarity threshold",
+  "cache.ttl_hours": "Cache lifetime (hours)",
+  "cache.max_entries": "Cache size (entries)",
 };
 
 // Same rule as the server: no C0 control characters (newlines, tabs) and no DEL.
@@ -251,6 +271,8 @@ export class BotForm {
       persona: c.persona,
       purpose: c.purpose,
       instructions: c.instructions,
+      // Bots saved before the switch existed have diagrams on, like the server default.
+      diagrams: c.diagrams ?? true,
       restrictedTopics: c.restricted_topics.join("\n"),
       restrictedPatterns: c.restricted_patterns.join("\n"),
       extraInjectionPatterns: c.extra_injection_patterns.join("\n"),
@@ -258,6 +280,7 @@ export class BotForm {
       contact: c.sales.contact,
       look: BotForm.normalizeLook(c.look),
       limits: Object.fromEntries(Object.entries(c.limits).map(([k, v]) => [k, String(v)])) as BotDraft["limits"],
+      cache: BotForm.cacheDraft(c.cache),
       messages: {
         greeting: c.messages.greeting,
         refusal: c.messages.refusal,
@@ -273,6 +296,12 @@ export class BotForm {
         fallback: BotForm.encodeModel(c.models?.fallback),
       },
     };
+  }
+
+  /** Cache settings as form text; a bot saved before the cache existed gets the server defaults. */
+  static cacheDraft(cache: BotCacheSettings | undefined): BotDraft["cache"] {
+    const c = { ...CACHE_DEFAULTS, ...cache };
+    return { enabled: c.enabled, similarity_threshold: String(c.similarity_threshold), ttl_hours: String(c.ttl_hours), max_entries: String(c.max_entries) };
   }
 
   /** The draft a new bot starts from: the server's defaults and no name. */
@@ -435,6 +464,14 @@ export class BotForm {
     }
     const cap = draft.limits.daily_spend_cap_usd.trim();
     if (!/^\d{1,6}(\.\d{1,6})?$/.test(cap) || Number(cap) <= 0) e["limits.daily_spend_cap_usd"] = "An amount above 0, such as 2.00.";
+    for (const [key, range] of Object.entries(CACHE_RANGES)) {
+      const text = draft.cache[key as keyof typeof CACHE_RANGES].trim();
+      const n = Number(text);
+      const whole = key !== "similarity_threshold";
+      if (text === "" || !Number.isFinite(n) || (whole && !Number.isInteger(n)) || n < range.min || n > range.max) {
+        e[`cache.${key}`] = whole ? `Whole number ${range.min} to ${range.max}.` : `A number from ${range.min} to ${range.max}, such as 0.95.`;
+      }
+    }
     draft.scoreWeights.forEach((w, i) => {
       const n = Number(w.value);
       if (!w.key.trim()) e[`weight.${i}.key`] = "Name required.";
@@ -469,6 +506,7 @@ export class BotForm {
       persona: draft.persona,
       purpose: draft.purpose,
       instructions: draft.instructions,
+      diagrams: draft.diagrams,
       restricted_topics: Format.lines(draft.restrictedTopics),
       restricted_patterns: Format.lines(draft.restrictedPatterns),
       extra_injection_patterns: Format.lines(draft.extraInjectionPatterns),
@@ -482,6 +520,12 @@ export class BotForm {
         history_turns: Number(draft.limits.history_turns),
         max_output_tokens: Number(draft.limits.max_output_tokens),
         answer_timeout_s: Number(draft.limits.answer_timeout_s),
+      },
+      cache: {
+        enabled: draft.cache.enabled,
+        similarity_threshold: Number(draft.cache.similarity_threshold),
+        ttl_hours: Number(draft.cache.ttl_hours),
+        max_entries: Number(draft.cache.max_entries),
       },
       messages: { ...messages, pleasantry_replies: Object.fromEntries(pleasantry.map((p) => [p.key.trim(), p.text])) },
       score_weights: Object.fromEntries(draft.scoreWeights.map((w) => [w.key.trim(), Number(w.value)])),
@@ -559,7 +603,7 @@ export class BotForm {
     const out = new Map<string, string>();
     const put = (key: string, value: unknown) => out.set(key, typeof value === "string" ? value : JSON.stringify(value) ?? "");
     for (const [key, value] of Object.entries(draft)) {
-      if (key === "look" || key === "messages" || key === "limits") {
+      if (key === "look" || key === "messages" || key === "limits" || key === "cache") {
         for (const [k, v] of Object.entries(value as Plain)) {
           if (key === "look" && isPlain(v)) for (const [f, x] of Object.entries(v)) put(`look.${k}.${f}`, x);
           else put(`${key}.${k}`, v);

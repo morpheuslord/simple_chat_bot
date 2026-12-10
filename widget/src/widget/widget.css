@@ -624,6 +624,92 @@ body {
   overflow-wrap: anywhere;
 }
 
+/* Diagrams come from ```mermaid blocks. The source shows as code until the
+   drawing is ready, and stays as code if it can't be drawn. Wide drawings
+   scroll sideways inside the bubble instead of shrinking to unreadable. */
+
+.scb-msg:has(.scb-diagram) {
+  max-width: 100%;
+}
+
+.scb-diagram {
+  margin: 6px 0;
+  min-width: 0;
+  white-space: normal;
+}
+
+.scb-diagram[data-state="pending"] .scb-code {
+  display: none;
+}
+
+.scb-diagram[data-state="pending"]::before {
+  content: "Drawing diagram…";
+  color: var(--scb-muted);
+  font-size: 12.5px;
+}
+
+.scb-diagram-view {
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  border-radius: 6px;
+}
+
+.scb-diagram-view:focus-visible,
+.scb-diagram-source summary:focus-visible {
+  outline: 2px solid var(--scb-focus);
+  outline-offset: 2px;
+}
+
+.scb-diagram-view svg {
+  display: block;
+  max-width: none;
+  height: auto;
+}
+
+.scb-code {
+  margin: 0;
+  padding: 8px 10px;
+  overflow-x: auto;
+  white-space: pre;
+  overflow-wrap: normal;
+  border: 1px solid var(--scb-line);
+  border-radius: 8px;
+  background: var(--scb-bg);
+  color: var(--scb-text);
+  font: 12.5px/1.45 ui-monospace, "Cascadia Code", "Source Code Pro", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+}
+
+.scb-diagram-source {
+  margin-top: 4px;
+  font-size: 12.5px;
+}
+
+.scb-diagram-source summary {
+  width: fit-content;
+  color: var(--scb-link);
+  cursor: pointer;
+}
+
+.scb-root[data-messages="flat"] .scb-diagram-source summary {
+  color: var(--scb-link-surface);
+}
+
+.scb-diagram-source .scb-code {
+  margin-top: 6px;
+}
+
+/* Off-screen box where mermaid measures labels before drawing. */
+.scb-diagram-stage {
+  position: absolute;
+  top: 0;
+  left: -10000px;
+  width: 1200px;
+  font-size: 13px;
+  visibility: hidden;
+  pointer-events: none;
+}
+
 /* Typing indicator */
 
 .scb-typing .scb-bubble {

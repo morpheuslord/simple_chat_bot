@@ -67,8 +67,12 @@ class AdminRoutes(RouteGroup):
 
     @staticmethod
     def _access_of(user: AdminOut) -> dict[str, Any]:
-        """The role and effective access, as plain JSON for the audit row."""
-        return user.model_dump(mode="json", include={"role", "permissions"})
+        """The role, effective access and two-factor rule, as plain JSON for the audit row."""
+        # Not called totp_*: the recorder hides any detail whose name mentions totp.
+        return {
+            **user.model_dump(mode="json", include={"role", "permissions"}),
+            "two_factor_required": user.totp_required,
+        }
 
     async def delete_admin(self, admin_id: UUID, request: Request) -> None:
         actor: AdminRecord = request.state.admin
@@ -80,11 +84,16 @@ class SettingsRoutes(RouteGroup):
     area = AdminArea.SETTINGS
 
     def __init__(
-        self, audit: AuditRecorder, settings: SettingsService, overview: OverviewService
+        self,
+        audit: AuditRecorder,
+        settings: SettingsService,
+        overview: OverviewService,
+        accounts: AdminAccountService,
     ) -> None:
         super().__init__(audit)
         self._settings = settings
         self._overview = overview
+        self._accounts = accounts
         r = self.router
         r.add_api_route("/settings", self.get_settings, methods=["GET"], response_model=SettingsOut)
         r.add_api_route(
@@ -106,8 +115,19 @@ class SettingsRoutes(RouteGroup):
         return await self._settings.get()
 
     async def patch_settings(self, body: SettingsPatch, request: Request) -> SettingsOut:
+        # Only switching "two-factor for everyone" on (not re-saving it) signs people out.
+        turning_on = body.require_totp is True and not await self._settings.totp_required_for_all()
+        if turning_on:
+            self._accounts.check_can_require_totp_for_all(request.state.admin)
         out = await self._settings.patch(body)
-        await self._audit.record(request, "settings.update", fields=sorted(body.model_fields_set))
+        details: dict[str, Any] = {}
+        if body.require_totp is not None:
+            details["two_factor_for_everyone"] = body.require_totp
+        if turning_on:
+            details["signed_out_users"] = await self._accounts.end_sessions_without_totp()
+        await self._audit.record(
+            request, "settings.update", fields=sorted(body.model_fields_set), **details
+        )
         return out
 
     async def rotate(self, request: Request) -> RotateOut:

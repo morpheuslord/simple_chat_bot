@@ -129,6 +129,10 @@ class Admin(UuidKey, Base):
     )
     # {area: level}, only read for the `custom` role.
     permissions: Mapped[dict[str, Any]] = Columns.json_object()
+    # Must this user set up two-factor? The install-wide switch can require it for everyone.
+    totp_required: Mapped[bool] = mapped_column(
+        Boolean, server_default=text("false"), default=False
+    )
 
 
 class AdminSession(UuidKey, Base):

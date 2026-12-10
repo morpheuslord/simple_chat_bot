@@ -63,7 +63,7 @@ A separate image because it needs Docling, OCR and their models (several GB). Ke
 The worker runs three things in one process:
 
 - a **job consumer** pulling ingestion and crawl jobs from the Redis queue
-- a **scheduler** for periodic jobs: a re-crawl check (every 5 minutes, queues URL and crawl sources whose `recrawl_every_hours` has passed) and the retention cleanup (every hour)
+- a **scheduler** for periodic jobs: a re-crawl check (every 5 minutes, queues URL and crawl sources whose `recrawl_every_hours` has passed) the retention cleanup (every hour) and the model price refresh (checked every hour; downloads the genai-prices list once after start-up and then daily, unless automatic price updates are off; see [Pricing](../providers/pricing.md#automatic-updates))
 - a **heartbeat** that refreshes a Redis key every 15 seconds, which the container health check reads
 
 Signing keys are not rotated here. The API processes rotate them lazily (see [Key rotation](../operations/key-rotation.md)).

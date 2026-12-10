@@ -12,7 +12,10 @@ from ..errors import ValidationFailed
 from ..ports import PriceService, ProviderService
 from ..schemas.common import Page, PageParams, ProviderKind, page_params
 from ..schemas.providers import (
+    CatalogModelOut,
     ImportDefaultsOut,
+    ModelInUseOut,
+    PriceCatalogOut,
     PriceOut,
     PriceUpsert,
     ProviderCreate,
@@ -68,7 +71,31 @@ class ProviderRoutes(RouteGroup):
             response_model=ImportDefaultsOut,
         )
         r.add_api_route(
+            "/prices/catalog", self.catalog_status, methods=["GET"], response_model=PriceCatalogOut
+        )
+        r.add_api_route(
+            "/prices/catalog/refresh",
+            self.refresh_catalog,
+            methods=["POST"],
+            response_model=PriceCatalogOut,
+        )
+        r.add_api_route(
+            "/prices/catalog/models",
+            self.catalog_models,
+            methods=["GET"],
+            response_model=Page[CatalogModelOut],
+        )
+        r.add_api_route(
+            "/prices/in-use", self.in_use, methods=["GET"], response_model=Page[ModelInUseOut]
+        )
+        r.add_api_route(
             "/prices/{price_id}", self.delete_price, methods=["DELETE"], status_code=204
+        )
+        r.add_api_route(
+            "/prices/{price_id}/revert",
+            self.revert_price,
+            methods=["POST"],
+            response_model=PriceOut,
         )
 
     async def list_providers(self) -> Page[ProviderOut]:
@@ -137,3 +164,31 @@ class ProviderRoutes(RouteGroup):
             request, "price.import_defaults", added=out.added, updated=out.updated
         )
         return out
+
+    async def revert_price(self, price_id: UUID, request: Request) -> PriceOut:
+        out = await self._prices.revert(price_id)
+        await self._audit.record(
+            request, "price.revert", model=f"{out.provider_kind}/{out.model_name}"
+        )
+        return out
+
+    async def catalog_status(self) -> PriceCatalogOut:
+        return await self._prices.catalog_status()
+
+    async def refresh_catalog(self, request: Request) -> PriceCatalogOut:
+        """Fetches the latest genai-prices data right here; api-admin has egress."""
+        out = await self._prices.refresh_catalog()
+        await self._audit.record(
+            request, "price.catalog_refresh", ok=out.last_error is None, models=out.models
+        )
+        return out
+
+    async def catalog_models(
+        self,
+        provider_kind: ProviderKind | None = None,
+        q: Annotated[str | None, Query(max_length=100)] = None,
+    ) -> Page[CatalogModelOut]:
+        return Page[CatalogModelOut](items=await self._prices.catalog_models(provider_kind, q))
+
+    async def in_use(self) -> Page[ModelInUseOut]:
+        return Page[ModelInUseOut](items=await self._prices.in_use())

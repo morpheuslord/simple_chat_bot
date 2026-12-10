@@ -2,16 +2,38 @@
 
 from __future__ import annotations
 
+import dataclasses
+import hashlib
 import io
+import tempfile
 import zipfile
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
+from fastapi import UploadFile
+from scb_api.admin.errors import BadRequest, PayloadTooLarge, UnsupportedMedia
 from scb_api.admin.security.limits import BodyLimitMiddleware
-from scb_api.admin.security.uploads import MB
+from scb_api.admin.security.uploads import (
+    GB,
+    KNOWLEDGE_POLICY,
+    MAX_REQUEST_BYTES,
+    MB,
+    MEDIA_POLICY,
+    UploadPolicy,
+    UploadValidator,
+)
+from scb_api.admin.services.bots import MediaFiles
 from starlette.types import Message, Receive, Scope, Send
 
 from .conftest import Harness
+
+
+def staged_leftovers(h: Harness) -> list[str]:
+    """Anything still sitting in the staging folder after a request."""
+    staging = h.media_dir / UploadValidator.STAGING_DIR
+    return sorted(p.name for p in staging.iterdir()) if staging.exists() else []
+
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
 JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 64
@@ -159,9 +181,13 @@ class TestKnowledgeFiles:
         assert r.status_code == 400
 
     async def test_exactly_at_the_limit_and_just_over(
-        self, signed_in: Harness, bot_id: str
+        self, signed_in: Harness, bot_id: str, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        ok = PDF + b"0" * (25 * MB - len(PDF))
+        # The real cap is 1 GB; a 2 MB stand-in exercises the same code without
+        # moving a gigabyte through the test client.
+        small = dataclasses.replace(KNOWLEDGE_POLICY, max_bytes=2 * MB)
+        monkeypatch.setattr("scb_api.admin.routes.knowledge.KNOWLEDGE_POLICY", small)
+        ok = PDF + b"0" * (2 * MB - len(PDF))
         r = await signed_in.post(
             f"/bots/{bot_id}/sources/files", files=files(("big.pdf", ok, "application/pdf"))
         )
@@ -171,7 +197,72 @@ class TestKnowledgeFiles:
             f"/bots/{bot_id}/sources/files", files=files(("big.pdf", over, "application/pdf"))
         )
         assert r.status_code == 413 and r.json()["error"]["code"] == "payload_too_large"
+        assert "2 MB" in r.json()["error"]["message"]
         assert len(signed_in.knowledge.files) == 1
+        assert staged_leftovers(signed_in) == []
+
+    def test_knowledge_cap_is_one_gigabyte(self) -> None:
+        assert KNOWLEDGE_POLICY.max_bytes == GB
+        assert KNOWLEDGE_POLICY.size_label == "1 GB"
+        assert MEDIA_POLICY.size_label == "1 MB"
+        # One request carries at most 1 GB of files plus multipart framing.
+        assert MAX_REQUEST_BYTES == GB + MB
+
+    async def test_size_and_hash_come_from_the_streamed_copy(
+        self, signed_in: Harness, bot_id: str
+    ) -> None:
+        data = b"line\n" * 300_000  # about 1.4 MB, so it spans several chunks
+        r = await signed_in.post(
+            f"/bots/{bot_id}/sources/files", files=files(("big.txt", data, "text/plain"))
+        )
+        assert r.status_code == 202
+        staged = signed_in.knowledge.staged[-1]
+        assert staged.size == len(data)
+        assert staged.sha256 == hashlib.sha256(data).hexdigest()
+        assert signed_in.knowledge.files[-1][3] == data
+        assert staged_leftovers(signed_in) == []
+
+    @pytest.mark.parametrize(
+        ("name", "data", "status"),
+        [
+            # A NUL byte past the first chunk still marks the file as binary.
+            ("late-nul.txt", b"a" * (MB + 10) + b"\x00tail", 415),
+            # Invalid UTF-8 at the very end is still caught.
+            ("late-bad.md", b"a" * (2 * MB) + b"\xff", 415),
+            # A two-byte character split across the chunk boundary is fine.
+            ("split.txt", b"a" * (MB - 1) + "é".encode() + b"z", 202),
+            # A BOM followed by plenty of text is fine.
+            ("bom.csv", b"\xef\xbb\xbf" + b"a,b\n" * 400_000, 202),
+        ],
+    )
+    async def test_text_checks_cover_the_whole_file(
+        self, signed_in: Harness, bot_id: str, name: str, data: bytes, status: int
+    ) -> None:
+        r = await signed_in.post(
+            f"/bots/{bot_id}/sources/files", files=files((name, data, "text/plain"))
+        )
+        assert r.status_code == status
+        assert staged_leftovers(signed_in) == []
+
+    @pytest.mark.parametrize(
+        "batch",
+        [
+            [("a.txt", b"fine"), ("b.txt", b"")],  # empty
+            [("a.txt", b"fine"), ("b.pdf", PNG)],  # wrong signature
+            [("a.txt", b"fine"), ("b.exe", b"MZ")],  # refused type
+            [("a.txt", b"fine"), ("b.txt", b"\x00\x01")],  # binary text
+        ],
+    )
+    async def test_a_refused_batch_leaves_nothing_staged(
+        self, signed_in: Harness, bot_id: str, batch: list[tuple[str, bytes]]
+    ) -> None:
+        r = await signed_in.post(
+            f"/bots/{bot_id}/sources/files",
+            files=files(*[(n, d, "text/plain") for n, d in batch]),
+        )
+        assert r.status_code in (400, 415)
+        assert not signed_in.knowledge.files
+        assert staged_leftovers(signed_in) == []
 
     async def test_one_bad_file_rejects_the_batch(self, signed_in: Harness, bot_id: str) -> None:
         r = await signed_in.post(
@@ -331,3 +422,104 @@ class TestBodyLimit:
     async def test_small_body_passes(self) -> None:
         calls = await self.run([b"x" * 5], [])
         assert calls[0]["status"] == 200
+
+
+class TestStaging:
+    """The validator and media store on their own, without the HTTP layer."""
+
+    TINY = UploadPolicy("tiny", 10, {"txt": "text/plain"})
+
+    @staticmethod
+    def upload(name: str, data: bytes) -> UploadFile:
+        return UploadFile(file=io.BytesIO(data), filename=name)
+
+    async def test_checked_file_is_staged_then_removed(self, tmp_path: Path) -> None:
+        validator = UploadValidator(tmp_path / ".staging")
+        async with validator.stage(self.upload("a.txt", b"hello"), self.TINY) as checked:
+            assert checked.path.parent == tmp_path / ".staging"
+            assert checked.path.read_bytes() == b"hello"
+            assert (checked.filename, checked.ext, checked.mime) == ("a.txt", "txt", "text/plain")
+            assert await checked.read() == b"hello"
+        assert not checked.path.exists()
+
+    async def test_an_error_in_the_caller_still_cleans_up(self, tmp_path: Path) -> None:
+        validator = UploadValidator(tmp_path / ".staging")
+        with pytest.raises(RuntimeError):
+            async with validator.stage(self.upload("a.txt", b"hello"), self.TINY) as checked:
+                raise RuntimeError("database fell over")
+        assert not checked.path.exists()
+
+    @pytest.mark.parametrize(
+        ("name", "data", "error"),
+        [
+            ("a.txt", b"x" * 11, PayloadTooLarge),
+            ("a.txt", b"", BadRequest),
+            ("a.pdf", b"x", UnsupportedMedia),
+            ("no-extension", b"x", UnsupportedMedia),
+            ("", b"x", UnsupportedMedia),
+            ("a.txt", b"\x7fELF", UnsupportedMedia),
+        ],
+    )
+    async def test_refusals_leave_no_file(
+        self, tmp_path: Path, name: str, data: bytes, error: type[Exception]
+    ) -> None:
+        staging = tmp_path / ".staging"
+        with pytest.raises(error):
+            async with UploadValidator(staging).stage(self.upload(name, data), self.TINY):
+                pytest.fail("a refused upload must not be yielded")
+        assert not staging.exists() or list(staging.iterdir()) == []
+
+    async def test_too_large_message_names_the_cap(self, tmp_path: Path) -> None:
+        policy = UploadPolicy("t", 2 * MB, {"txt": "text/plain"})
+        with pytest.raises(PayloadTooLarge, match="at most 2 MB"):
+            async with UploadValidator(tmp_path).stage(
+                self.upload("a.txt", b"x" * (2 * MB + 1)), policy
+            ):
+                pass
+
+    @pytest.mark.parametrize(
+        ("max_bytes", "label"),
+        [
+            (GB, "1 GB"),
+            (3 * GB, "3 GB"),
+            (GB + MB, "1025 MB"),
+            (25 * MB, "25 MB"),
+            (MB, "1 MB"),
+            (512 * 1024, "512 KB"),
+            (10, "10 bytes"),
+        ],
+    )
+    def test_size_labels(self, max_bytes: int, label: str) -> None:
+        assert UploadPolicy("p", max_bytes, {}).size_label == label
+
+    def test_prepare_creates_staging_and_moves_temp_files_there(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(tempfile, "tempdir", None)
+        staging = tmp_path / "media" / ".staging"
+        UploadValidator(staging).prepare()
+        assert staging.is_dir()
+        assert tempfile.gettempdir() == str(staging)
+        # Running it twice is harmless.
+        UploadValidator(staging).prepare()
+
+    async def test_adopt_moves_a_staged_file_into_place(self, tmp_path: Path) -> None:
+        media = MediaFiles(tmp_path)
+        staged = tmp_path / ".staging" / "x.part"
+        staged.parent.mkdir()
+        staged.write_bytes(b"data")
+        await media.adopt(staged, "sources/abc/original")
+        assert not staged.exists()
+        assert (tmp_path / "sources" / "abc" / "original").read_bytes() == b"data"
+
+    async def test_adopt_refuses_paths_outside_media(self, tmp_path: Path) -> None:
+        media = MediaFiles(tmp_path / "media")
+        staged = tmp_path / "x.part"
+        staged.write_bytes(b"data")
+        with pytest.raises(ValueError, match="escapes"):
+            await media.adopt(staged, "../outside")
+        assert staged.exists()
+
+    async def test_adopt_of_a_missing_file_fails_loudly(self, tmp_path: Path) -> None:
+        with pytest.raises(FileNotFoundError):
+            await MediaFiles(tmp_path).adopt(tmp_path / "gone.part", "sources/a/original")

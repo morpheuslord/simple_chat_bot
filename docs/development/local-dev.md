@@ -65,7 +65,7 @@ cd widget && npm install && npm run build    # the widget has no dev server: it 
 cd dashboard && npm install && npm run dev   # Vite dev server
 ```
 
-The widget bundle (`loader.js`, `widget/widget.js`, `widget/widget.css`) is served from `scb_api/static/`, which the API image fills at build time. Without it the embed page has no scripts, so for local chat copy the `dist` output of `widget/` into `api/src/scb_api/static/` (the loader goes to `static/loader.js`, the rest to `static/widget/`). The dashboard build goes into the dashboard nginx image. See the Dockerfiles.
+The widget bundle (`loader.js`, `widget/widget.js`, `widget/widget.css`) is served from `scb_api/static/`, which the API image fills at build time. Without it the embed page has no scripts, so for local chat copy the `dist` output of `widget/` into `api/src/scb_api/static/` (the loader goes to `static/loader.js`; everything in `dist/widget/`, including the `chunk-*.js` diagram chunks, goes to `static/widget/`). The dashboard build goes into the dashboard nginx image. See the Dockerfiles.
 
 ## Build the docs
 

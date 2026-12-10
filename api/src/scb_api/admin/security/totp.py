@@ -7,7 +7,7 @@ from uuid import UUID
 
 import pyotp
 
-from ..ports import Clock, EphemeralStore, Sealer
+from ..ports import AdminRecord, Clock, EphemeralStore, Sealer, SettingsService
 
 STEP_SECONDS = 30
 ISSUER = "Source-Locked Chatbot"
@@ -50,3 +50,22 @@ class TotpService:
             return False
         key = f"admin:totp:used:{admin_id}:{matched}"
         return await self._ephemeral.put_if_absent(key, "1", STEP_SECONDS * 4)
+
+
+class TotpPolicy:
+    """Who must use two-factor sign-in.
+
+    A user must when their own `totp_required` flag is on, or when the
+    install-wide switch requires it for everyone. Anyone else may skip
+    enrolling. Once enrolled, the code is always asked for: this only decides
+    whether someone without two-factor may get in (or turn it off).
+    """
+
+    def __init__(self, settings: SettingsService) -> None:
+        self._settings = settings
+
+    async def required_for_all(self) -> bool:
+        return await self._settings.totp_required_for_all()
+
+    async def required_for(self, admin: AdminRecord) -> bool:
+        return admin.totp_required or await self.required_for_all()

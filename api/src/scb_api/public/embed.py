@@ -113,7 +113,8 @@ class EmbedController:
     def _config(self, bot: BotView, ticket: str) -> dict[str, Any]:
         """The widget's scb-config, shaped exactly as widget/src/widget/types.ts reads it.
 
-        Only look fields go out; media ids become public URLs and unset colours are left out.
+        Only look fields and the diagram switch go out; media ids become public URLs and
+        unset colours are left out.
         """
         look = bot.config.look
         logo_id = look.logo_media_id
@@ -155,4 +156,6 @@ class EmbedController:
                 "privacy_notice": look.privacy_notice,
             },
             "max_message_chars": bot.config.limits.max_message_chars,
+            # The widget draws ```mermaid blocks only when the bot allows diagrams.
+            "diagrams": bot.config.diagrams,
         }

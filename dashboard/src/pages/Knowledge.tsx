@@ -11,7 +11,7 @@ import { Format } from "../lib/format";
 type Tab = "sources" | "chunks" | "images" | "review" | "test";
 const IN_PROGRESS: SourceStatus[] = ["queued", "converting", "ocr", "screening", "embedding"];
 const FILE_ACCEPT = ".pdf,.docx,.pptx,.xlsx,.csv,.txt,.md,.html,.png,.jpg,.jpeg,.webp,.tif,.tiff";
-const MAX_FILE_BYTES = 25 * 1024 * 1024;
+const MAX_FILE_BYTES = 1024 * 1024 * 1024; // matches the API's 1 GB knowledge cap
 
 export function sourceTone(s: SourceStatus): Tone {
   if (s === "ready") return "ok";
@@ -67,19 +67,24 @@ function SourcesTab({ botId }: { botId: string }) {
   });
   const refresh = () => qc.invalidateQueries({ queryKey: ["sources", botId] });
   const [fileError, setFileError] = useState<string | null>(null);
+  const [sending, setSending] = useState<string | null>(null);
   const upload = useMutation({
     mutationFn: async (files: File[]) => {
       if (files.length < 1 || files.length > 10) throw new Error("Choose 1 to 10 files.");
       const big = files.find((f) => f.size > MAX_FILE_BYTES);
-      if (big) throw new Error(`${big.name} is larger than 25 MB.`);
+      if (big) throw new Error(`${big.name} is larger than 1 GB.`);
       if (files.some((f) => f.size === 0)) throw new Error("One of the files is empty.");
-      return api.uploadFiles(botId, files);
+      return api.uploadFiles(botId, files, (i, f) =>
+        setSending(files.length > 1 ? `Uploading ${i + 1} of ${files.length}: ${f.name}` : `Uploading ${f.name}`),
+      );
     },
-    onSuccess: () => {
-      setFileError(null);
+    onSuccess: () => setFileError(null),
+    onError: (e) => setFileError(e instanceof Error && e.name !== "ApiError" ? e.message : null),
+    // Files sent before a refusal are already queued, so refresh either way.
+    onSettled: () => {
+      setSending(null);
       void refresh();
     },
-    onError: (e) => setFileError(e instanceof Error && e.name !== "ApiError" ? e.message : null),
   });
 
   const [url, setUrl] = useState("");
@@ -121,9 +126,9 @@ function SourcesTab({ botId }: { botId: string }) {
               e.target.value = "";
             }}
           />
-          <div className="hint">PDF, DOCX, PPTX, XLSX, CSV, TXT, MD, HTML or images. Up to 10 files, 25 MB each.</div>
+          <div className="hint">PDF, DOCX, PPTX, XLSX, CSV, TXT, MD, HTML or images. Up to 10 files, 1 GB each.</div>
           {fileError && <div className="err">{fileError}</div>}
-          {upload.isPending && <Loading label="Uploading" />}
+          {upload.isPending && <Loading label={sending ?? "Uploading"} />}
           {!fileError && <ErrorNote error={upload.error} />}
         </Card>
         <Card title="Add a web page or crawl">

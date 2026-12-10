@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import shutil
+import tempfile
 from collections.abc import AsyncIterator
+from pathlib import Path
 from typing import Any
 from unittest.mock import create_autospec
 
@@ -59,7 +62,12 @@ class Harness:
                 "cost": ports.CostService,
             }.items()
         }
-        base = {"environment": "test", "csrf_key": b"k" * 32}
+        # Two-factor is optional unless a test switches the install-wide rule on.
+        self.stubs["settings"].totp_required_for_all.return_value = False
+        # Uploads are staged under MEDIA_DIR, so each harness gets its own folder.
+        self.media_dir = Path(tempfile.mkdtemp(prefix="scb-admin-media-"))
+        self.owns_media_dir = True
+        base = {"environment": "test", "csrf_key": b"k" * 32, "media_dir": str(self.media_dir)}
         self.config = AdminConfig(**{**base, **config_overrides})
         self.services = AdminServices(
             clock=self.clock,
@@ -84,9 +92,19 @@ class Harness:
         self.client = httpx.AsyncClient(transport=transport, base_url=base_url)
         return self
 
+    def __copy__(self) -> Harness:
+        """Tests copy a harness to act as a second browser on the same app.
+        The copy shares the media folder but never deletes it."""
+        clone = object.__new__(type(self))
+        clone.__dict__.update(self.__dict__)
+        clone.owns_media_dir = False
+        return clone
+
     async def close(self) -> None:
         if self.client:
             await self.client.aclose()
+        if self.owns_media_dir:
+            shutil.rmtree(self.media_dir, ignore_errors=True)
 
     async def add_admin(
         self,
@@ -96,9 +114,10 @@ class Harness:
         totp: bool = True,
         role: AdminRole = AdminRole.OWNER,
         permissions: dict[str, Any] | None = None,
+        totp_required: bool = False,
     ) -> AdminRecord:
         rec = await self.directory.create(
-            email, self.hasher.hash(password), role, permissions or {}
+            email, self.hasher.hash(password), role, permissions or {}, totp_required
         )
         if totp:
             await self.directory.set_totp_secret(

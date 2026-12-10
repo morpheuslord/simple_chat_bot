@@ -3,6 +3,7 @@ import qrcode from "qrcode-generator";
 import { useMemo, useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import type { TotpSetup } from "../api/types";
+import { ApiError } from "../api/client";
 import { useApi, useAuth } from "../app/context";
 import { BrandMark, ErrorNote, InsecureBanner, TextField } from "../components/ui";
 
@@ -28,6 +29,8 @@ export function LoginPage({ insecure }: { insecure: boolean }) {
   const [password, setPassword] = useState("");
   const [code, setCode] = useState("");
   const [setup, setSetup] = useState<TotpSetup | null>(null);
+  // Two-factor is optional for this account, so setup can be skipped (the server checks again).
+  const [canSkip, setCanSkip] = useState(false);
   const [warnInsecure, setWarnInsecure] = useState(insecure);
 
   const login = useMutation({
@@ -35,7 +38,8 @@ export function LoginPage({ insecure }: { insecure: boolean }) {
     onSuccess: async (res) => {
       setPassword("");
       if (res.insecure_transport) setWarnInsecure(true);
-      if (res.status === "totp_setup_required") {
+      if (res.status === "totp_setup_required" || res.status === "totp_setup_offered") {
+        setCanSkip(res.status === "totp_setup_offered");
         setSetup(await api.totpSetup());
         setStep("setup");
       } else setStep("totp");
@@ -48,6 +52,17 @@ export function LoginPage({ insecure }: { insecure: boolean }) {
       navigate("/", { replace: true });
     },
     onError: () => setCode(""),
+  });
+  const skip = useMutation({
+    mutationFn: () => api.skipTotp(),
+    onSuccess: (res) => {
+      setSession(res);
+      navigate("/", { replace: true });
+    },
+    // Required since the password step: setting up is the only way on.
+    onError: (e) => {
+      if (e instanceof ApiError && e.code === "totp_required") setCanSkip(false);
+    },
   });
 
   const emailOk = /^\S+@\S+$/.test(email.trim()) && email.length <= 254;
@@ -65,7 +80,9 @@ export function LoginPage({ insecure }: { insecure: boolean }) {
     step === "credentials"
       ? "Use your admin email and password."
       : step === "setup"
-        ? "Scan the code with an authenticator app, then enter the 6-digit code it shows."
+        ? canSkip
+          ? "Recommended: scan the code with an authenticator app, then enter the 6-digit code it shows. You can also skip this for now and set it up later under Your account."
+          : "Two-factor sign-in is required for your account. Scan the code with an authenticator app, then enter the 6-digit code it shows."
         : "Enter the 6-digit code from your authenticator app.";
 
   return (
@@ -117,6 +134,16 @@ export function LoginPage({ insecure }: { insecure: boolean }) {
                 <button className="primary" type="submit" disabled={!codeOk || verify.isPending}>
                   {verify.isPending ? "Checking…" : "Verify"}
                 </button>
+              </>
+            )}
+            {step === "setup" && (
+              <>
+                {canSkip && (
+                  <button type="button" className="ghost" disabled={skip.isPending} onClick={() => skip.mutate()}>
+                    {skip.isPending ? "Signing in…" : "Skip for now"}
+                  </button>
+                )}
+                <ErrorNote error={skip.error} />
               </>
             )}
           </form>

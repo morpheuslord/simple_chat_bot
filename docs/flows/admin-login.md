@@ -1,6 +1,6 @@
 # Admin login
 
-The dashboard uses local admin accounts, a password, a TOTP second factor, cookie sessions and CSRF protection. Everything is relative to `/api/v1` and goes through the dashboard's nginx, so the browser sees one origin.
+The dashboard uses local admin accounts, a password, an optional TOTP second factor, cookie sessions and CSRF protection. Two-factor is optional unless it is required for that user (the **Require two-factor sign-in** switch on the Users page) or for everyone (**Require two-factor for every user** under Settings). Once someone has enrolled, the code is asked for at every sign-in and can never be skipped. Everything is relative to `/api/v1` and goes through the dashboard's nginx, so the browser sees one origin.
 
 ```mermaid
 sequenceDiagram
@@ -19,12 +19,23 @@ sequenceDiagram
     alt wrong password, unknown email, or disabled
         API-->>SPA: 401 invalid_credentials
     else ok
-        API-->>SPA: Set __Host-scb_pending (5 min) and __Host-scb_csrf, status totp_required or totp_setup_required
+        API-->>SPA: Set __Host-scb_pending (5 min) and __Host-scb_csrf, status totp_required, totp_setup_required or totp_setup_offered
     end
-    opt first login, no TOTP yet
+    opt no TOTP yet (setup required or offered)
         SPA->>API: POST /auth/totp/setup (X-CSRF-Token)
         API-->>SPA: secret and otpauth URI (shown once)
         A->>A: Scan QR in authenticator app
+    end
+    opt totp_setup_offered and the admin picks Skip for now
+        SPA->>API: POST /auth/totp/skip (pending cookie, X-CSRF-Token)
+        API->>DB: Re-check: still no TOTP, not required for the user, not required for everyone
+        alt now enrolled or required
+            API-->>SPA: 403 totp_required (pending login kept, setup still possible)
+        else may skip
+            API->>R: Drop the pending login (a replay gets 401)
+            API->>DB: Create admin_sessions row
+            API-->>SPA: Set __Host-scb_session, return admin and csrf_token
+        end
     end
     A->>SPA: 6 digit code
     SPA->>API: POST /auth/totp/verify (pending cookie, X-CSRF-Token)
@@ -71,8 +82,28 @@ Every `POST`, `PUT`, `PATCH` and `DELETE` (except `POST /auth/login`) must send 
 - Five wrong TOTP codes burn the pending login.
 - A TOTP code is accepted once. A replay returns `401 invalid_code`.
 - Changing a password ends the admin's other sessions.
+- Skipping two-factor only works from a pending login, and the server checks again at that moment whether it is allowed: an enrolled account, a user with **Require two-factor sign-in**, or the install-wide switch all answer `403 totp_required`. What the login step said is never trusted.
+- Turning on the requirement for a user who has not enrolled signs them out; turning on **Require two-factor for every user** signs out everyone who has not enrolled (and is refused while the person flipping it has no two-factor themselves).
+
+## Two-factor after sign-in
+
+A signed-in user can set up two-factor later from **Your account**, or turn it off there when it is not required of them. These calls need the session and the CSRF token, and wrong codes count against the same per-admin lockout as the login code.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Off: created or reset (no TOTP)
+    Off --> Off: sign in and skip (only when not required)
+    Off --> Setting_up: POST /auth/totp/enrol
+    Setting_up --> On: POST /auth/totp/enrol/confirm with a right code
+    Setting_up --> Off: setup expires after 5 min
+    On --> Off: POST /auth/totp/disable with a current code (refused when required)
+    On --> Off: a manager uses Reset two-factor
+    On --> On: every sign-in asks for the code
+```
+
+Enrolling or turning two-factor off signs out the user's other sessions. All of it is audited: `admin.auth.totp_skipped`, `totp_skip_refused`, `totp_enrolled`, `totp_disabled`, `totp_disable_refused`, plus `totp_failed` and `totp_locked`.
 - With Cloudflare Access configured, the admin API also verifies `Cf-Access-Jwt-Assertion` before any of this. See [Cloudflare setup](../getting-started/cloudflare.md#optional-dashboard-behind-cloudflare-access).
 
 ## First admin
 
-The first account comes from `ADMIN_BOOTSTRAP_EMAIL` and `ADMIN_BOOTSTRAP_PASSWORD` on first start. TOTP is enrolled at that account's first login. See [First admin](../getting-started/first-admin.md).
+The first account comes from `ADMIN_BOOTSTRAP_EMAIL` and `ADMIN_BOOTSTRAP_PASSWORD` on first start. That account is offered TOTP at its first login and may skip it; set it up early, especially if the dashboard is reachable from outside your LAN. See [First admin](../getting-started/first-admin.md).

@@ -3,6 +3,9 @@ import { defineConfig } from "vitest/config";
 
 export default defineConfig({
   plugins: [react()],
+  // Widget code imported from ../widget (the bot preview, reply diagrams) resolves
+  // mermaid from the dashboard's own node_modules; the image copies no widget node_modules.
+  resolve: { dedupe: ["mermaid"] },
   server: {
     // Same shape as nginx: /api/x on the dashboard becomes /x on the admin API.
     proxy: { "/api": { target: "http://127.0.0.1:8081", rewrite: (p) => p.replace(/^\/api/, "") } },

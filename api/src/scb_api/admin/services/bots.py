@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import logging
+import os
 import shutil
 from pathlib import Path
 from typing import Any
@@ -15,12 +17,15 @@ from scb_core.db import Database
 from scb_core.db.enums import MediaKind
 from scb_core.db.models import Media, Provider
 from scb_core.llm import ModelFactory, ModelUnavailable
+from scb_core.pipeline.cache import AnswerCache, CacheStats
 from sqlalchemy import select
 
-from ..errors import NotFound, ValidationFailed
+from ..errors import NotFound, Unavailable, ValidationFailed
 from ..schemas.bots import BotCreate, BotOut, EmbedOut, MediaOut
 from ..schemas.common import Page, PageParams
 from .paging import OffsetPager
+
+logger = logging.getLogger(__name__)
 
 
 def validation_fields(error: ValidationError, prefix: str) -> list[dict[str, str]]:
@@ -48,6 +53,13 @@ class MediaFiles:
         await asyncio.to_thread(path.parent.mkdir, parents=True, exist_ok=True)
         await asyncio.to_thread(path.write_bytes, data)
 
+    async def adopt(self, staged: Path, relative: str) -> None:
+        """Moves a staged upload into place. Staging sits under the same root,
+        so this is a rename on one disk, not a copy."""
+        path = self.path_for(relative)
+        await asyncio.to_thread(path.parent.mkdir, parents=True, exist_ok=True)
+        await asyncio.to_thread(os.replace, staged, path)
+
     async def read(self, relative: str) -> bytes:
         try:
             return await asyncio.to_thread(self.path_for(relative).read_bytes)
@@ -69,12 +81,14 @@ class BotAdminService:
         files: MediaFiles,
         chat_domain: str,
         factory: ModelFactory,
+        cache: AnswerCache | None = None,
     ) -> None:
         self._repo = repository
         self._db = database
         self._files = files
         self._chat_domain = chat_domain
         self._factory = factory
+        self._cache = cache
 
     @staticmethod
     def _out(view: BotView) -> BotOut:
@@ -139,7 +153,7 @@ class BotAdminService:
             await self._check_providers(new_config)
             changes["config"] = new_config
         try:
-            return self._out(await self._repo.update(bot_id, **changes))
+            updated = await self._repo.update(bot_id, **changes)
         except BotNotFound:
             raise NotFound("Bot not found.") from None
         except InvalidOrigin as error:
@@ -148,6 +162,36 @@ class BotAdminService:
             raise ValidationFailed(
                 "The request is not valid.", fields=validation_fields(error, "body")
             ) from None
+        await self._retire_cached_answers(bot_id)
+        return self._out(updated)
+
+    async def cache_stats(self, bot_id: UUID) -> CacheStats:
+        return await self._cache_call(bot_id, clear=False)
+
+    async def clear_cache(self, bot_id: UUID) -> CacheStats:
+        return await self._cache_call(bot_id, clear=True)
+
+    async def _cache_call(self, bot_id: UUID, *, clear: bool) -> CacheStats:
+        view = await self._repo.get(bot_id)
+        if view is None:
+            raise NotFound("Bot not found.")
+        if self._cache is None:
+            raise Unavailable("The answer cache is not available.")
+        try:
+            return await (self._cache.clear(view) if clear else self._cache.stats(view))
+        except Exception as exc:
+            logger.warning("answer cache unavailable: %s", type(exc).__name__)
+            raise Unavailable("The answer cache can't be reached right now.") from None
+
+    async def _retire_cached_answers(self, bot_id: UUID) -> None:
+        """A saved bot may answer differently, so its cached answers are retired.
+        The save already happened; a Redis problem is only logged."""
+        if self._cache is None:
+            return
+        try:
+            await self._cache.generations.bump(bot_id)
+        except Exception as exc:
+            logger.warning("could not retire cached answers: %s", type(exc).__name__)
 
     async def _check_providers(self, config: BotConfig) -> None:
         """Every model the bot names must be a provider that exists, and must be able

@@ -9,9 +9,18 @@ from scb_core.llm.factory import (
     ModelNotSinglePassCapable,
     ModelUnavailable,
 )
+from scb_core.llm.price_updates import (
+    PriceCatalogFetcher,
+    PriceCatalogStatus,
+    PriceCatalogStore,
+    PriceCatalogUpdater,
+)
 from scb_core.llm.prices import (
+    CatalogImport,
+    CatalogRejected,
     ModelPriceEntry,
     PriceBook,
+    PriceCatalog,
     PriceTable,
     TokenCounts,
     TokenPrice,
@@ -27,6 +36,8 @@ from scb_core.llm.usage import StageUsageRecord, StageUsageWriter, UsageRecorder
 
 __all__ = [
     "BuiltModel",
+    "CatalogImport",
+    "CatalogRejected",
     "ModelCallLimits",
     "ModelChoice",
     "ModelFactory",
@@ -34,6 +45,11 @@ __all__ = [
     "ModelPriceEntry",
     "ModelUnavailable",
     "PriceBook",
+    "PriceCatalog",
+    "PriceCatalogFetcher",
+    "PriceCatalogStatus",
+    "PriceCatalogStore",
+    "PriceCatalogUpdater",
     "PriceSource",
     "PriceTable",
     "ProviderConfig",

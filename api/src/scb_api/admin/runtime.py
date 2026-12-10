@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -19,7 +19,7 @@ from scb_core.crypto import KeyDerivation, SecretBox, SigningKeyRing
 from scb_core.db import Database
 from scb_core.knowledge.jobs import IngestionQueue as CoreIngestionQueue
 from scb_core.knowledge.topics import TopicSummaryStore
-from scb_core.llm import PriceBook
+from scb_core.llm import PriceCatalogFetcher, PriceCatalogUpdater
 from scb_core.pipeline.assembly import AnswerPipelineAssembly
 from scb_core.redis_store import RedisStore
 from scb_core.request_log import RequestLog
@@ -41,7 +41,6 @@ from .services.knowledge import SqlKnowledgeService
 from .services.lab import BanAdminFacade, SqlTestLabService
 from .services.playground import PipelinePlayground, PipelineRunExecutor, TestModeRunner
 from .services.providers import (
-    DefaultPriceSource,
     ModelProbe,
     SqlPriceService,
     SqlProviderService,
@@ -56,13 +55,13 @@ class Integrations:
 
     Left as None, the real ones are built: the answer pipeline assembly (the
     same retriever, model factory, credential sealer and spend ledger the
-    public app uses), the worker's ingestion queue, and genai-prices as the
-    default price list. Tests pass their own.
+    public app uses, with the stored genai-prices catalog), the worker's
+    ingestion queue, and the downloader "Refresh now" uses. Tests pass their own.
     """
 
     assembly: AnswerPipelineAssembly | None = None
     ingestion_queue: IngestionQueue | None = None
-    default_prices: DefaultPriceSource = field(default_factory=PriceBook)
+    price_fetcher: PriceCatalogFetcher | None = None
 
 
 class AdminRuntime:
@@ -121,7 +120,9 @@ class AdminRuntime:
         )
         a = self.assembly
         repository = BotRepository(db)
-        knowledge = SqlKnowledgeService(db, files, self.queue, a.retriever, TopicSummaryStore(db))
+        catalogs = a.price_catalogs
+        topics = TopicSummaryStore(db, listener=a.cache.generations)
+        knowledge = SqlKnowledgeService(db, files, self.queue, a.retriever, topics)
         runner = TestModeRunner(repository, a.pipeline(), a.spend, a.usage_writer(), knowledge)
         self.executor = PipelineRunExecutor(db, runner)
         return AdminServices(
@@ -131,12 +132,19 @@ class AdminRuntime:
             directory=SqlAdminDirectory(db),
             sessions=SqlSessionStore(db),
             audit_sink=SqlAuditSink(db, AdminIpHasher(resolver)),
-            bots=BotAdminService(repository, db, files, s.chat_domain, a.factory),
+            bots=BotAdminService(repository, db, files, s.chat_domain, a.factory, a.cache),
             knowledge=knowledge,
             request_log=SqlRequestLogService(db, self._clock, scores),
             bans=BanAdminFacade(reader, actions),
             providers=SqlProviderService(db, a.sealer, ModelProbe(db, repository, a.factory)),
-            prices=SqlPriceService(db, i.default_prices),
+            prices=SqlPriceService(
+                db,
+                a.prices,
+                catalogs,
+                PriceCatalogUpdater(catalogs, a.prices, self._clock, i.price_fetcher),
+                repository,
+                self._clock,
+            ),
             settings=SqlSettingsService(db, s, ring, self._clock),
             overview=SqlOverviewService(db, self._clock),
             playground=PipelinePlayground(runner),

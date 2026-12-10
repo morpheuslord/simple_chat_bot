@@ -39,6 +39,8 @@ export function sampleUser(role: Role, extra: Partial<Admin> & { permissions?: P
     role,
     permissions: Access.effective(role, extra.permissions ?? Access.none.permissions),
     totp_enrolled: true,
+    totp_required: false,
+    totp_enforced: false,
     created_at: "2026-01-01T00:00:00Z",
     ...extra,
   };

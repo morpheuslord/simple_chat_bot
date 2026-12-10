@@ -8,11 +8,13 @@ from pydantic import BaseModel, Field
 class ProcessingLimits(BaseModel):
     """Caps that keep one source from starving the worker."""
 
-    max_file_bytes: int = Field(default=25 * 1024 * 1024, gt=0)
+    # Matches the admin API's upload cap. Large files need WORKER_MEMORY to match:
+    # the worker holds one source in memory while converting it.
+    max_file_bytes: int = Field(default=1024 * 1024 * 1024, gt=0)
     max_pages: int = Field(default=300, gt=0)
     max_chunk_tokens: int = Field(default=512, gt=0)
     # Zip-based formats (docx, xlsx, pptx): refuse suspicious expansion.
-    max_unpacked_bytes: int = Field(default=250 * 1024 * 1024, gt=0)
+    max_unpacked_bytes: int = Field(default=2 * 1024 * 1024 * 1024, gt=0)
     max_unpacked_ratio: int = Field(default=200, gt=0)
     max_archive_members: int = Field(default=5000, gt=0)
     max_table_rows: int = Field(default=200_000, gt=0)

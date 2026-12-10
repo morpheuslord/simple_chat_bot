@@ -67,6 +67,8 @@ export interface ScbConfig {
   look: BotLook;
   messages: { greeting: string; privacy_notice: string };
   max_message_chars: number;
+  // Draw ```mermaid blocks in replies; only an explicit false turns it off.
+  diagrams?: boolean;
 }
 
 export interface ChallengeResponse {

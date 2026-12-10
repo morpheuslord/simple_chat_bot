@@ -111,7 +111,7 @@ describe("Bot editor saving", () => {
     await screen.findByText("Saved.");
     const body = patches()[0]!;
     expect(Object.keys(body.config).sort()).toEqual(
-      ["extra_injection_patterns", "instructions", "limits", "look", "messages", "models", "persona", "purpose", "restricted_patterns", "restricted_topics", "sales", "score_weights"].sort(),
+      ["cache", "diagrams", "extra_injection_patterns", "instructions", "limits", "look", "messages", "models", "persona", "purpose", "restricted_patterns", "restricted_topics", "sales", "score_weights"].sort(),
     );
     expect(Object.keys(body.config.look).sort()).toEqual(Object.keys(BotForm.defaultLook()).sort());
     expect(body.config.look.launcher).toEqual({ ...BotForm.defaultLook().launcher, size: 64 });

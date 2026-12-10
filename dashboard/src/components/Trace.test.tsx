@@ -1,7 +1,7 @@
 import { render, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { RunResult, StageUsage } from "../api/types";
-import { TraceView, UsageTable } from "./Trace";
+import { LabelBadge, TraceView, UsageTable } from "./Trace";
 
 const stage = (over: Partial<StageUsage> = {}): StageUsage => ({
   stage: "answer", provider_kind: "openai", model_name: "gpt-x", input_tokens: 1200, output_tokens: 150,
@@ -63,5 +63,21 @@ describe("TraceView", () => {
   it("copes with absurd numbers", () => {
     render(<UsageTable stages={[stage({ input_tokens: 9e15, cost_usd: "not-a-number", latency_ms: -5 })]} />);
     expect(screen.getAllByText("—").length).toBeGreaterThan(0);
+  });
+});
+
+describe("LabelBadge", () => {
+  it("marks answers served from the cache, with the match kind", () => {
+    render(<LabelBadge label="answered" details={{ cache_hit: true, cache_match: "semantic" }} />);
+    expect(screen.getByText("answered")).toBeInTheDocument();
+    expect(screen.getByText("cached (semantic)")).toBeInTheDocument();
+  });
+
+  it("shows no cache badge for model answers or odd details", () => {
+    for (const details of [undefined, {}, { cache_hit: "true" }, { cache_hit: false, cache_match: "exact" }]) {
+      const { unmount } = render(<LabelBadge label="answered" details={details} />);
+      expect(screen.queryByText(/cached/)).toBeNull();
+      unmount();
+    }
   });
 });

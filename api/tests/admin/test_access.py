@@ -17,6 +17,7 @@ from scb_api.admin.schemas.auth import AdminUpdate
 from scb_api.admin.security.access import AccessPolicy
 from scb_api.admin.security.guard import AccessRequirement
 from scb_api.admin.security.sessions import SessionManager
+from scb_api.admin.security.totp import TotpPolicy
 from scb_core.db.enums import AccessLevel, AdminArea, AdminRole
 
 from .conftest import PASSWORD, Harness
@@ -358,6 +359,8 @@ class TestListing:
             "role",
             "permissions",
             "totp_enrolled",
+            "totp_required",
+            "totp_enforced",
             "created_at",
         }
         assert by_email["owner@example.com"]["permissions"] == PRESETS["owner"]
@@ -749,7 +752,8 @@ class TestLastOwner:
         h, me = owner
         _, other = await user("o2@example.com", AdminRole.OWNER)
         sessions = SessionManager(h.config, h.clock, h.directory, h.sessions, h.ephemeral, h.sealer)
-        accounts = AdminAccountService(h.directory, h.hasher, sessions)
+        policy = TotpPolicy(h.stubs["settings"])
+        accounts = AdminAccountService(h.directory, h.hasher, sessions, policy)
         me_then, other_then = copy.copy(me), copy.copy(other)
         await accounts.update(me_then, other.id, AdminUpdate(role=AdminRole.VIEWER))
         with pytest.raises(Conflict):

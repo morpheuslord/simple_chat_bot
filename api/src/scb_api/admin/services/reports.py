@@ -27,13 +27,12 @@ from scb_core.db.models import (
     KnowledgeChunk,
     KnowledgeImage,
     KnowledgeSource,
-    ModelPrice,
     Provider,
     RequestRecord,
     SettingEntry,
     StageUsage,
 )
-from scb_core.llm import PriceTable
+from scb_core.llm import PriceTable, UsageRecorder
 from scb_core.pipeline import (
     CallAverages,
     CostCalculator,
@@ -677,17 +676,17 @@ class SqlCostService:
             for sid, b, n, c in rows
         ]
 
-    @staticmethod
-    async def _unpriced(s: Any, conditions: list[Any]) -> list[str]:
+    async def _unpriced(self, s: Any, conditions: list[Any]) -> list[str]:
+        """Models that ran with no price, by the same lookup the pipeline charges with."""
         U = StageUsage
-        priced = select(ModelPrice.model_name)
         rows = await s.execute(
             select(U.provider_kind, U.model_name)
-            .where(*conditions, U.model_name.not_in(priced))
+            .where(*conditions, U.provider_kind != UsageRecorder.LOCAL)
             .distinct()
             .order_by(U.provider_kind, U.model_name)
         )
-        return [f"{kind}/{model}" for kind, model in rows.all()]
+        book = await self._prices.book()
+        return [f"{kind}/{model}" for kind, model in rows.all() if book.price(kind, model) is None]
 
     async def token_averages(self, bot_id: UUID | None) -> TokenAveragesOut:
         """Per-stage averages per model request, from rows that made a request.

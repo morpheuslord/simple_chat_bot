@@ -67,7 +67,10 @@ export function AdminsPage() {
                       </td>
                       <td><Badge tone={role === "owner" ? "info" : ""}>{Access.roleInfo[role].label}</Badge></td>
                       <td>{u.is_active ? <Badge tone="ok">active</Badge> : <Badge>switched off</Badge>}</td>
-                      <td>{u.totp_enrolled ? <Badge tone="ok">set up</Badge> : <Badge tone="warn">not yet</Badge>}</td>
+                      <td>
+                        {u.totp_enrolled ? <Badge tone="ok">set up</Badge> : <Badge tone={u.totp_enforced ? "bad" : "warn"}>not yet</Badge>}{" "}
+                        {u.totp_enforced ? <Badge tone="info">required</Badge> : <Badge>optional</Badge>}
+                      </td>
                       <td>{Format.dateTime(u.created_at)}</td>
                       <td>
                         <button type="button" className="small" aria-label={`${locked ? "View" : "Edit"} ${u.email}`} onClick={() => { setDone(null); setOpen({ kind: "edit", id: u.id }); }}>
@@ -102,6 +105,7 @@ function AccessRules() {
         <li>There is always at least one active owner: the last one cannot be given another role, switched off or deleted.</li>
         <li>Only owners can add or manage owners. Everyone else can only manage people with no more access than they have, and cannot give more access than they have.</li>
         <li>Saving a change to someone's role, access, password or status signs them out everywhere.</li>
+        <li>Two-factor sign-in is optional unless you require it for a person here, or for everyone under Settings. Requiring it of someone who has not set it up signs them out; they set it up at their next sign-in. Who may change it follows the same rules as access.</li>
       </ul>
       <details>
         <summary>Compare the preset roles</summary>
@@ -155,8 +159,8 @@ function UserDrawer({ user, rules, onClose, onSaved, onDelete }: { user?: Admin;
       return api.updateAdmin(user.id, patch!);
     },
     onSuccess: () => {
-      if (!user) return onSaved(`Added ${d.email.trim()}. They set up two-factor sign-in the first time they log in.`);
-      onSaved(UserForm.endsSessions(patch!) ? `Saved. ${user.email} was signed out and has to sign in again.` : "Saved.");
+      if (!user) return onSaved(`Added ${d.email.trim()}. ${d.totpRequired ? "They must set up two-factor sign-in the first time they log in." : "They are offered two-factor sign-in the first time they log in, and may skip it."}`);
+      onSaved(UserForm.endsSessions(patch!, user) ? `Saved. ${user.email} was signed out and has to sign in again.` : "Saved.");
     },
   });
   const resetTotp = useMutation({ mutationFn: () => api.resetTotp(user!.id), onSuccess: () => onSaved(`Two-factor reset for ${user!.email}. They set it up again at their next sign-in.`) });
@@ -170,7 +174,7 @@ function UserDrawer({ user, rules, onClose, onSaved, onDelete }: { user?: Admin;
       onClose={onClose}
       footer={
         <>
-          {patch && UserForm.endsSessions(patch) && <span className="hint grow">Saving signs {user!.email} out everywhere.</span>}
+          {patch && UserForm.endsSessions(patch, user) && <span className="hint grow">Saving signs {user!.email} out everywhere.</span>}
           <button type="button" onClick={onClose}>{lock ? "Close" : "Cancel"}</button>
           {!lock && (
             <button type="submit" form={formId} className="primary" disabled={!canSave}>
@@ -186,13 +190,14 @@ function UserDrawer({ user, rules, onClose, onSaved, onDelete }: { user?: Admin;
         {user ? (
           <dl className="kv compact">
             <dt>Email</dt><dd className="cell-text">{user.email}</dd>
-            <dt>Two-factor</dt><dd>{user.totp_enrolled ? "Set up" : "Not set up yet"}</dd>
+            <dt>Two-factor</dt><dd>{user.totp_enrolled ? "Set up" : "Not set up yet"}{user.totp_enforced ? " (required)" : " (optional)"}</dd>
             <dt>Created</dt><dd>{Format.dateTime(user.created_at)}</dd>
           </dl>
         ) : (
           <>
             <TextField label="Email" type="email" autoComplete="off" value={d.email} onChange={(email) => setD({ ...d, email })} maxLength={254} error={d.email && emailProblem ? emailProblem : undefined} />
-            <TextField label="Password" type="password" autoComplete="new-password" value={d.password} onChange={(password) => setD({ ...d, password })} maxLength={256} hint="12 to 256 characters. Share it with them safely; two-factor is set up at their first sign-in." error={d.password && passwordProblem ? passwordProblem : undefined} />
+            <TextField label="Password" type="password" autoComplete="new-password" value={d.password} onChange={(password) => setD({ ...d, password })} maxLength={256} hint="12 to 256 characters. Share it with them safely." error={d.password && passwordProblem ? passwordProblem : undefined} />
+            <Toggle label="Require two-factor sign-in" checked={d.totpRequired} onChange={(totpRequired) => setD({ ...d, totpRequired })} hint="On: they must set it up at their first sign-in. Off: it is offered, and they may skip it." />
           </>
         )}
 
@@ -230,6 +235,13 @@ function UserDrawer({ user, rules, onClose, onSaved, onDelete }: { user?: Admin;
               disabled={!!lock || (d.isActive && !!removal)}
               onChange={(isActive) => setD({ ...d, isActive })}
               hint={!lock && removal ? removal : "Switching this off signs them out at once. Their history stays."}
+            />
+            <Toggle
+              label="Require two-factor sign-in"
+              checked={d.totpRequired}
+              disabled={!!lock}
+              onChange={(totpRequired) => setD({ ...d, totpRequired })}
+              hint={user.totp_enforced && !user.totp_required ? "Already required for everyone under Settings." : "They cannot skip it at sign-in or turn it off themselves."}
             />
             {!lock && (
               <>

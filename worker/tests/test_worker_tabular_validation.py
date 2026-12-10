@@ -224,10 +224,35 @@ class TestValidation:
         with pytest.raises(EmptySourceError):
             converter.detect("a.pdf", b"")
 
-    def test_size_cap_is_25mb(self, converter: SourceConverter) -> None:
-        with pytest.raises(SourceTooLargeError, match="25 MB"):
-            converter.detect("a.txt", b"x" * (25 * 1024 * 1024 + 1))
-        assert converter.detect("a.txt", b"x" * (25 * 1024 * 1024)) is SourceFormat.TXT
+    def test_size_cap_defaults_to_1gb(self) -> None:
+        limits = ProcessingLimits()
+        assert limits.max_file_bytes == 1024**3
+        assert limits.max_unpacked_bytes == 2 * 1024**3
+
+    def test_size_cap_is_enforced_at_the_byte(self) -> None:
+        mb = 1024**2
+        small = SourceConverter(ProcessingLimits(max_file_bytes=2 * mb))
+        assert small.detect("a.txt", b"x" * (2 * mb)) is SourceFormat.TXT
+        with pytest.raises(SourceTooLargeError, match="over the 2 MB limit"):
+            small.detect("a.txt", b"x" * (2 * mb + 1))
+
+    @pytest.mark.parametrize(
+        ("cap", "label"),
+        [
+            (1024**3, "1 GB"),
+            (3 * 1024**3, "3 GB"),
+            (1536 * 1024**2, "1536 MB"),
+            (25 * 1024**2, "25 MB"),
+        ],
+    )
+    def test_size_message_names_the_cap(self, cap: int, label: str) -> None:
+        # A bytes object that only claims to be huge, so no gigabyte is allocated.
+        class Claimed(bytes):
+            def __len__(self) -> int:
+                return cap + 1
+
+        with pytest.raises(SourceTooLargeError, match=f"over the {label} limit"):
+            SourceConverter(ProcessingLimits(max_file_bytes=cap)).detect("a.txt", Claimed(b"x"))
 
     @pytest.mark.parametrize("name", ["a.pdf", "a.docx", "a.xlsx", "a.pptx", "a.png"])
     def test_garbage_with_valid_extension(self, converter: SourceConverter, name: str) -> None:

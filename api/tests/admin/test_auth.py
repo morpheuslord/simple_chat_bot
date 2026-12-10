@@ -204,7 +204,7 @@ class TestTotp:
     async def test_enrolment_flow(self, harness: Harness) -> None:
         rec = await harness.add_admin(totp=False)
         r = await harness.post("/auth/login", json={"email": EMAIL, "password": PASSWORD})
-        assert r.json()["status"] == "totp_setup_required"
+        assert r.json()["status"] == "totp_setup_offered"
         harness.csrf = r.json()["csrf_token"]
         setup = await harness.post("/auth/totp/setup")
         assert setup.status_code == 200
@@ -655,7 +655,8 @@ class TestBootstrap:
         r = await h.post(
             "/auth/login", json={"email": "first@example.com", "password": "a-long-bootstrap-pw"}
         )
-        assert r.json()["status"] == "totp_setup_required"
+        # Two-factor is optional by default, so the first owner may skip it too.
+        assert r.json()["status"] == "totp_setup_offered"
         await h.close()
 
     async def test_does_nothing_when_admins_exist_or_env_missing(self, harness: Harness) -> None:

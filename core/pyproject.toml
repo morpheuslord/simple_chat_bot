@@ -1,11 +1,12 @@
 [project]
 name = "scb-core"
-version = "0.1.1"
+version = "0.1.2"
 requires-python = ">=3.12,<3.14"
 dependencies = [
     "alembic>=1.20.1",
     "asyncpg>=0.32.0",
     "cryptography>=51.0.1",
+    "httpx>=0.29.0",
     "pgvector>=0.5.1",
     "pydantic>=2.14.4",
     "pydantic-settings>=2.16.4",

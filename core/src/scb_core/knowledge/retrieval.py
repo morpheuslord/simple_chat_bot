@@ -63,7 +63,9 @@ class KnowledgeRetriever:
             ranked = (await session.execute(self._ranked(bot_id, query, vector, k))).all()
             ids = [row.id for row in ranked]
             if not ids:
-                return RetrievalResult(embed_model=self._embed_model, latency_ms=latency_ms)
+                return RetrievalResult(
+                    embed_model=self._embed_model, latency_ms=latency_ms, query_embedding=vector
+                )
             chunks = {
                 c.id: c
                 for c in await session.scalars(
@@ -102,7 +104,10 @@ class KnowledgeRetriever:
             if row.id in chunks
         ]
         return RetrievalResult(
-            passages=passages, embed_model=self._embed_model, latency_ms=latency_ms
+            passages=passages,
+            embed_model=self._embed_model,
+            latency_ms=latency_ms,
+            query_embedding=vector,
         )
 
     async def topic_summary(self, bot_id: UUID) -> str:

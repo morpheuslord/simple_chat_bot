@@ -2597,7 +2597,7 @@ torch = [
 
 [[package]]
 name = "scb-api"
-version = "0.1.1"
+version = "0.1.2"
 source = { editable = "api" }
 dependencies = [
     { name = "argon2-cffi" },
@@ -2628,12 +2628,13 @@ requires-dist = [
 
 [[package]]
 name = "scb-core"
-version = "0.1.1"
+version = "0.1.2"
 source = { editable = "core" }
 dependencies = [
     { name = "alembic" },
     { name = "asyncpg" },
     { name = "cryptography" },
+    { name = "httpx" },
     { name = "pgvector" },
     { name = "pydantic" },
     { name = "pydantic-ai-slim", extra = ["anthropic", "bedrock", "google", "groq", "mistral", "openai", "sentence-transformers"] },
@@ -2649,6 +2650,7 @@ requires-dist = [
     { name = "alembic", specifier = ">=1.20.1" },
     { name = "asyncpg", specifier = ">=0.32.0" },
     { name = "cryptography", specifier = ">=51.0.1" },
+    { name = "httpx", specifier = ">=0.29.0" },
     { name = "pgvector", specifier = ">=0.5.1" },
     { name = "pydantic", specifier = ">=2.14.4" },
     { name = "pydantic-ai-slim", extras = ["anthropic", "bedrock", "google", "groq", "mistral", "openai", "sentence-transformers"], specifier = "==2.80.0" },
@@ -2660,7 +2662,7 @@ requires-dist = [
 
 [[package]]
 name = "scb-worker"
-version = "0.1.1"
+version = "0.1.2"
 source = { editable = "worker" }
 dependencies = [
     { name = "docling" },
@@ -2867,7 +2869,7 @@ wheels = [
 
 [[package]]
 name = "simple-chat-bot"
-version = "0.1.1"
+version = "0.1.2"
 source = { virtual = "." }
 
 [package.dev-dependencies]

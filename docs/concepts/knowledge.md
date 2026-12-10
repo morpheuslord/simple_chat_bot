@@ -18,7 +18,7 @@ flowchart LR
 
 Per bot, you add:
 
-- **Files** (up to 25 MB each): PDF (text or scanned), DOCX, PPTX, XLSX, CSV, TXT, MD, HTML, PNG, JPG, WEBP, TIFF.
+- **Files** (up to 1 GB each): PDF (text or scanned), DOCX, PPTX, XLSX, CSV, TXT, MD, HTML, PNG, JPG, WEBP, TIFF.
 - **A single URL.**
 - **A crawl** from a start URL, same host only, with a depth and page limit.
 

@@ -8,6 +8,46 @@ Every version lives in `pyproject.toml` (root, `core`, `api`, `worker`) and in
 `widget/package.json` and `dashboard/package.json`. The release workflow
 refuses a release whose tag does not match all of them.
 
+## [0.1.2] - 2026-12-10
+
+### Added
+- Answer cache: a session's first question that matches an earlier grounded
+  answer, exactly after normalising or as a near-duplicate by embedding
+  similarity, is answered from Redis without calling the model. Every gate
+  (Turnstile, rate limits, bans, input guard, spend cap) still runs first. Hits
+  are logged with `cache_hit` and cost $0. The cache clears itself when a bot's
+  knowledge or settings change, expires within `RETENTION_DAYS`, and has
+  per-bot settings plus `GET /bots/{id}/cache` and `POST /bots/{id}/cache/clear`.
+- Mermaid diagrams in answers (flowchart, sequence, state), built only from the
+  knowledge base and checked by the grounding check and judge like any other
+  answer text. A per-bot "Diagrams in answers" switch (on by default). The chat
+  iframe loads mermaid 12.4.1 only when a diagram first appears, renders in
+  strict mode, rebuilds the SVG from an allow-list, and keeps the embed CSP
+  unchanged (no `unsafe-inline`, no `unsafe-eval`). Anything refused shows as
+  text. The dashboard Playground and trace render diagrams too.
+- Model prices update themselves: the worker downloads the latest genai-prices
+  catalog at start-up and daily, validates it strictly, and keeps the last good
+  catalog on any failure. Every model without a manual price uses it. The
+  pricing tab shows Auto / Manual override / Missing price, the last refresh,
+  "Refresh now", "Revert to auto", models in use, and model-name autocomplete.
+  New `auto_price_updates` setting (on by default).
+- Two-factor sign-in is optional: users without it can "Skip for now" at login
+  (re-checked on the server) and set it up or turn it off later from Your
+  account. Anyone enrolled is always asked for a code. It can be required per
+  user on the Users page or for everyone in Settings. Migration 0004 adds
+  `admins.totp_required`.
+
+### Changed
+- Knowledge files can be up to 1 GB (was 25 MB). Uploads stream to
+  `MEDIA_DIR/.staging` in 1 MB pieces, are hashed and checked there, then
+  renamed into place, so a big file costs disk space rather than RAM. The
+  dashboard sends one file per request and shows which file is uploading, and
+  nginx streams uploads to the API instead of buffering them. The worker holds
+  one file in memory while converting, so raise `WORKER_MEMORY` for files near
+  1 GB.
+- The widget bundle is an ES module (`<script type="module">`) with hashed
+  chunks served from `/static/widget/`.
+
 ## [0.1.1] - 2026-12-10
 
 ### Upgrade note

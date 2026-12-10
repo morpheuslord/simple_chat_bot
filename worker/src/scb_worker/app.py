@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import sys
+from datetime import timedelta
 from pathlib import Path
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -11,6 +12,8 @@ from scb_core.clock import Clock
 from scb_core.db import Database
 from scb_core.knowledge.embedding import KnowledgeEmbedder
 from scb_core.knowledge.jobs import IngestionQueue
+from scb_core.llm import PriceCatalogStore, PriceCatalogUpdater, PriceTable
+from scb_core.pipeline.cache import CacheGenerations
 from scb_core.redis_store import RedisStore
 from scb_core.settings import AppSettings
 
@@ -37,6 +40,9 @@ class WorkerSettings(BaseSettings):
     worker_threads: int = 4
     worker_recrawl_check_s: float = 300.0
     worker_retention_check_s: float = 3600.0
+    # How often to look whether the model price list is due, and how old it may get.
+    worker_price_check_s: float = 3600.0
+    worker_price_refresh_s: float = 86400.0
 
 
 class WorkerApplication:
@@ -58,17 +64,28 @@ class WorkerApplication:
         )
         queue = IngestionQueue(self._redis, self._database, self._clock)
         ingestor = SourceIngestor(
-            KnowledgeRepository(self._database),
+            # Knowledge changes start a new answer-cache generation for the bot.
+            KnowledgeRepository(self._database, listener=CacheGenerations(self._redis)),
             processor,
             KnowledgeEmbedder(),
             MediaStore(Path(settings.media_dir)),
         )
         cleaner = RetentionCleaner(self._database, self._clock, settings.retention_days)
+        catalogs = PriceCatalogStore(self._database)
+        prices = PriceCatalogUpdater(
+            catalogs,
+            PriceTable(self._database, self._clock, catalogs=catalogs),
+            self._clock,
+            interval=timedelta(seconds=tuning.worker_price_refresh_s),
+        )
         tasks = [
             ScheduledTask(
                 "recrawl", tuning.worker_recrawl_check_s, queue.enqueue_recrawl_due, self._redis
             ),
             ScheduledTask("retention", tuning.worker_retention_check_s, cleaner.run, self._redis),
+            ScheduledTask(
+                "price-catalog", tuning.worker_price_check_s, prices.refresh_if_due, self._redis
+            ),
         ]
         runner_settings = RunnerSettings(
             concurrency=tuning.worker_concurrency, job_timeout_s=tuning.worker_job_timeout_s

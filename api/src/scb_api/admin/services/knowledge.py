@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -36,6 +35,7 @@ from ..schemas.knowledge import (
     SourceSettings,
     UrlSourceCreate,
 )
+from ..security.uploads import ValidatedUpload
 from .bots import MediaFiles
 from .paging import OffsetPager
 
@@ -106,25 +106,25 @@ class SqlKnowledgeService:
         if await s.get(Bot, bot_id) is None:
             raise NotFound("Bot not found.")
 
-    async def add_files(self, bot_id: UUID, files: list[tuple[str, str, bytes]]) -> list[SourceOut]:
+    async def add_files(self, bot_id: UUID, files: list[ValidatedUpload]) -> list[SourceOut]:
         """Each file is stored as a `source_file` media row; the worker finds it by
         the source's `settings.media_id`, like every other stored file."""
         created: list[UUID] = []
         async with self._db.session() as s:
             await self._require_bot(s, bot_id)
-            for name, mime, data in files:
+            for upload in files:
                 source_id, media_id = uuid4(), uuid4()
                 relative = f"sources/{source_id}/original"
-                await self._files.write(relative, data)
+                await self._files.adopt(upload.path, relative)
                 s.add(
                     Media(
                         id=media_id,
                         bot_id=bot_id,
                         kind=MediaKind.SOURCE_FILE,
                         path=relative,
-                        mime=mime,
-                        bytes=len(data),
-                        sha256=hashlib.sha256(data).hexdigest(),
+                        mime=upload.mime,
+                        bytes=upload.size,
+                        sha256=upload.sha256,
                     )
                 )
                 s.add(
@@ -132,8 +132,8 @@ class SqlKnowledgeService:
                         id=source_id,
                         bot_id=bot_id,
                         kind=SourceKind.FILE,
-                        origin=f"upload:{name}",
-                        filename=name,
+                        origin=f"upload:{upload.filename}",
+                        filename=upload.filename,
                         settings={"media_id": str(media_id)},
                     )
                 )
@@ -197,10 +197,13 @@ class SqlKnowledgeService:
                         )
                     )
                 )
+            bot_id = row.bot_id
             await s.delete(row)  # chunks and images go with it (cascade)
             if media:
                 await s.execute(delete(Media).where(Media.id.in_([m[0] for m in media])))
             await s.commit()
+        # Its chunks are gone: rebuild the summary, which also retires cached answers.
+        await self._topics.refresh(bot_id)
         await self._files.remove_tree(f"sources/{source_id}")
         for _, path in media:
             await self._files.remove_tree(path)

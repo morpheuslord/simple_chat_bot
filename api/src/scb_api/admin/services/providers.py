@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import time
-from datetime import datetime
-from decimal import ROUND_HALF_UP, Decimal
-from typing import Any, ClassVar, Protocol
+from collections.abc import Sequence
+from datetime import datetime, timedelta
+from decimal import Decimal
+from typing import Any, ClassVar, Literal
 from uuid import UUID, uuid4
 
 from pydantic_ai import Agent
@@ -13,15 +14,27 @@ from pydantic_ai.usage import UsageLimits
 from scb_core.bots import BotRepository, ModelRef
 from scb_core.crypto import DecryptionError, SigningKeyRing
 from scb_core.db import Database
-from scb_core.db.enums import PriceSource, ProviderKind
-from scb_core.db.models import Bot, ModelPrice, Provider, SettingEntry, SigningKeyRecord
+from scb_core.db.enums import PriceSource, ProviderKind, UsageStage
+from scb_core.db.models import (
+    Bot,
+    ModelPrice,
+    Provider,
+    SettingEntry,
+    SigningKeyRecord,
+    StageUsage,
+)
 from scb_core.llm import (
     ModelCallLimits,
     ModelFactory,
     ModelPriceEntry,
     ModelUnavailable,
+    PriceCatalog,
+    PriceCatalogStore,
+    PriceCatalogUpdater,
+    PriceTable,
     ProviderCredentials,
     ProviderCredentialSealer,
+    TokenPrice,
 )
 from scb_core.pipeline import DailySpendLedger
 from scb_core.settings import AppSettings
@@ -32,8 +45,11 @@ from ..errors import Conflict, NotFound
 from ..ports import Clock, ProviderProbe
 from ..schemas.common import Page, PageParams
 from ..schemas.providers import (
+    CatalogModelOut,
     EnvironmentInfo,
     ImportDefaultsOut,
+    ModelInUseOut,
+    PriceCatalogOut,
     PriceOut,
     PriceUpsert,
     ProviderCreate,
@@ -212,18 +228,33 @@ class ModelProbe:
         return int((time.perf_counter() - started) * 1000)
 
 
-class DefaultPriceSource(Protocol):
-    """Where built-in prices come from (`PriceBook`: the data Pydantic AI uses for cost)."""
-
-    def catalog(self) -> list[ModelPriceEntry]: ...
-
-
 class SqlPriceService:
-    """The `model_prices` table."""
+    """The `model_prices` table, the genai-prices catalog behind it, and which
+    models in use have a price.
 
-    def __init__(self, database: Database, defaults: DefaultPriceSource) -> None:
+    Rows are written through core's `PriceTable`, the same code the worker's
+    scheduled refresh uses, so both keep one rule: a manual price is never
+    overwritten by catalog data.
+    """
+
+    USAGE_WINDOW: ClassVar[timedelta] = timedelta(days=30)
+    SUGGESTIONS: ClassVar[int] = 20
+
+    def __init__(
+        self,
+        database: Database,
+        table: PriceTable,
+        catalogs: PriceCatalogStore,
+        updater: PriceCatalogUpdater,
+        bots: BotRepository,
+        clock: Clock,
+    ) -> None:
         self._db = database
-        self._defaults = defaults
+        self._table = table
+        self._catalogs = catalogs
+        self._updater = updater
+        self._bots = bots
+        self._clock = clock
 
     @staticmethod
     def _out(row: ModelPrice) -> PriceOut:
@@ -252,48 +283,24 @@ class SqlPriceService:
             rows = await s.scalars(query)
             return OffsetPager.build([self._out(r) for r in rows], page)
 
-    async def _upsert(self, s: Any, body: PriceUpsert, source: PriceSource) -> ModelPrice:
-        values = {
-            "provider_kind": ProviderKind(body.provider_kind),
-            "model_name": body.model_name,
-            "input_per_mtok": body.input_per_mtok,
-            "output_per_mtok": body.output_per_mtok,
-            "cache_read_per_mtok": body.cache_read_per_mtok,
-            "cache_write_per_mtok": body.cache_write_per_mtok,
-            "source": source,
-        }
-        stmt = (
-            insert(ModelPrice)
-            .values(id=uuid4(), **values)
-            .on_conflict_do_update(index_elements=["provider_kind", "model_name"], set_=values)
-            .returning(ModelPrice)
-        )
-        row: ModelPrice = (await s.execute(stmt)).scalar_one()
-        return row
-
-    @staticmethod
-    def _upsert_body(entry: ModelPriceEntry) -> PriceUpsert:
-        """A catalog price as a table row; an unknown cache price is stored as 0 (unset)."""
-        price = entry.price
-
-        def money(value: Decimal | None) -> Decimal:
-            # The table keeps six decimal places (numeric(12,6)).
-            return (value or Decimal(0)).quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP)
-
-        return PriceUpsert(
-            provider_kind=entry.provider_kind.value,
-            model_name=entry.model_name[:200],
-            input_per_mtok=money(price.input_per_mtok),
-            output_per_mtok=money(price.output_per_mtok),
-            cache_read_per_mtok=money(price.cache_read_per_mtok),
-            cache_write_per_mtok=money(price.cache_write_per_mtok),
-        )
-
     async def upsert(self, body: PriceUpsert) -> PriceOut:
+        entry = ModelPriceEntry(
+            provider_kind=ProviderKind(body.provider_kind),
+            model_name=body.model_name,
+            price=TokenPrice(
+                input_per_mtok=body.input_per_mtok,
+                output_per_mtok=body.output_per_mtok,
+                cache_read_per_mtok=body.cache_read_per_mtok,
+                cache_write_per_mtok=body.cache_write_per_mtok,
+                source=PriceSource.MANUAL,
+            ),
+        )
         async with self._db.session() as s:
-            row = await self._upsert(s, body, PriceSource.MANUAL)
+            row = await PriceTable.upsert(s, entry)
+            assert row is not None  # a manual price always replaces what is there
             await s.commit()
-            return self._out(row)
+        self._table.invalidate()
+        return self._out(row)
 
     async def delete(self, price_id: UUID) -> None:
         async with self._db.session() as s:
@@ -302,33 +309,141 @@ class SqlPriceService:
                 raise NotFound("Price not found.")
             await s.delete(row)
             await s.commit()
+        self._table.invalidate()
+
+    async def revert(self, price_id: UUID) -> PriceOut:
+        """Drop a manual override: the row goes back to the catalog price."""
+        catalog = await self._table.catalog()
+        async with self._db.session() as s:
+            row = await s.get(ModelPrice, price_id, with_for_update=True)
+            if row is None:
+                raise NotFound("Price not found.")
+            price = catalog.price(row.provider_kind, row.model_name)
+            if price is None:
+                raise Conflict(
+                    "genai-prices has no price for this model, so it would have none. "
+                    "Keep the manual price or delete it."
+                )
+            entry = ModelPriceEntry(
+                provider_kind=row.provider_kind, model_name=row.model_name, price=price
+            )
+            for column, value in PriceTable.row_values(entry).items():
+                setattr(row, column, value)
+            await s.commit()
+            await s.refresh(row)
+        self._table.invalidate()
+        return self._out(row)
 
     async def import_defaults(self) -> ImportDefaultsOut:
-        added = updated = kept = 0
+        result = await self._table.import_catalog(await self._table.catalog())
+        return ImportDefaultsOut(**result.model_dump())
+
+    async def catalog_status(self) -> PriceCatalogOut:
+        status = await self._catalogs.status()
+        catalog = await self._table.catalog()
+        return PriceCatalogOut(
+            auto_update=await self._catalogs.auto_updates_enabled(),
+            origin="bundled" if catalog.is_bundled else "remote",
+            bundled_version=PriceCatalog.bundled_version(),
+            fetched_at=catalog.fetched_at,
+            models=len(catalog.entries()),
+            last_attempt_at=status.last_attempt_at,
+            last_success_at=status.last_success_at,
+            last_error=status.last_error,
+        )
+
+    async def refresh_catalog(self) -> PriceCatalogOut:
+        """Fetch the latest genai-prices data now (the worker does this daily)."""
+        await self._updater.refresh()
+        self._table.invalidate()
+        return await self.catalog_status()
+
+    async def catalog_models(
+        self, provider_kind: str | None, q: str | None
+    ) -> Sequence[CatalogModelOut]:
+        """Catalog models whose name contains `q`, for the price form's suggestions."""
+        needle = (q or "").strip().lower()
+        catalog = await self._table.catalog()
+        matches = [
+            e
+            for e in catalog.entries()
+            if (not provider_kind or e.provider_kind.value == provider_kind)
+            and needle in e.model_name.lower()
+        ]
+        matches.sort(key=lambda e: (len(e.model_name), e.model_name))
+        return [
+            CatalogModelOut(
+                provider_kind=e.provider_kind.value,
+                model_name=e.model_name,
+                input_per_mtok=e.price.input_per_mtok,
+                output_per_mtok=e.price.output_per_mtok,
+            )
+            for e in matches[: self.SUGGESTIONS]
+        ]
+
+    async def in_use(self) -> Sequence[ModelInUseOut]:
+        """Every model a bot is set to use or recent traffic ran, with its price source."""
+        used: dict[tuple[str, str], list[str]] = {}
+        since = self._clock.now() - self.USAGE_WINDOW
         async with self._db.session() as s:
-            existing = {
-                (r.provider_kind.value, r.model_name): r.source
+            kinds = {p.id: p.kind.value for p in await s.scalars(select(Provider))}
+            rows = {
+                (r.provider_kind.value, r.model_name): r.id
                 for r in await s.scalars(select(ModelPrice))
             }
-            for entry in self._defaults.catalog():
-                price = self._upsert_body(entry)
-                source = existing.get((price.provider_kind, price.model_name))
-                if source is PriceSource.MANUAL:
-                    kept += 1
-                    continue
-                await self._upsert(s, price, PriceSource.DEFAULT)
-                if source is None:
-                    added += 1
-                else:
-                    updated += 1
-            await s.commit()
-        return ImportDefaultsOut(added=added, updated=updated, kept_manual=kept)
+            recent = await s.execute(
+                select(StageUsage.provider_kind, StageUsage.model_name)
+                .where(
+                    StageUsage.created_at >= since,
+                    StageUsage.stage != UsageStage.EMBED_QUERY,
+                )
+                .distinct()
+            )
+            for kind, model in recent.all():
+                used.setdefault((kind, model), [])
+        for bot in await self._bots.list():
+            models = bot.config.models
+            for ref in (models.answer, models.judge, models.fallback) if models else ():
+                if ref is not None and ref.provider_id in kinds:
+                    names = used.setdefault((kinds[ref.provider_id], ref.model_name), [])
+                    if bot.name not in names:
+                        names.append(bot.name)
+        book = await self._table.book()
+        out = []
+        for (kind, model), bots in sorted(used.items()):
+            price = book.price(kind, model)
+            state: Literal["auto", "manual", "missing"] = (
+                "missing"
+                if price is None
+                else "manual"
+                if price.source is PriceSource.MANUAL
+                else "auto"
+            )
+            out.append(
+                ModelInUseOut(
+                    provider_kind=kind,
+                    model_name=model,
+                    state=state,
+                    price_id=rows.get((kind, model)),
+                    input_per_mtok=price.input_per_mtok if price else None,
+                    output_per_mtok=price.output_per_mtok if price else None,
+                    bots=bots,
+                )
+            )
+        return out
 
 
 class SqlSettingsService:
     """Install-wide settings in the `settings` table, plus read-only environment facts."""
 
-    KEYS = ("gateway_policy", "answer_mode", "test_spend_cap_usd", "defaults")
+    KEYS = (
+        "gateway_policy",
+        "answer_mode",
+        "test_spend_cap_usd",
+        "defaults",
+        "require_totp",
+        PriceCatalogStore.AUTO_UPDATE_KEY,
+    )
 
     def __init__(
         self,
@@ -368,6 +483,8 @@ class SqlSettingsService:
                 str(rows.get("test_spend_cap_usd", DailySpendLedger.DEFAULT_TEST_CAP_USD))
             ),
             defaults=SettingsDefaults.model_validate(rows.get("defaults", {})),
+            require_totp=rows.get("require_totp") is True,
+            auto_price_updates=rows.get(PriceCatalogStore.AUTO_UPDATE_KEY) is not False,
             environment=self._environment(),
         )
 
@@ -385,6 +502,10 @@ class SqlSettingsService:
             values["test_spend_cap_usd"] = format(body.test_spend_cap_usd, "f")
         if body.defaults is not None:
             values["defaults"] = body.defaults.model_dump(mode="json")
+        if body.require_totp is not None:
+            values["require_totp"] = body.require_totp
+        if body.auto_price_updates is not None:
+            values[PriceCatalogStore.AUTO_UPDATE_KEY] = body.auto_price_updates
         async with self._db.session() as s:
             for key, value in values.items():
                 stmt = insert(SettingEntry).values(key=key, value=value)
@@ -393,6 +514,12 @@ class SqlSettingsService:
                 )
             await s.commit()
         return await self.get()
+
+    async def totp_required_for_all(self) -> bool:
+        async with self._db.session() as s:
+            row = await s.get(SettingEntry, "require_totp")
+        # Only a stored `true` turns it on; a missing or odd value means off.
+        return row is not None and row.value is True
 
     async def rotate_signing_keys(self) -> RotateOut:
         """Retire the active key; the ring then creates a fresh one on first use."""

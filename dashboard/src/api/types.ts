@@ -48,13 +48,18 @@ export type Admin = {
   /** Effective access; the server always lists every area. */
   permissions: Permissions;
   totp_enrolled: boolean;
+  /** This user's own "two-factor required" flag. */
+  totp_required: boolean;
+  /** Must use two-factor: their own flag or the install-wide switch. */
+  totp_enforced: boolean;
   created_at: string;
 };
 /** `permissions` is required for the custom role and refused for the others. */
-export type AdminCreate = { email: string; password: string; role: Role; permissions?: Partial<Permissions> };
+export type AdminCreate = { email: string; password: string; role: Role; permissions?: Partial<Permissions>; totp_required?: boolean };
 /** Any change of role, access, password or `is_active: false` signs that user out everywhere. */
-export type AdminUpdate = { is_active?: boolean; password?: string; role?: Role; permissions?: Partial<Permissions> };
-export type LoginResponse = { status: "totp_required" | "totp_setup_required"; insecure_transport?: boolean };
+export type AdminUpdate = { is_active?: boolean; password?: string; role?: Role; permissions?: Partial<Permissions>; totp_required?: boolean };
+/** totp_setup_offered: the user may set up two-factor or skip it; totp_setup_required: no skipping. */
+export type LoginResponse = { status: "totp_required" | "totp_setup_required" | "totp_setup_offered"; insecure_transport?: boolean };
 export type SessionResponse = { admin: Admin; csrf_token: string; insecure_transport?: boolean };
 export type TotpSetup = { secret: string; otpauth_uri: string };
 
@@ -86,6 +91,8 @@ export type BotConfig = {
   persona: string;
   purpose: string;
   instructions: string;
+  /** Answers may include small Mermaid diagrams; missing on bots saved before 0.1.2. */
+  diagrams?: boolean;
   restricted_topics: string[];
   restricted_patterns: string[];
   look: BotLook;
@@ -110,7 +117,30 @@ export type BotConfig = {
   };
   score_weights: Record<string, number>;
   extra_injection_patterns: string[];
+  /** The answer cache; missing on bots saved before 0.1.2 (the server fills the defaults). */
+  cache?: BotCacheSettings;
 };
+
+/** Repeated first questions answered without a model call (core BotCache). */
+export interface BotCacheSettings {
+  enabled: boolean;
+  similarity_threshold: number;
+  ttl_hours: number;
+  max_entries: number;
+}
+
+/** GET /bots/{id}/cache: counts for the bot's current cache. */
+export interface BotCacheStats {
+  enabled: boolean;
+  entries: number;
+  hits: number;
+  misses: number;
+  hit_rate: number | null;
+  last_cleared_at: string | null;
+  ttl_hours: number;
+  max_entries: number;
+  top: { question: string; hits: number; created_at: string }[];
+}
 export type Bot = { id: UUID; public_id: string; name: string; enabled: boolean; allowed_origins: string[]; config: BotConfig };
 export type BotEmbed = { public_id: string; loader_snippet: string; iframe_snippet: string; embed_url: string };
 
@@ -231,6 +261,28 @@ export type Price = {
   cache_write_per_mtok: string;
   source: "default" | "manual";
 };
+/** The genai-prices catalog in use and how its last refresh went. */
+export type PriceCatalog = {
+  auto_update: boolean;
+  origin: "bundled" | "remote";
+  bundled_version: string;
+  fetched_at: string | null;
+  models: number;
+  last_attempt_at: string | null;
+  last_success_at: string | null;
+  last_error: string | null;
+};
+/** A model a bot uses or recent traffic ran: `auto` from the catalog, `manual` typed in, `missing` unknown. */
+export type ModelInUse = {
+  provider_kind: string;
+  model_name: string;
+  state: "auto" | "manual" | "missing";
+  price_id: UUID | null;
+  input_per_mtok: string | null;
+  output_per_mtok: string | null;
+  bots: string[];
+};
+export type CatalogModel = { provider_kind: ProviderKind; model_name: string; input_per_mtok: string; output_per_mtok: string };
 
 export type Settings = {
   gateway_policy: {
@@ -245,7 +297,10 @@ export type Settings = {
   };
   answer_mode: "single_pass" | "two_pass";
   test_spend_cap_usd: string;
+  auto_price_updates?: boolean;
   defaults: { limits: BotConfig["limits"] };
+  /** Every dashboard user must set up two-factor. */
+  require_totp: boolean;
   environment: {
     chat_domain: string;
     retention_days: number;

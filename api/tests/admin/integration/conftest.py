@@ -8,11 +8,11 @@ and TEST_REDIS_URL=redis://localhost:56379/7.
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 from uuid import UUID
 
+import httpx
 import pytest
 import pytest_asyncio  # noqa: F401  (keeps the async fixtures honest)
 from pydantic_ai import Embedder
@@ -25,10 +25,10 @@ from scb_core.bots import BotView
 from scb_core.clock import FrozenClock
 from scb_core.crypto import KeyDerivation, SecretBox
 from scb_core.db import Database
-from scb_core.db.enums import AdminRole, ProviderKind
+from scb_core.db.enums import AdminRole
 from scb_core.knowledge.embedding import KnowledgeEmbedder
 from scb_core.knowledge.jobs import IngestionQueue
-from scb_core.llm import ModelPriceEntry, ProviderStore, TokenPrice
+from scb_core.llm import PriceCatalog, PriceCatalogFetcher, PriceCatalogStore, ProviderStore
 from scb_core.pipeline.assembly import AnswerPipelineAssembly
 from scb_core.redis_store import RedisStore
 from scb_core.settings import AppSettings
@@ -55,18 +55,38 @@ class RecordingQueue(IngestionQueue):
         self.enqueued.append(source_id)
 
 
-class FixedPrices:
-    """A two-model stand-in for the genai-prices catalog."""
+class FixedPrices(PriceCatalogStore):
+    """A two-model stand-in for the stored genai-prices catalog."""
 
-    def catalog(self) -> list[ModelPriceEntry]:
-        return [
-            ModelPriceEntry(
-                provider_kind=ProviderKind.OPENAI,
-                model_name=name,
-                price=TokenPrice(input_per_mtok=Decimal(inp), output_per_mtok=Decimal(out)),
-            )
-            for name, inp, out in (("gpt-x", "1", "2"), ("gpt-y", "3", "4"))
-        ]
+    RAW: ClassVar[list[dict[str, Any]]] = [
+        {
+            "id": "openai",
+            "name": "OpenAI",
+            "api_pattern": "https://api\\.openai\\.com",
+            "models": [
+                {
+                    "id": name,
+                    "match": {"equals": name},
+                    "prices": {"input_mtok": i, "output_mtok": o},
+                }
+                for name, i, o in (("gpt-x", 1, 2), ("gpt-y", 3, 4))
+            ],
+        }
+    ]
+
+    async def current(self) -> PriceCatalog:
+        return PriceCatalog.from_providers(self.RAW)
+
+
+class NoNetworkFetcher(PriceCatalogFetcher):
+    """Runs "Refresh now" offline: every download fails like on an air-gapped box."""
+
+    def __init__(self) -> None:
+        super().__init__(httpx.MockTransport(self._refuse))
+
+    @staticmethod
+    def _refuse(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("offline", request=request)
 
 
 class ModelScript:
@@ -96,6 +116,9 @@ class RealHarness(Harness):
         media_dir: Path,
     ) -> None:
         self.settings = settings.model_copy(update={"media_dir": media_dir})
+        # The fixture owns this folder; close() must leave it alone.
+        self.media_dir = media_dir
+        self.owns_media_dir = False
         self.database = database
         self.clock = clock  # type: ignore[assignment]
         self.embedding_model = HashEmbeddingModel()
@@ -114,9 +137,10 @@ class RealHarness(Harness):
                 factory=SingleModelFactory(
                     ProviderStore(database, self.seeder.sealer), self.script.model.model
                 ),
+                price_catalogs=FixedPrices(database),
             ),
             ingestion_queue=self.queue,
-            default_prices=FixedPrices(),
+            price_fetcher=NoNetworkFetcher(),
         )
         self.runtime = AdminRuntime(self.settings, database, redis_store, clock, self.integrations)
         self.services = self.runtime.services()
@@ -145,10 +169,11 @@ class RealHarness(Harness):
         *,
         totp: bool = True,
         role: AdminRole = AdminRole.OWNER,
-        permissions: dict[str, str] | None = None,
+        permissions: dict[str, Any] | None = None,
+        totp_required: bool = False,
     ) -> Any:
         rec = await self.directory.create(
-            email, self.hasher.hash(password), role, permissions or {}
+            email, self.hasher.hash(password), role, permissions or {}, totp_required
         )
         if totp:
             sealed = self.sealer.seal(

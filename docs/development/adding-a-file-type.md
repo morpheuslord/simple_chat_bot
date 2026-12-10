@@ -22,6 +22,6 @@ flowchart TD
 
 ## Size and safety
 
-- Keep the 25 MB limit unless there is a reason to raise it.
+- Keep the 1 GB upload limit. Validation must stream from the staged file (see `UploadValidator` in `api/src/scb_api/admin/security/uploads.py`): read the first few KB for signatures and never load the whole file into memory.
 - Respect worker memory limits. A converter that loads a whole file into memory needs a guard.
 - Run everything offline: models are baked into the image at build time (`scb-worker download-models`).

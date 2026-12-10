@@ -38,6 +38,7 @@ function Home() {
 function Shell() {
   const { admin, access, can, insecure, notice, dismissNotice, signOut } = useAuth();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [hideTotpNudge, setHideTotpNudge] = useState(false);
   const groups = NAV.map((g) => ({ ...g, items: g.items.filter((i) => can(i.area, "view")) })).filter((g) => g.items.length > 0);
   return (
     <div className="shell">
@@ -101,6 +102,19 @@ function Shell() {
               <div className="row between">
                 <span>{notice}</span>
                 <button type="button" className="small ghost" onClick={dismissNotice}>Dismiss</button>
+              </div>
+            </Banner>
+          )}
+          {admin && !admin.totp_enrolled && admin.totp_enforced && (
+            <Banner tone="bad">
+              Two-factor sign-in is required for your account. <Link to="/account">Set it up now</Link>; you cannot skip it at your next sign-in.
+            </Banner>
+          )}
+          {admin && !admin.totp_enrolled && !admin.totp_enforced && !hideTotpNudge && (
+            <Banner tone="warn">
+              <div className="row between">
+                <span>Two-factor sign-in is off for your account. <Link to="/account">Set it up</Link> to protect it if your password leaks.</span>
+                <button type="button" className="small ghost" onClick={() => setHideTotpNudge(true)}>Dismiss</button>
               </div>
             </Banner>
           )}

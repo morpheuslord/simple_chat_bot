@@ -407,6 +407,15 @@ progress::-moz-progress-bar { background: var(--accent); border-radius: 3px; }
 .passage.cited { border-left-color: var(--ok); }
 .thumb-figure { margin: 0; }
 .reply-text { max-width: 72ch; }
+/* Reply diagrams, drawn by the widget's renderer (see components/ReplyText.tsx). */
+.reply-text .scb-diagram { margin: 8px 0; white-space: normal; }
+.reply-text .scb-diagram[data-state="pending"] .scb-code { display: none; }
+.reply-text .scb-diagram[data-state="pending"]::before { content: "Drawing diagram…"; color: var(--muted); }
+.reply-text .scb-diagram-view { overflow-x: auto; max-width: 100%; }
+.reply-text .scb-diagram-view svg { display: block; max-width: none; height: auto; }
+.reply-text .scb-code { white-space: pre; word-break: normal; font-size: 12.5px; }
+.reply-text .scb-diagram-source summary { width: fit-content; color: var(--accent-strong); cursor: pointer; font-size: 12.5px; }
+.scb-diagram-stage { position: absolute; top: 0; left: -10000px; width: 1200px; visibility: hidden; pointer-events: none; font-size: 13px; }
 .trace-query { margin-bottom: 4px; }
 .thumb { width: 96px; height: 72px; object-fit: cover; border-radius: var(--radius-sm); border: 1px solid var(--line); background: var(--sunken); }
 

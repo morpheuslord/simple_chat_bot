@@ -130,6 +130,40 @@ class ImportDefaultsOut(ApiModel):
     kept_manual: int
 
 
+class PriceCatalogOut(ApiModel):
+    """The genai-prices catalog in use and how its last refresh went."""
+
+    auto_update: bool
+    origin: Literal["bundled", "remote"]
+    bundled_version: str
+    fetched_at: datetime | None
+    models: int
+    last_attempt_at: datetime | None
+    last_success_at: datetime | None
+    last_error: str | None
+
+
+class ModelInUseOut(ApiModel):
+    """A model a bot uses or recent traffic ran, and where its price comes from.
+
+    `auto` is the catalog, `manual` a typed-in row, `missing` nobody knows it."""
+
+    provider_kind: str
+    model_name: str
+    state: Literal["auto", "manual", "missing"]
+    price_id: UUID | None
+    input_per_mtok: MoneyOut | None
+    output_per_mtok: MoneyOut | None
+    bots: list[str]
+
+
+class CatalogModelOut(ApiModel):
+    provider_kind: ProviderKind
+    model_name: str
+    input_per_mtok: MoneyOut
+    output_per_mtok: MoneyOut
+
+
 class GatewayPolicy(ApiModel):
     score_half_life_minutes: Annotated[int, Field(ge=1, le=10080)] = 60
     warn_at: Annotated[int, Field(ge=1, le=1000)] = 10
@@ -163,6 +197,8 @@ class SettingsOut(ApiModel):
     answer_mode: Literal["single_pass", "two_pass"]
     test_spend_cap_usd: MoneyOut
     defaults: SettingsDefaults
+    require_totp: bool = False  # every dashboard user must set up two-factor
+    auto_price_updates: bool = True  # the worker refreshes model prices daily
     environment: EnvironmentInfo
 
 
@@ -171,6 +207,8 @@ class SettingsPatch(ApiModel):
     answer_mode: Literal["single_pass", "two_pass"] | None = None
     test_spend_cap_usd: MoneyIn | None = None
     defaults: SettingsDefaults | None = None
+    require_totp: bool | None = None
+    auto_price_updates: bool | None = None
 
 
 class RotateOut(ApiModel):

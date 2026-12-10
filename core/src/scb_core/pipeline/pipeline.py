@@ -13,12 +13,14 @@ from scb_core.llm.factory import BuiltModel, ModelCallLimits, ModelFactory, Mode
 from scb_core.llm.prices import PriceTable
 from scb_core.llm.usage import StageUsageRecord, UsageRecorder
 from scb_core.pipeline.agents import CallBudget, CallFailure
+from scb_core.pipeline.cache import AnswerCache, CachedAnswer, CacheLookup
 from scb_core.pipeline.grounding import GroundingCheck
 from scb_core.pipeline.guard import GuardVerdict, InputGuard
 from scb_core.pipeline.history import ConversationHistory
 from scb_core.pipeline.judge import JudgeAgent, JudgeContext
 from scb_core.pipeline.models import (
     AnswerTrace,
+    CacheHit,
     ChatReply,
     ChatTurn,
     GroundingReport,
@@ -64,6 +66,9 @@ class _Run:
     grounding: GroundingReport | None = None
     judge: JudgeTrace | None = None
     notes: list[str] = field(default_factory=list)
+    cache: CacheLookup | None = None
+    cache_hit: CacheHit | None = None
+    query_vector: list[float] | None = None
 
     @property
     def bot(self) -> BotView:
@@ -82,6 +87,12 @@ class AnswerPipeline:
     through the cheap grounding check, and only a flagged one costs a second
     call to the judge. Every other label sends the bot's configured message.
     Nothing here raises for provider trouble: it becomes the unavailable reply.
+
+    With an answer cache, a session's first message is looked up after every
+    gate and before the answer call: an exact match before retrieval, a
+    near-duplicate right after it (reusing retrieval's question vector). A hit
+    skips the model calls; a grounded answer the judge never had to see is
+    stored for next time.
     """
 
     def __init__(
@@ -97,6 +108,7 @@ class AnswerPipeline:
         spend: SpendLedger | None = None,
         settings: PipelineSettings | None = None,
         prices: PriceTable | None = None,
+        cache: AnswerCache | None = None,
     ) -> None:
         self._guard = guard
         self._retriever = retriever
@@ -109,6 +121,7 @@ class AnswerPipeline:
         self._spend = spend
         self._settings = settings or PipelineSettings()
         self._prices = prices
+        self._cache = cache
 
     async def respond(self, turn: ChatTurn) -> ChatReply:
         run = _Run(turn=turn)
@@ -131,6 +144,9 @@ class AnswerPipeline:
         refs = self._model_refs(run)
         if refs is None:
             return self._unavailable(run, "no answer model configured")
+        run.cache = await self._open_cache(run)
+        if run.cache is not None and (hit := await run.cache.exact()) is not None:
+            return self._from_cache(run, hit)
         if self._prices is not None:
             self._recorder.update_prices(await self._prices.book())
         answer_ref, fallback_ref, _ = refs
@@ -150,6 +166,10 @@ class AnswerPipeline:
         except Exception as exc:  # database or embedding trouble
             logger.warning("retrieval failed: %s", type(exc).__name__)
             return self._unavailable(run, "retrieval failed")
+        if run.cache is not None:
+            hit = await run.cache.similar(run.query_vector, self._embed_model(run))
+            if hit is not None:
+                return self._from_cache(run, hit)
 
         outcome = await self._reply_agent.answer(
             built, ctx, run.text, limits, self._settings.answer_budget, run.is_test
@@ -166,7 +186,10 @@ class AnswerPipeline:
         if label is not ReplyLabel.ANSWERED:
             # The model's own text is dropped; the configured message is sent.
             return self._router.canned(label, bot, pleasantry=self._guard.pleasantry_kind(run.text))
-        return await self._check(run, outcome, limits)
+        routed = await self._check(run, outcome, limits)
+        if run.cache is not None and self._cacheable(run, routed):
+            await run.cache.store(routed, run.query_vector, self._embed_model(run))
+        return routed
 
     async def _check(
         self, run: _Run, outcome: AnswerOutcome, limits: ModelCallLimits
@@ -201,6 +224,7 @@ class AnswerPipeline:
         ctx = JudgeContext(
             bot=bot,
             sentences=[s.text for s in report.sentences],
+            diagram_sentences=[s.index for s in report.sentences if s.diagram],
             passages=outcome.cited,
             flags=self._flags(report),
         )
@@ -226,7 +250,38 @@ class AnswerPipeline:
         if not any(not s.skipped for s in kept):
             return self._router.canned(ReplyLabel.NOT_IN_KNOWLEDGE, bot, visitor_caused=False)
         run.notes.append(f"dropped {len(problems)} unsupported sentence(s)")
-        return self._router.answered(" ".join(s.text for s in kept), outcome.image_ids)
+        kept_text = self._grounding.without(outcome.reply.answer, problems)
+        return self._router.answered(kept_text, outcome.image_ids)
+
+    # ------------------------------------------------------------ cache
+
+    async def _open_cache(self, run: _Run) -> CacheLookup | None:
+        """Only real visitors' first messages use the cache: a follow-up
+        depends on the conversation, and the playground tests the models."""
+        if self._cache is None or run.is_test or run.turn.history:
+            return None
+        return await self._cache.open(run.bot, run.text)
+
+    def _from_cache(self, run: _Run, cached: CachedAnswer) -> RoutedReply:
+        run.cache_hit = cached.hit
+        run.notes.append(f"answered from the cache ({cached.hit.match.value} match)")
+        run.usage.append(self._recorder.no_model(UsageStage.ANSWER, run.is_test))
+        return cached.reply
+
+    @staticmethod
+    def _cacheable(run: _Run, routed: RoutedReply) -> bool:
+        """An answer the grounding check passed on its own; anything the judge
+        had to look at, or trimmed, is never reused."""
+        return (
+            routed.label is ReplyLabel.ANSWERED
+            and run.grounding is not None
+            and not run.grounding.flagged
+            and run.judge is None
+        )
+
+    @staticmethod
+    def _embed_model(run: _Run) -> str:
+        return run.retrieval.embed_model if run.retrieval is not None else ""
 
     # ------------------------------------------------------------ helpers
 
@@ -249,6 +304,7 @@ class AnswerPipeline:
         previous = next((t for role, t in reversed(transcript) if role == "visitor"), "")
         query = f"{previous}\n{run.text}" if previous else run.text
         retrieval = await self._retriever.retrieve(bot.id, query, self._settings.top_k)
+        run.query_vector = retrieval.query_embedding
         run.usage.append(
             self._recorder.local(
                 UsageStage.EMBED_QUERY, retrieval.embed_model, retrieval.latency_ms, run.is_test
@@ -296,6 +352,7 @@ class AnswerPipeline:
             events=routed.events,
             usage=run.usage,
             trace=trace,
+            cache=run.cache_hit,
         )
 
     @staticmethod

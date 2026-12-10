@@ -1,6 +1,7 @@
 import type { KImage, ReplyLabel, RunResult, StageUsage } from "../api/types";
 import { Format } from "../lib/format";
 import { Badge, type Tone } from "./ui";
+import { ReplyText } from "./ReplyText";
 
 export function labelTone(label: ReplyLabel | null | undefined): Tone {
   switch (label) {
@@ -20,8 +21,17 @@ export function labelTone(label: ReplyLabel | null | undefined): Tone {
   }
 }
 
-export function LabelBadge({ label }: { label: ReplyLabel | null | undefined }) {
-  return label ? <Badge tone={labelTone(label)}>{label}</Badge> : <span className="muted">{Format.dash}</span>;
+/** The reply label; with a request's `details`, also says when the answer came from the cache. */
+export function LabelBadge({ label, details }: { label: ReplyLabel | null | undefined; details?: Record<string, unknown> }) {
+  if (!label) return <span className="muted">{Format.dash}</span>;
+  const cached = details?.cache_hit === true;
+  const match = typeof details?.cache_match === "string" ? details.cache_match : "";
+  return (
+    <>
+      <Badge tone={labelTone(label)}>{label}</Badge>
+      {cached && <> <Badge tone="info">{match ? `cached (${match})` : "cached"}</Badge></>}
+    </>
+  );
 }
 
 /** Per-stage usage with a totals row. Totals come from the server when given, else are summed here. */
@@ -114,7 +124,7 @@ export function TraceView({ result, imageUrl }: { result: RunResult; imageUrl: (
       </div>
       <div>
         <h3>Reply</h3>
-        <div className="pre-wrap reply-text">{result.reply}</div>
+        <ReplyText text={result.reply} />
       </div>
       <ImageStrip images={result.images} imageUrl={imageUrl} />
       <div>

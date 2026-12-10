@@ -1,6 +1,7 @@
 """Bots: configuration models, storage, and the embedding origin policy."""
 
 from scb_core.bots.config import (
+    BotCache,
     BotColors,
     BotConfig,
     BotLimits,
@@ -22,6 +23,7 @@ from scb_core.bots.repository import BotNotFound, BotRepository
 from scb_core.bots.view import BotName, BotView
 
 __all__ = [
+    "BotCache",
     "BotColors",
     "BotConfig",
     "BotLimits",

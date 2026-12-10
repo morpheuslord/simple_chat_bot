@@ -52,6 +52,8 @@ Read by the worker process itself (`scb_worker.app.WorkerSettings`), not by the 
 | `WORKER_THREADS` | `4` | Threads Docling uses for layout, tables and OCR. Compose's own `WORKER_THREADS` variable sets `OMP_NUM_THREADS` instead, and is not forwarded under this name. |
 | `WORKER_RECRAWL_CHECK_S` | `300` | How often the worker looks for URL and crawl sources whose `recrawl_every_hours` has passed. |
 | `WORKER_RETENTION_CHECK_S` | `3600` | How often the retention cleanup runs. |
+| `WORKER_PRICE_CHECK_S` | `3600` | How often the worker checks whether the model price list is due for a refresh. |
+| `WORKER_PRICE_REFRESH_S` | `86400` | How old the downloaded price list may get before the worker fetches a new one. Turn automatic price updates off in the dashboard (Providers & pricing), not here. |
 
 The worker image also sets `DOCLING_ARTIFACTS_PATH=/opt/models/docling`, `HF_HOME=/opt/models/huggingface` and `HF_HUB_OFFLINE=1`, so it runs offline. `scb-worker download-models` (used while the image is built) reads `SCB_MODELS_DIR` as the default for `--target`.
 

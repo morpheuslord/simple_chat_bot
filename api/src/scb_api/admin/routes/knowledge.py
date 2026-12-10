@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import AsyncExitStack
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -122,8 +123,12 @@ class KnowledgeRoutes(RouteGroup):
     ) -> SourceList:
         if not 1 <= len(files) <= MAX_FILES_PER_REQUEST:
             raise BadRequest(f"Send between 1 and {MAX_FILES_PER_REQUEST} files.")
-        checked = [await self._uploads.read(f, KNOWLEDGE_POLICY) for f in files]
-        sources = await self._k.add_files(bot_id, [(u.filename, u.mime, u.data) for u in checked])
+        async with AsyncExitStack() as staged:
+            checked = [
+                await staged.enter_async_context(self._uploads.stage(f, KNOWLEDGE_POLICY))
+                for f in files
+            ]
+            sources = await self._k.add_files(bot_id, checked)
         await self._audit.record(request, "source.add_files", bot_id=bot_id, count=len(sources))
         return SourceList(items=sources)
 

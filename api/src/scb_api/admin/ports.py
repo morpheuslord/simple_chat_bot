@@ -6,13 +6,14 @@ Handlers only see these Protocols, so tests inject fakes.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Protocol
 from uuid import UUID
 
 from scb_core.db.enums import AdminRole
+from scb_core.pipeline.cache import CacheStats
 
 from .schemas.bots import BotCreate, BotOut, EmbedOut, MediaOut
 from .schemas.common import Page, PageParams
@@ -45,8 +46,11 @@ from .schemas.lab import (
     TokenAveragesOut,
 )
 from .schemas.providers import (
+    CatalogModelOut,
     ImportDefaultsOut,
+    ModelInUseOut,
     OverviewOut,
+    PriceCatalogOut,
     PriceOut,
     PriceUpsert,
     ProviderCreate,
@@ -66,6 +70,7 @@ from .schemas.security import (
     RequestRow,
     ScoreHistoryOut,
 )
+from .security.uploads import ValidatedUpload
 
 
 class Clock(Protocol):
@@ -91,6 +96,7 @@ class AdminRecord:
     created_at: datetime
     role: AdminRole
     permissions: dict[str, Any]  # stored {area: level}; read through AccessPolicy
+    totp_required: bool = False  # this user's own flag; see TotpPolicy for the full rule
 
 
 @dataclass
@@ -110,10 +116,16 @@ class AdminDirectory(Protocol):
     async def count(self) -> int: ...
     async def count_active(self) -> int: ...
     async def create(
-        self, email: str, password_hash: str, role: AdminRole, permissions: Mapping[str, str]
+        self,
+        email: str,
+        password_hash: str,
+        role: AdminRole,
+        permissions: Mapping[str, str],
+        totp_required: bool = False,
     ) -> AdminRecord: ...
     async def set_password_hash(self, admin_id: UUID, password_hash: str) -> None: ...
     async def set_totp_secret(self, admin_id: UUID, sealed: bytes | None) -> None: ...
+    async def set_totp_required(self, admin_id: UUID, required: bool) -> None: ...
     async def set_active(self, admin_id: UUID, active: bool) -> None: ...
     async def set_access(
         self, admin_id: UUID, role: AdminRole, permissions: Mapping[str, str]
@@ -187,12 +199,15 @@ class BotService(Protocol):
     async def embed(self, bot_id: UUID) -> EmbedOut: ...
     async def save_media(self, bot_id: UUID, kind: str, mime: str, data: bytes) -> MediaOut: ...
     async def read_media(self, media_id: UUID) -> tuple[bytes, str]: ...
+    async def cache_stats(self, bot_id: UUID) -> CacheStats: ...
+    async def clear_cache(self, bot_id: UUID) -> CacheStats: ...
 
 
 class KnowledgeService(Protocol):
     async def list_sources(self, bot_id: UUID, page: PageParams) -> Page[SourceOut]: ...
-    async def add_files(self, bot_id: UUID, files: list[tuple[str, str, bytes]]) -> list[SourceOut]:
-        """Files as (original name, detected mime, bytes)."""
+    async def add_files(self, bot_id: UUID, files: list[ValidatedUpload]) -> list[SourceOut]:
+        """Checked uploads, still staged on the media disk. The service moves each
+        one into place; whatever it leaves behind is removed afterwards."""
         ...
 
     async def add_url(self, bot_id: UUID, body: UrlSourceCreate) -> SourceOut: ...
@@ -289,12 +304,22 @@ class PriceService(Protocol):
     async def upsert(self, body: PriceUpsert) -> PriceOut: ...
     async def delete(self, price_id: UUID) -> None: ...
     async def import_defaults(self) -> ImportDefaultsOut: ...
+    async def revert(self, price_id: UUID) -> PriceOut: ...
+    async def catalog_status(self) -> PriceCatalogOut: ...
+    async def refresh_catalog(self) -> PriceCatalogOut: ...
+    async def catalog_models(
+        self, provider_kind: str | None, q: str | None
+    ) -> Sequence[CatalogModelOut]: ...
+    async def in_use(self) -> Sequence[ModelInUseOut]: ...
 
 
 class SettingsService(Protocol):
     async def get(self) -> SettingsOut: ...
     async def patch(self, body: SettingsPatch) -> SettingsOut: ...
     async def rotate_signing_keys(self) -> RotateOut: ...
+    async def totp_required_for_all(self) -> bool:
+        """The install-wide "require two-factor for every user" switch (read at every login)."""
+        ...
 
 
 class OverviewService(Protocol):

@@ -54,9 +54,13 @@ class Passage(BaseModel):
 
 
 class RetrievalResult(BaseModel):
+    """`query_embedding` is the question's vector (None when embedding failed);
+    the answer cache reuses it, so a near-duplicate check costs no extra embedding."""
+
     passages: list[Passage] = Field(default_factory=list)
     embed_model: str = ""
     latency_ms: int = 0
+    query_embedding: list[float] | None = Field(default=None, exclude=True, repr=False)
 
 
 class Retriever(Protocol):
@@ -181,6 +185,8 @@ class SentenceCheck(BaseModel):
     overlap: float = 0.0
     missing_facts: list[str] = Field(default_factory=list)
     supported: bool = True
+    # True when `text` holds the labels of a diagram block rather than a sentence.
+    diagram: bool = False
 
 
 class GroundingReport(BaseModel):
@@ -224,6 +230,18 @@ class PipelineTrace(BaseModel):
     notes: list[str] = Field(default_factory=list)
 
 
+class CacheMatch(StrEnum):
+    EXACT = "exact"
+    SEMANTIC = "semantic"
+
+
+class CacheHit(BaseModel):
+    """How a reply came from the answer cache instead of a model call."""
+
+    match: CacheMatch
+    similarity: float = Field(ge=-1.0, le=1.0)
+
+
 class ChatReply(BaseModel):
     text: str
     label: ReplyLabel
@@ -231,6 +249,7 @@ class ChatReply(BaseModel):
     events: list[ScoringEvent] = Field(default_factory=list)
     usage: list[StageUsageRecord] = Field(default_factory=list)
     trace: PipelineTrace | None = None
+    cache: CacheHit | None = None
 
 
 class Responder(Protocol):

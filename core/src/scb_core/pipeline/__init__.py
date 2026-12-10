@@ -1,6 +1,7 @@
 """Answer pipeline: guard, retrieve, one model call, check, route (spec section 8)."""
 
 from scb_core.pipeline.agents import CallBudget, CallFailure
+from scb_core.pipeline.cache import AnswerCache, CacheGenerations, CacheStats, QuestionNormaliser
 from scb_core.pipeline.cost import (
     AverageSource,
     CallAverages,
@@ -17,6 +18,8 @@ from scb_core.pipeline.guard import InputGuard
 from scb_core.pipeline.history import ConversationHistory
 from scb_core.pipeline.judge import JudgeAgent
 from scb_core.pipeline.models import (
+    CacheHit,
+    CacheMatch,
     ChatReply,
     ChatTurn,
     Passage,
@@ -34,8 +37,13 @@ from scb_core.pipeline.router import ReplyRouter
 from scb_core.pipeline.spend import DailySpendLedger
 
 __all__ = [
+    "AnswerCache",
     "AnswerPipeline",
     "AverageSource",
+    "CacheGenerations",
+    "CacheHit",
+    "CacheMatch",
+    "CacheStats",
     "CallAverages",
     "CallBudget",
     "CallFailure",
@@ -55,6 +63,7 @@ __all__ = [
     "PipelineSettings",
     "PipelineTrace",
     "PricedModel",
+    "QuestionNormaliser",
     "ReplyAgent",
     "ReplyLabel",
     "ReplyRouter",

@@ -24,7 +24,7 @@
 
 ## Limits and intake checks
 
-- **25 MB per file**, up to 10 files per upload. The worker applies further caps while converting (300 pages, 250 MB unpacked for Office files, table size limits). See [Ingestion](../flows/ingestion.md#resource-limits).
+- **1 GB per file**, up to 10 files per upload. The worker applies further caps while converting (300 pages, 2 GB unpacked for Office files, table size limits). The worker holds one file in memory while converting it, so raise `WORKER_MEMORY` if you ingest files close to 1 GB. See [Ingestion](../flows/ingestion.md#resource-limits).
 - The extension must be allowed **and** the file signature must agree: `%PDF` for PDF, magic bytes for images, a ZIP with the expected parts for Office files, valid UTF-8 for text types.
 - Stored file names are random. The original name is kept only as metadata.
 - A mismatch returns `415 unsupported_media_type`. A file over the limit returns `413`.
@@ -35,7 +35,7 @@ flowchart TD
     E -->|no| R1["415"]
     E -->|yes| S{"Signature matches?"}
     S -->|no| R1
-    S -->|yes| Z{"25 MB or less?"}
+    S -->|yes| Z{"1 GB or less?"}
     Z -->|no| R2["413"]
     Z -->|yes| Q["Queued for ingestion"]
 ```

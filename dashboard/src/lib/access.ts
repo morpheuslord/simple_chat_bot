@@ -152,17 +152,19 @@ export interface UserDraft {
   role: Role;
   permissions: Permissions;
   isActive: boolean;
+  /** Must set up two-factor (and may not skip it or turn it off). */
+  totpRequired: boolean;
 }
 
 /** Add/edit user form logic, kept out of the component (like BotForm and SettingsForm). */
 export class UserForm {
   static blank(): UserDraft {
-    return { email: "", password: "", role: "viewer", permissions: { ...Access.presets.viewer }, isActive: true };
+    return { email: "", password: "", role: "viewer", permissions: { ...Access.presets.viewer }, isActive: true, totpRequired: false };
   }
 
   static fromUser(u: Admin): UserDraft {
     const access = Access.of(u);
-    return { email: u.email, password: "", role: access.role, permissions: { ...access.permissions }, isActive: u.is_active };
+    return { email: u.email, password: "", role: access.role, permissions: { ...access.permissions }, isActive: u.is_active, totpRequired: u.totp_required };
   }
 
   /** Picking a preset fills the table with it; picking custom keeps what is shown. */
@@ -190,6 +192,7 @@ export class UserForm {
   static toCreate(d: UserDraft): AdminCreate {
     const body: AdminCreate = { email: d.email.trim(), password: d.password, role: d.role };
     if (d.role === "custom") body.permissions = { ...d.permissions };
+    if (d.totpRequired) body.totp_required = true;
     return body;
   }
 
@@ -204,11 +207,14 @@ export class UserForm {
     }
     if (d.isActive !== before.isActive) patch.is_active = d.isActive;
     if (d.password) patch.password = d.password;
+    if (d.totpRequired !== before.totpRequired) patch.totp_required = d.totpRequired;
     return patch;
   }
 
-  /** The server signs the user out everywhere for these changes. */
-  static endsSessions(p: AdminUpdate): boolean {
-    return p.role !== undefined || p.permissions !== undefined || p.password !== undefined || p.is_active === false;
+  /** The server signs the user out everywhere for these changes. Requiring two-factor
+   * of someone who has not set it up counts too: they must sign in again and set it up. */
+  static endsSessions(p: AdminUpdate, target?: Admin): boolean {
+    const mustEnrol = p.totp_required === true && !!target && !target.totp_enrolled;
+    return p.role !== undefined || p.permissions !== undefined || p.password !== undefined || p.is_active === false || mustEnrol;
   }
 }

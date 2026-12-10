@@ -7,6 +7,7 @@ from uuid import UUID
 
 from fastapi import Depends, File, Form, Request, Response, UploadFile
 from scb_core.db.enums import AdminArea
+from scb_core.pipeline.cache import CacheStats
 
 from ..ports import BotService
 from ..schemas.bots import BotCreate, BotOut, BotPatch, EmbedOut, MediaOut
@@ -43,6 +44,15 @@ class BotRoutes(RouteGroup):
             status_code=201,
         )
         r.add_api_route("/media/{media_id}", self.get_media, methods=["GET"])
+        r.add_api_route(
+            "/bots/{bot_id}/cache", self.cache_stats, methods=["GET"], response_model=CacheStats
+        )
+        r.add_api_route(
+            "/bots/{bot_id}/cache/clear",
+            self.clear_cache,
+            methods=["POST"],
+            response_model=CacheStats,
+        )
 
     async def list_bots(self, page: Paging) -> Page[BotOut]:
         return await self._bots.list_bots(page)
@@ -81,10 +91,18 @@ class BotRoutes(RouteGroup):
         kind: Annotated[Literal["logo", "bubble_icon"], Form()],
         file: Annotated[UploadFile, File()],
     ) -> MediaOut:
-        upload = await self._uploads.read(file, MEDIA_POLICY)
-        media = await self._bots.save_media(bot_id, kind, upload.mime, upload.data)
+        async with self._uploads.stage(file, MEDIA_POLICY) as upload:
+            media = await self._bots.save_media(bot_id, kind, upload.mime, await upload.read())
         await self._audit.record(request, "bot.media_upload", bot_id=bot_id, kind=kind)
         return media
+
+    async def cache_stats(self, bot_id: UUID) -> CacheStats:
+        return await self._bots.cache_stats(bot_id)
+
+    async def clear_cache(self, bot_id: UUID, request: Request) -> CacheStats:
+        stats = await self._bots.clear_cache(bot_id)
+        await self._audit.record(request, "bot.cache_clear", bot_id=bot_id)
+        return stats
 
     async def get_media(self, media_id: UUID) -> Response:
         data, mime = await self._bots.read_media(media_id)

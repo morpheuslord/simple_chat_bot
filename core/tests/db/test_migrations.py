@@ -8,6 +8,7 @@ from scb_core.settings import AppSettings
 from scb_core.testing import DatabaseProvisioner
 from sqlalchemy import Connection, inspect, text
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import create_async_engine
 
 EXPECTED_TABLES = {
@@ -166,6 +167,61 @@ class TestAdminRolesMigration:
                 count = await session.scalar(text("SELECT count(*) FROM admins"))
             assert "role" not in columns and "permissions" not in columns
             assert count == 1
+        finally:
+            await database.dispose()
+
+
+class TestOptionalTotpMigration:
+    """0004 adds `admins.totp_required`: off for everyone who already exists."""
+
+    async def test_upgrade_defaults_to_false_and_downgrade_keeps_the_admins(
+        self, fresh_database: DatabaseProvisioner
+    ) -> None:
+        runner = MigrationRunner()
+        await runner.upgrade_head(fresh_database.url)
+        await runner.downgrade(fresh_database.url, "0003")
+        database = Database(fresh_database.url)
+
+        async def columns() -> set[str]:
+            async with database.session() as session:
+                query = text(
+                    "SELECT column_name FROM information_schema.columns WHERE table_name = 'admins'"
+                )
+                return set((await session.execute(query)).scalars())
+
+        try:
+            assert "totp_required" not in await columns()
+            async with database.session() as session:
+                await session.execute(
+                    text(
+                        "INSERT INTO admins (email, password_hash, totp_secret) VALUES "
+                        "('a@example.com', 'h', 'sealed'), ('b@example.com', 'h', NULL)"
+                    )
+                )
+                await session.commit()
+            await runner.upgrade_head(fresh_database.url)
+            async with database.session() as session:
+                rows = (
+                    await session.execute(
+                        text("SELECT email, totp_required FROM admins ORDER BY email")
+                    )
+                ).all()
+                assert [tuple(r) for r in rows] == [
+                    ("a@example.com", False),
+                    ("b@example.com", False),
+                ]
+                await session.execute(
+                    text("UPDATE admins SET totp_required = true WHERE email = 'b@example.com'")
+                )
+                with pytest.raises(IntegrityError):
+                    await session.execute(
+                        text("UPDATE admins SET totp_required = NULL WHERE email = 'a@example.com'")
+                    )
+                await session.rollback()
+            await runner.downgrade(fresh_database.url, "0003")
+            assert "totp_required" not in await columns()
+            async with database.session() as session:
+                assert await session.scalar(text("SELECT count(*) FROM admins")) == 2
         finally:
             await database.dispose()
 

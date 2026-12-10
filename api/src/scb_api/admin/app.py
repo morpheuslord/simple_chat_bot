@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import secrets
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from pathlib import Path
 
 from fastapi import APIRouter, Depends, FastAPI, Request, Response
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
@@ -52,7 +54,7 @@ from .security.limits import BodyLimitMiddleware
 from .security.passwords import PasswordHasher
 from .security.sessions import SessionManager
 from .security.throttle import LoginThrottle
-from .security.totp import TotpService
+from .security.totp import TotpPolicy, TotpService
 from .security.uploads import UploadValidator
 
 API_PREFIX = "/api/v1"
@@ -123,16 +125,20 @@ class AdminAppFactory:
         )
         self._guard = AuthGuard(self._cookies, self._sessions)
         self._audit = AuditRecorder(services.audit_sink, self._client_ip)
-        self._uploads = UploadValidator()
+        self._uploads = UploadValidator(Path(config.media_dir) / UploadValidator.STAGING_DIR)
         self._totp = TotpService(services.clock, services.sealer, services.ephemeral)
+        totp_policy = TotpPolicy(services.settings)
         self._auth = AuthService(
             services.directory,
             hasher,
             self._totp,
             self._sessions,
             LoginThrottle(config, services.ephemeral),
+            totp_policy,
         )
-        self._accounts = AdminAccountService(services.directory, hasher, self._sessions)
+        self._accounts = AdminAccountService(
+            services.directory, hasher, self._sessions, totp_policy
+        )
         self._bootstrap = AdminBootstrapper(config, services.directory, hasher)
 
     def build(self) -> FastAPI:
@@ -169,7 +175,7 @@ class AdminAppFactory:
             BanRoutes(a, s.bans),
             ProviderRoutes(a, s.providers, s.prices),
             AdminRoutes(a, self._accounts),
-            SettingsRoutes(a, s.settings, s.overview),
+            SettingsRoutes(a, s.settings, s.overview, self._accounts),
             PlaygroundRoutes(a, s.playground, s.test_lab),
             CostRoutes(a, s.cost),
         ]
@@ -197,6 +203,7 @@ class AdminAppFactory:
 
     @asynccontextmanager
     async def _lifespan(self, _app: FastAPI) -> AsyncIterator[None]:
+        await asyncio.to_thread(self._uploads.prepare)
         await self._bootstrap.ensure_first_admin()
         try:
             yield

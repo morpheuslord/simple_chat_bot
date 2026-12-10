@@ -6,11 +6,12 @@ decisions, both through `TopicSummaryStore`.
 
 from __future__ import annotations
 
+import logging
 import re
 import uuid
 from collections import Counter
 from collections.abc import Iterable
-from typing import ClassVar
+from typing import ClassVar, Protocol
 
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
@@ -18,6 +19,14 @@ from sqlalchemy.dialects.postgresql import insert
 from scb_core.db import Database
 from scb_core.db.enums import ItemState
 from scb_core.db.models import BotTopicSummary, KnowledgeChunk
+
+logger = logging.getLogger(__name__)
+
+
+class KnowledgeChangeListener(Protocol):
+    """Told when a bot's approved knowledge changed (the answer cache's generations)."""
+
+    async def knowledge_changed(self, bot_id: uuid.UUID) -> None: ...
 
 
 class TopicSummarizer:
@@ -76,13 +85,23 @@ class TopicSummarizer:
 
 
 class TopicSummaryStore:
-    """Rebuilds and saves a bot's topic summary from its approved chunks."""
+    """Rebuilds and saves a bot's topic summary from its approved chunks.
+
+    Every refresh means the approved knowledge changed, so the listener (the
+    answer cache) is told too; a listener failure is logged, never raised.
+    """
 
     MAX_CHUNKS: ClassVar[int] = 5000
 
-    def __init__(self, database: Database, summarizer: TopicSummarizer | None = None) -> None:
+    def __init__(
+        self,
+        database: Database,
+        summarizer: TopicSummarizer | None = None,
+        listener: KnowledgeChangeListener | None = None,
+    ) -> None:
         self._database = database
         self._summarizer = summarizer or TopicSummarizer()
+        self._listener = listener
 
     async def refresh(self, bot_id: uuid.UUID) -> str:
         async with self._database.session() as session:
@@ -106,4 +125,9 @@ class TopicSummaryStore:
                 )
             )
             await session.commit()
+        if self._listener is not None:
+            try:
+                await self._listener.knowledge_changed(bot_id)
+            except Exception as exc:
+                logger.warning("knowledge change listener failed: %s", type(exc).__name__)
         return summary

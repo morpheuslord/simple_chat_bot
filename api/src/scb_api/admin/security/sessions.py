@@ -30,7 +30,16 @@ class PendingLogin:
 
 
 class SessionManager:
-    """Owns the lifecycle of the two cookie tokens. Tokens are stored only as hashes."""
+    """Owns the lifecycle of the two cookie tokens. Tokens are stored only as hashes.
+
+    A two-factor step in progress is kept under one of two purposes: LOGIN is
+    the step between password and code (keyed by the pending cookie), ENROL is
+    a signed-in user setting up or turning off two-factor (keyed by their
+    session token). The two never share keys, so neither token works as the other.
+    """
+
+    LOGIN = "pending"
+    ENROL = "totp-enrol"
 
     def __init__(
         self,
@@ -57,17 +66,20 @@ class SessionManager:
         mac = hmac.new(self._config.csrf_key, f"{purpose}:{token}".encode(), hashlib.sha256)
         return base64.urlsafe_b64encode(mac.digest()).decode().rstrip("=")
 
-    # ---- pending (password ok, TOTP not yet) ----
+    # ---- pending (password ok, TOTP not yet; or a signed-in enrolment) ----
 
-    def _pending_key(self, token: str) -> str:
-        return f"admin:pending:{self.hash_token(token)}"
+    def _pending_key(self, token: str, purpose: str) -> str:
+        return f"admin:{purpose}:{self.hash_token(token)}"
+
+    def _attempts_key(self, token: str, purpose: str) -> str:
+        return f"admin:{purpose}-attempts:{self.hash_token(token)}"
 
     async def begin_pending(self, admin_id: UUID, setup_secret: str | None = None) -> str:
         token = secrets.token_urlsafe(32)
         await self.store_pending(token, PendingLogin(admin_id, setup_secret))
         return token
 
-    async def store_pending(self, token: str, pending: PendingLogin) -> None:
+    async def store_pending(self, token: str, pending: PendingLogin, purpose: str = LOGIN) -> None:
         sealed = (
             base64.b64encode(
                 self._sealer.seal(pending.setup_secret.encode(), self._context(pending.admin_id))
@@ -76,10 +88,12 @@ class SessionManager:
             else None
         )
         payload = json.dumps({"admin_id": str(pending.admin_id), "setup_secret": sealed})
-        await self._ephemeral.put(self._pending_key(token), payload, self._config.pending_ttl_s)
+        await self._ephemeral.put(
+            self._pending_key(token, purpose), payload, self._config.pending_ttl_s
+        )
 
-    async def load_pending(self, token: str) -> PendingLogin | None:
-        raw = await self._ephemeral.get(self._pending_key(token))
+    async def load_pending(self, token: str, purpose: str = LOGIN) -> PendingLogin | None:
+        raw = await self._ephemeral.get(self._pending_key(token, purpose))
         if raw is None:
             return None
         data = json.loads(raw)
@@ -96,17 +110,17 @@ class SessionManager:
     def _context(admin_id: UUID) -> bytes:
         return b"admins.pending-totp:" + str(admin_id).encode()
 
-    async def count_attempt(self, token: str) -> None:
-        """Burn the pending login after too many wrong codes."""
-        key = f"admin:pending-attempts:{self.hash_token(token)}"
+    async def count_attempt(self, token: str, purpose: str = LOGIN) -> None:
+        """Burn the pending step after too many wrong codes."""
+        key = self._attempts_key(token, purpose)
         n = await self._ephemeral.increment(key, self._config.pending_ttl_s)
         if n > self._config.totp_max_attempts:
-            await self.drop_pending(token)
+            await self.drop_pending(token, purpose)
             raise InvalidCode()
 
-    async def drop_pending(self, token: str) -> None:
-        await self._ephemeral.delete(self._pending_key(token))
-        await self._ephemeral.delete(f"admin:pending-attempts:{self.hash_token(token)}")
+    async def drop_pending(self, token: str, purpose: str = LOGIN) -> None:
+        await self._ephemeral.delete(self._pending_key(token, purpose))
+        await self._ephemeral.delete(self._attempts_key(token, purpose))
 
     # ---- sessions ----
 

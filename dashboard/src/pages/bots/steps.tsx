@@ -1,8 +1,10 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Fragment } from "react";
 import type { BotEmbed, BotLook } from "../../api/types";
+import { useApi } from "../../app/context";
 import { ModelPickerText } from "../../components/pickers";
-import { AreaField, Banner, CopyButton, Empty, FormSection, Loading, TextField, Toggle } from "../../components/ui";
-import { BOT_STEPS, BotForm, LOOK_LINES, LOOK_RANGES, OPTIONAL_COLORS, type BotDraft, type BotStepKey, type FormErrors, type OptionalColor } from "../../lib/botForm";
+import { AreaField, Banner, CopyButton, Empty, ErrorNote, FormSection, Loading, TextField, Toggle } from "../../components/ui";
+import { BOT_STEPS, BotForm, CACHE_RANGES, LOOK_LINES, LOOK_RANGES, OPTIONAL_COLORS, type BotDraft, type BotStepKey, type FormErrors, type OptionalColor } from "../../lib/botForm";
 import { Format } from "../../lib/format";
 import { WidgetBridge } from "../../lib/widgetStage";
 import { ChoiceField, ColorField, Editable, LineField, RangeField, RowList } from "./fields";
@@ -101,6 +103,12 @@ export function BehaviourStep({ draft, errors, update, readOnly }: StepProps) {
             error={errors.instructions}
             rows={6}
             hint={`${BotForm.chars(draft.instructions)} / ${BotForm.maxInstructions}`}
+          />
+          <Toggle
+            label="Diagrams in answers"
+            checked={draft.diagrams}
+            onChange={(v) => set(update, "diagrams", v)}
+            hint="Lets the bot add a small flowchart or sequence diagram, built only from your knowledge, when a picture explains steps better than text. The chat draws it; off sends text only."
           />
         </FormSection>
         <FormSection title="Restricted topics" description="Questions that match are deflected instead of answered.">
@@ -382,8 +390,43 @@ const LIMIT_FIELDS: [keyof BotDraft["limits"], string, string?][] = [
   ["answer_timeout_s", "Answer timeout (seconds)"],
 ];
 
-export function ModelsStep({ draft, errors, update, readOnly, isNew, canPickModels }: StepProps & { isNew: boolean; canPickModels: boolean }) {
+/** The saved bot's cache counts, and "Clear cache" for editors. */
+export function CacheStatus({ botId, readOnly }: { botId: string; readOnly: boolean }) {
+  const api = useApi();
+  const qc = useQueryClient();
+  const stats = useQuery({ queryKey: ["bot-cache", botId], queryFn: () => api.botCache(botId) });
+  const clear = useMutation({
+    mutationFn: () => api.clearBotCache(botId),
+    onSuccess: (fresh) => qc.setQueryData(["bot-cache", botId], fresh),
+  });
+  if (stats.isLoading) return <Loading />;
+  if (stats.error) return <ErrorNote error={stats.error} />;
+  const s = stats.data!;
+  return (
+    <div className="row" data-testid="cache-status">
+      <span className="muted">
+        {Format.int(s.entries)} cached · {Format.int(s.hits)} hits · {Format.int(s.misses)} misses · hit rate {s.hit_rate === null ? "–" : Format.pct(s.hit_rate)}
+        {s.last_cleared_at && ` · cleared ${Format.dateTime(s.last_cleared_at)}`}
+      </span>
+      {!readOnly && (
+        <button type="button" className="small" disabled={clear.isPending} onClick={() => clear.mutate()}>
+          {clear.isPending ? "Clearing…" : "Clear cache"}
+        </button>
+      )}
+      {clear.error && <ErrorNote error={clear.error} />}
+    </div>
+  );
+}
+
+const CACHE_FIELDS: [keyof typeof CACHE_RANGES, string, string][] = [
+  ["similarity_threshold", "Similarity threshold", "How alike a reworded question must be to reuse an answer (0.85 to 0.99)."],
+  ["ttl_hours", "Lifetime (hours)", "1 to 720. Never longer than the install's log retention."],
+  ["max_entries", "Max entries", "10 to 1000; the oldest are dropped first."],
+];
+
+export function ModelsStep({ draft, errors, update, readOnly, isNew, canPickModels, botId = null }: StepProps & { isNew: boolean; canPickModels: boolean; botId?: string | null }) {
   const setModel = (k: keyof BotDraft["models"], v: string) => update((d) => ({ ...d, models: { ...d.models, [k]: v } }));
+  const setCache = (k: keyof BotDraft["cache"], v: string | boolean) => update((d) => ({ ...d, cache: { ...d.cache, [k]: v } }));
   return (
     <Editable readOnly={readOnly}>
       <div className="sections">
@@ -408,6 +451,15 @@ export function ModelsStep({ draft, errors, update, readOnly, isNew, canPickMode
               />
             ))}
           </div>
+        </FormSection>
+        <FormSection title="Answer cache" description="A visitor's first question that repeats an earlier grounded answer is answered without calling the model. Changing knowledge or saving the bot starts a fresh cache.">
+          <Toggle label="Answer repeated questions from the cache" checked={draft.cache.enabled} onChange={(v) => setCache("enabled", v)} />
+          <div className="grid cols-2">
+            {CACHE_FIELDS.map(([k, label, hint]) => (
+              <TextField key={k} label={label} hint={hint} inputMode="decimal" value={draft.cache[k]} onChange={(v) => setCache(k, v)} error={errors[`cache.${k}`]} />
+            ))}
+          </div>
+          {botId && <CacheStatus botId={botId} readOnly={readOnly} />}
         </FormSection>
         <FormSection title="Score weights" description="Points added per event. Ban thresholds are install-wide, see Settings.">
           {errors.scoreWeights && <div className="err">{errors.scoreWeights}</div>}
