@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from scb_api.admin.errors import Conflict
@@ -12,9 +13,10 @@ from scb_api.admin.runtime import AdminRuntime
 from scb_api.admin.services.identity import AdminIpHasher, SqlAuditSink
 from scb_core.abuse import IdentityResolver
 from scb_core.crypto import DecryptionError
+from scb_core.db.enums import AdminRole
 from scb_core.db.models import Admin, AdminSession, RequestRecord
 from scb_core.redis_store import RedisStore
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from .conftest import RealHarness
 
@@ -58,7 +60,9 @@ async def test_totp_seed_is_sealed_and_bound_to_its_admin(real: RealHarness) -> 
 
 async def test_a_sealed_seed_copied_to_another_admin_does_not_work(real: RealHarness) -> None:
     a = await real.add_admin()
-    b = await real.directory.create("other@example.com", real.hasher.hash(PASSWORD))
+    b = await real.directory.create(
+        "other@example.com", real.hasher.hash(PASSWORD), AdminRole.VIEWER, {}
+    )
     async with real.database.session() as s:
         admin_row = await s.get(Admin, a.id)
     assert admin_row is not None
@@ -93,20 +97,17 @@ async def test_pending_login_and_replay_marks_expire_in_redis(
 async def test_directory_rules(real: RealHarness) -> None:
     await real.add_admin()
     with pytest.raises(Conflict):
-        await real.directory.create(EMAIL, "hash")
+        await real.directory.create(EMAIL, "hash", AdminRole.OWNER, {})
     assert await real.directory.count() == 1 and await real.directory.count_active() == 1
 
 
 async def test_admin_management_end_to_end(admin: RealHarness) -> None:
-    r = await admin.post(
-        "/admins", json={"email": "two@example.com", "password": "another-long-password"}
-    )
+    body = {"email": "two@example.com", "password": "another-long-password", "role": "editor"}
+    r = await admin.post("/admins", json=body)
     assert r.status_code == 201
     other = r.json()["id"]
     assert (
-        await admin.post(
-            "/admins", json={"email": "TWO@example.com", "password": "another-long-password"}
-        )
+        await admin.post("/admins", json={**body, "email": "TWO@example.com"})
     ).status_code == 409
     assert len((await admin.get("/admins")).json()["items"]) == 2
     assert (await admin.patch(f"/admins/{other}", json={"is_active": False})).json()[
@@ -173,3 +174,108 @@ async def test_ip_hash_matches_the_gateways(real: RealHarness) -> None:
     assert hasher.hash("1.2.3.4") == visitor.ip_hash != hasher.hash("1.2.3.5")
     assert hasher.hash("2001:db8::1") == hasher.hash("2001:db8::2")  # same /64
     assert hasher.hash(None) == "" and hasher.hash("not an address") == ""
+
+
+class TestRolesOnPostgres:
+    async def test_role_and_map_round_trip_through_the_directory(self, real: RealHarness) -> None:
+        rec = await real.add_admin(role=AdminRole.CUSTOM, permissions={"bots": "edit"})
+        await real.add_admin("keeper@example.com", role=AdminRole.OWNER)
+        loaded = await real.directory.get(rec.id)
+        assert loaded is not None
+        assert loaded.role is AdminRole.CUSTOM and loaded.permissions == {"bots": "edit"}
+        await real.directory.set_access(rec.id, AdminRole.VIEWER, {})
+        loaded = await real.directory.get(rec.id)
+        assert loaded is not None and loaded.role is AdminRole.VIEWER and loaded.permissions == {}
+
+    async def test_a_map_that_is_not_an_object_reads_as_empty(self, real: RealHarness) -> None:
+        rec = await real.add_admin(role=AdminRole.CUSTOM)
+        async with real.database.session() as s:
+            await s.execute(
+                update(Admin).where(Admin.id == rec.id).values(permissions=["bots", "edit"])
+            )
+            await s.commit()
+        loaded = await real.directory.get(rec.id)
+        assert loaded is not None and loaded.permissions == {}
+
+    async def test_the_last_active_owner_cannot_be_removed(self, real: RealHarness) -> None:
+        me = await real.add_admin()
+        sleeper = await real.add_admin("sleeper@example.com", role=AdminRole.OWNER)
+        await real.directory.set_active(sleeper.id, False)
+        with pytest.raises(Conflict):
+            await real.directory.set_active(me.id, False)
+        with pytest.raises(Conflict):
+            await real.directory.set_access(me.id, AdminRole.EDITOR, {})
+        with pytest.raises(Conflict):
+            await real.directory.delete(me.id)
+        loaded = await real.directory.get(me.id)
+        assert loaded is not None and loaded.is_active and loaded.role is AdminRole.OWNER
+        # With a second active owner the same change is fine.
+        await real.directory.set_active(sleeper.id, True)
+        await real.directory.set_access(me.id, AdminRole.EDITOR, {})
+        await real.directory.delete(me.id)
+        assert await real.directory.get(me.id) is None
+
+    async def test_non_owner_changes_ignore_the_owner_rule(self, real: RealHarness) -> None:
+        await real.add_admin()
+        viewer = await real.add_admin("v@example.com", role=AdminRole.VIEWER)
+        await real.directory.set_active(viewer.id, False)
+        await real.directory.set_access(viewer.id, AdminRole.CUSTOM, {"cost": "view"})
+        await real.directory.delete(viewer.id)
+
+    async def test_two_owners_demoting_each_other_at_once_leaves_one(
+        self, real: RealHarness
+    ) -> None:
+        a = await real.add_admin()
+        b = await real.add_admin("b@example.com", role=AdminRole.OWNER)
+        results = await asyncio.gather(
+            real.directory.set_access(a.id, AdminRole.VIEWER, {}),
+            real.directory.set_access(b.id, AdminRole.VIEWER, {}),
+            return_exceptions=True,
+        )
+        assert sum(isinstance(r, Conflict) for r in results) == 1
+        assert sum(r is None for r in results) == 1
+        owners = [x for x in await real.directory.list() if x.role is AdminRole.OWNER]
+        assert len(owners) == 1
+
+    async def test_a_viewer_on_the_real_stack_reads_but_cannot_change(
+        self, real: RealHarness
+    ) -> None:
+        await real.add_admin("keeper@example.com", role=AdminRole.OWNER)
+        await real.add_admin("v@example.com", role=AdminRole.VIEWER)
+        await real.sign_in("v@example.com")
+        me = (await real.get("/auth/me")).json()["admin"]
+        assert me["role"] == "viewer" and me["permissions"]["providers"] == "none"
+        assert (await real.get("/bots")).status_code == 200
+        r = await real.post("/bots", json={"name": "Nope"})
+        assert r.status_code == 403 and r.json()["error"]["code"] == "forbidden"
+        assert (await real.get("/settings")).status_code == 403
+
+    async def test_role_changes_are_audited_and_end_sessions(self, admin: RealHarness) -> None:
+        body = {"email": "two@example.com", "password": "another-long-password", "role": "viewer"}
+        other = (await admin.post("/admins", json=body)).json()["id"]
+        async with admin.database.session() as s:
+            s.add(
+                AdminSession(
+                    admin_id=UUID(other),
+                    token_hash="x" * 64,
+                    expires_at=admin.clock.now().replace(year=2030),
+                )
+            )
+            await s.commit()
+        r = await admin.patch(f"/admins/{other}", json={"role": "custom"})
+        assert r.status_code == 200 and r.json()["permissions"]["bots"] == "view"
+        async with admin.database.session() as s:
+            left = list(await s.scalars(select(AdminSession).where(AdminSession.admin_id == other)))
+            stored = await s.get_one(Admin, UUID(other))
+            events = list(
+                await s.scalars(
+                    select(RequestRecord)
+                    .where(RequestRecord.event.like("admin.admin.%"))
+                    .order_by(RequestRecord.id)
+                )
+            )
+        assert left == []
+        assert stored.role is AdminRole.CUSTOM and stored.permissions["bots"] == "view"
+        assert [e.event for e in events] == ["admin.admin.create", "admin.admin.update"]
+        assert events[1].details["role"] == "custom"
+        assert "another-long-password" not in str([e.details for e in events])

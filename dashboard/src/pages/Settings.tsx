@@ -1,8 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import type { Settings } from "../api/types";
-import { useApi } from "../app/context";
-import { Badge, Banner, Card, ConfirmButton, ErrorNote, Loading, PageHead, SelectField, TextField } from "../components/ui";
+import { useApi, useAuth } from "../app/context";
+import { ReadOnlyNote } from "../components/access";
+import { Badge, Banner, ConfirmButton, ErrorNote, FormSection, Loading, PageHead, SelectField, TextField } from "../components/ui";
 import { Format } from "../lib/format";
 
 type Policy = Settings["gateway_policy"];
@@ -16,6 +17,15 @@ const POLICY_FIELDS: { key: Exclude<keyof Policy, "ban_escalation_hours">; label
   { key: "permanent_flag_window_days", label: "…within this many days", min: 1, max: 3650 },
 ];
 const LIMIT_FIELDS = ["max_message_chars", "messages_per_session", "bot_messages_per_minute", "daily_spend_cap_usd", "history_turns", "max_output_tokens", "answer_timeout_s"] as const;
+const LIMIT_LABELS: Record<(typeof LIMIT_FIELDS)[number], string> = {
+  max_message_chars: "Max message length (characters)",
+  messages_per_session: "Messages per session",
+  bot_messages_per_minute: "Bot messages per minute",
+  daily_spend_cap_usd: "Daily spend cap (USD)",
+  history_turns: "History turns sent to the model",
+  max_output_tokens: "Max output tokens",
+  answer_timeout_s: "Answer timeout (seconds)",
+};
 
 export interface SettingsDraft {
   policy: Record<string, string>;
@@ -120,59 +130,62 @@ function SettingsEditor({ settings }: { settings: Settings }) {
   });
   const rotate = useMutation({ mutationFn: () => api.rotateKeys() });
   const env = settings.environment;
+  const editable = useAuth().can("settings", "edit");
   const setPolicy = (k: string, v: string) => { setSaved(false); setD((x) => ({ ...x, policy: { ...x.policy, [k]: v } })); };
   return (
     <>
-      <PageHead title="Settings" subtitle="Install-wide behaviour.">
-        <button className="primary" disabled={save.isPending} onClick={() => save.mutate()}>Save settings</button>
+      <PageHead title="Settings" subtitle="Install-wide behaviour. Changes apply when you save.">
+        {editable && <button className="primary" disabled={save.isPending} onClick={() => save.mutate()}>{save.isPending ? "Saving…" : "Save settings"}</button>}
       </PageHead>
-      {saved && <Banner tone="ok">Saved.</Banner>}
+      {!editable && <ReadOnlyNote area="settings" />}
+      {saved && <Banner tone="ok">Settings saved.</Banner>}
       {save.error instanceof Error && save.error.message === "invalid" ? <Banner tone="bad">Fix the highlighted fields.</Banner> : <ErrorNote error={save.error} />}
 
-      <Card title="Environment (read only)">
-        <dl className="kv">
-          <EnvStatus label="Chat domain" value={env.chat_domain} />
-          <EnvStatus label="Retention (days)" value={String(env.retention_days)} />
-          <EnvStatus label="Turnstile site key" value={env.turnstile_site_key} />
-          <EnvStatus label="Turnstile secret" set={env.turnstile_secret_set} />
-          <EnvStatus label="Master key" set={env.master_key_set} />
-          <EnvStatus label="Cloudflare Access" set={env.cloudflare_access_enabled} />
-        </dl>
-        <div className="hint">These come from the server environment. Secret values are never sent to the dashboard.</div>
-      </Card>
+      {/* A disabled fieldset turns every field and button below read-only in one place. */}
+      <fieldset className="sections" disabled={!editable}>
+        <FormSection title="Environment" description="Read from the server environment. Secret values are never sent to the dashboard; you only see whether they are set.">
+          <dl className="kv">
+            <EnvStatus label="Chat domain" value={env.chat_domain} />
+            <EnvStatus label="Retention (days)" value={String(env.retention_days)} />
+            <EnvStatus label="Turnstile site key" value={env.turnstile_site_key} />
+            <EnvStatus label="Turnstile secret" set={env.turnstile_secret_set} />
+            <EnvStatus label="Master key" set={env.master_key_set} />
+            <EnvStatus label="Cloudflare Access" set={env.cloudflare_access_enabled} />
+          </dl>
+        </FormSection>
 
-      <Card title="Answer mode and test spend">
-        <div className="grid cols-2">
-          <SelectField label="Answer mode" value={d.answerMode} onChange={(v) => { setSaved(false); setD({ ...d, answerMode: v as Settings["answer_mode"] }); }} options={[{ value: "single_pass", label: "Single pass (one model call, cheapest)" }, { value: "two_pass", label: "Two pass (separate drafting step)" }]} />
-          <TextField label="Daily test spend cap (USD)" inputMode="decimal" value={d.testCap} onChange={(v) => { setSaved(false); setD({ ...d, testCap: v }); }} error={errors.testCap} />
-        </div>
-      </Card>
+        <FormSection title="Answer mode and test spend" description="How replies are produced, and how much Playground and test runs may spend per day.">
+          <div className="grid cols-2">
+            <SelectField label="Answer mode" value={d.answerMode} onChange={(v) => { setSaved(false); setD({ ...d, answerMode: v as Settings["answer_mode"] }); }} options={[{ value: "single_pass", label: "Single pass (one model call, cheapest)" }, { value: "two_pass", label: "Two pass (separate drafting step)" }]} />
+            <TextField label="Daily test spend cap (USD)" inputMode="decimal" value={d.testCap} onChange={(v) => { setSaved(false); setD({ ...d, testCap: v }); }} error={errors.testCap} />
+          </div>
+        </FormSection>
 
-      <Card title="Scoring and bans">
-        <div className="grid cols-3">
-          {POLICY_FIELDS.map((f) => (
-            <TextField key={f.key} label={f.label} inputMode="numeric" value={d.policy[f.key] ?? ""} onChange={(v) => setPolicy(f.key, v)} error={errors[f.key]} />
-          ))}
-          <TextField label="Ban escalation (hours, repeat offences)" value={d.escalation} onChange={(v) => { setSaved(false); setD({ ...d, escalation: v }); }} error={errors.escalation} />
-        </div>
-      </Card>
+        <FormSection title="Scoring and bans" description="Each bad message adds points to the sender's address. Points fade over the half-life; crossing a threshold warns, throttles, then bans.">
+          <div className="grid cols-3">
+            {POLICY_FIELDS.map((f) => (
+              <TextField key={f.key} label={f.label} inputMode="numeric" value={d.policy[f.key] ?? ""} onChange={(v) => setPolicy(f.key, v)} error={errors[f.key]} />
+            ))}
+            <TextField label="Ban escalation (hours, repeat offences)" value={d.escalation} onChange={(v) => { setSaved(false); setD({ ...d, escalation: v }); }} error={errors.escalation} />
+          </div>
+        </FormSection>
 
-      <Card title="Default limits for new bots">
-        <div className="grid cols-3">
-          {LIMIT_FIELDS.map((k) => (
-            <TextField key={k} label={k.replace(/_/g, " ")} inputMode="decimal" value={d.limits[k] ?? ""} onChange={(v) => { setSaved(false); setD({ ...d, limits: { ...d.limits, [k]: v } }); }} error={errors[`limits.${k}`]} />
-          ))}
-        </div>
-      </Card>
+        <FormSection title="Default limits for new bots" description="Starting values for new bots. Each bot can override them in its own settings.">
+          <div className="grid cols-3">
+            {LIMIT_FIELDS.map((k) => (
+              <TextField key={k} label={LIMIT_LABELS[k]} inputMode="decimal" value={d.limits[k] ?? ""} onChange={(v) => { setSaved(false); setD({ ...d, limits: { ...d.limits, [k]: v } }); }} error={errors[`limits.${k}`]} />
+            ))}
+          </div>
+        </FormSection>
 
-      <Card title="Signing keys">
-        <div className="hint">Embed tickets and session keys are signed with rotating keys. Rotating now keeps the old key valid for verification for a short grace period.</div>
-        <div className="row" style={{ marginTop: 8 }}>
-          <ConfirmButton className="small" label="Rotate signing key now" confirmLabel="Confirm rotate" onConfirm={() => rotate.mutate()} />
-          {rotate.data && <span>Rotated {Format.dateTime(rotate.data.rotated_at)}</span>}
-        </div>
-        <ErrorNote error={rotate.error} />
-      </Card>
+        <FormSection title="Signing keys" description="Embed tickets and session keys are signed with rotating keys. After a rotation the old key still verifies for a short grace period.">
+          <div className="row">
+            <ConfirmButton className="small" label="Rotate signing key now" confirmLabel="Confirm rotate" onConfirm={() => rotate.mutate()} />
+            {rotate.data && <span className="hint">Rotated {Format.dateTime(rotate.data.rotated_at)}</span>}
+          </div>
+          <ErrorNote error={rotate.error} />
+        </FormSection>
+      </fieldset>
     </>
   );
 }

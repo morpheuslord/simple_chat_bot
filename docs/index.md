@@ -55,7 +55,7 @@ flowchart LR
     PUB -->|"outbound HTTPS"| LLM["LLM providers"]
     W["worker<br/>ingestion, crawls, retention"] --> PG
     W --> R
-    W --> M[("media volume")]
+    W --> M[("media folder")]
     PUB --> M
     ADM["admin (you)"] -->|"localhost or LAN"| DASH["dashboard nginx + React"]
     DASH -->|"proxy /api"| API["api-admin :8081"]

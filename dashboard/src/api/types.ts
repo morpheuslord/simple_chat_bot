@@ -29,29 +29,66 @@ export const PROVIDER_KINDS = [
 ] as const;
 export type ProviderKind = (typeof PROVIDER_KINDS)[number];
 
-export type Admin = { id: UUID; email: string; is_active: boolean; totp_enrolled: boolean; created_at: string };
+// Users and access. The API keeps the /admins path; the dashboard calls them users.
+export const ROLES = ["owner", "editor", "viewer", "custom"] as const;
+export type Role = (typeof ROLES)[number];
+/** In the order the API uses for tables and forms. */
+export const AREAS = ["bots", "knowledge", "requests", "bans", "playground", "cost", "providers", "settings", "users"] as const;
+export type Area = (typeof AREAS)[number];
+/** Ordered: none < view < edit. */
+export const LEVELS = ["none", "view", "edit"] as const;
+export type Level = (typeof LEVELS)[number];
+export type Permissions = Record<Area, Level>;
+
+export type Admin = {
+  id: UUID;
+  email: string;
+  is_active: boolean;
+  role: Role;
+  /** Effective access; the server always lists every area. */
+  permissions: Permissions;
+  totp_enrolled: boolean;
+  created_at: string;
+};
+/** `permissions` is required for the custom role and refused for the others. */
+export type AdminCreate = { email: string; password: string; role: Role; permissions?: Partial<Permissions> };
+/** Any change of role, access, password or `is_active: false` signs that user out everywhere. */
+export type AdminUpdate = { is_active?: boolean; password?: string; role?: Role; permissions?: Partial<Permissions> };
 export type LoginResponse = { status: "totp_required" | "totp_setup_required"; insecure_transport?: boolean };
 export type SessionResponse = { admin: Admin; csrf_token: string; insecure_transport?: boolean };
 export type TotpSetup = { secret: string; otpauth_uri: string };
 
 export type CtaLink = { label: string; url: string };
+
+// The bot's look (core BotLook). PATCH replaces the whole section, so always send every key.
+export const LOOK_FONTS = ["system", "humanist", "geometric", "serif", "mono", "rounded"] as const;
+export const LAUNCHER_ICONS = ["chat", "sparkle", "help", "headset"] as const;
+export type BotLook = {
+  title: string;
+  logo_media_id: UUID | null;
+  bubble_icon_media_id: UUID | null;
+  bubble_position: "bottom-right" | "bottom-left";
+  /** The three optional colours are derived by the widget while null. */
+  colors: { accent: string; background: string; text: string; user_bubble: string | null; bot_bubble: string | null; header_background: string | null };
+  /** Kept for compatibility; the widget shows `messages.greeting`. */
+  greeting: string;
+  placeholder: string;
+  privacy_notice: string;
+  theme: "light" | "dark" | "auto";
+  typography: { font: (typeof LOOK_FONTS)[number]; size: number };
+  shape: { panel_radius: number; bubble_radius: number; message_style: "bubbles" | "flat"; density: "compact" | "comfortable"; shadow: "none" | "soft" | "strong" };
+  panel: { width: number; height: number; offset_x: number; offset_y: number };
+  header: { style: "solid" | "gradient" | "minimal"; subtitle: string; show_avatar: boolean };
+  launcher: { shape: "circle" | "rounded-square" | "pill"; size: number; label: string; icon: (typeof LAUNCHER_ICONS)[number]; teaser: string; teaser_delay_s: number };
+  starter_questions: string[];
+};
 export type BotConfig = {
   persona: string;
   purpose: string;
   instructions: string;
   restricted_topics: string[];
   restricted_patterns: string[];
-  look: {
-    title: string;
-    logo_media_id: UUID | null;
-    bubble_icon_media_id: UUID | null;
-    bubble_position: "bottom-right" | "bottom-left";
-    colors: { accent: string; background: string; text: string };
-    greeting: string;
-    placeholder: string;
-    privacy_notice: string;
-    theme: "light" | "dark" | "auto";
-  };
+  look: BotLook;
   limits: {
     max_message_chars: number;
     messages_per_session: number;

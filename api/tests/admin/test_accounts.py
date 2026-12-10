@@ -17,7 +17,12 @@ from .fakes import FakeClock, FakeSealer, MemoryEphemeral
 class TestAdmins:
     async def test_create_list_and_login_as_new_admin(self, signed_in: Harness) -> None:
         r = await signed_in.post(
-            "/admins", json={"email": "New@Example.com", "password": "another-long-password"}
+            "/admins",
+            json={
+                "email": "New@Example.com",
+                "password": "another-long-password",
+                "role": "editor",
+            },
         )
         assert r.status_code == 201
         assert r.json()["email"] == "new@example.com" and r.json()["totp_enrolled"] is False
@@ -26,7 +31,7 @@ class TestAdmins:
         assert len(listing) == 2
 
     async def test_duplicate_email(self, signed_in: Harness) -> None:
-        body = {"email": "dup@example.com", "password": "another-long-password"}
+        body = {"email": "dup@example.com", "password": "another-long-password", "role": "editor"}
         assert (await signed_in.post("/admins", json=body)).status_code == 201
         assert (
             await signed_in.post("/admins", json={**body, "email": "DUP@example.com"})
@@ -53,7 +58,8 @@ class TestAdmins:
 
     async def test_cannot_remove_the_last_active_admin(self, signed_in: Harness) -> None:
         other = await signed_in.post(
-            "/admins", json={"email": "o@example.com", "password": "another-long-password"}
+            "/admins",
+            json={"email": "o@example.com", "password": "another-long-password", "role": "editor"},
         )
         other_id = other.json()["id"]
         me = next(iter(signed_in.directory.rows))
@@ -68,7 +74,12 @@ class TestAdmins:
         other.directory, other.sessions = signed_in.directory, signed_in.sessions
         created = (
             await signed_in.post(
-                "/admins", json={"email": "b@example.com", "password": "another-long-password"}
+                "/admins",
+                json={
+                    "email": "b@example.com",
+                    "password": "another-long-password",
+                    "role": "editor",
+                },
             )
         ).json()
         from uuid import UUID
@@ -85,7 +96,12 @@ class TestAdmins:
     async def test_password_reset_is_hashed_and_ends_sessions(self, signed_in: Harness) -> None:
         created = (
             await signed_in.post(
-                "/admins", json={"email": "b@example.com", "password": "another-long-password"}
+                "/admins",
+                json={
+                    "email": "b@example.com",
+                    "password": "another-long-password",
+                    "role": "editor",
+                },
             )
         ).json()
         r = await signed_in.patch(
@@ -99,7 +115,12 @@ class TestAdmins:
     async def test_reset_totp(self, signed_in: Harness) -> None:
         created = (
             await signed_in.post(
-                "/admins", json={"email": "b@example.com", "password": "another-long-password"}
+                "/admins",
+                json={
+                    "email": "b@example.com",
+                    "password": "another-long-password",
+                    "role": "editor",
+                },
             )
         ).json()
         from uuid import UUID

@@ -53,6 +53,29 @@ async def test_embed_page_carries_config_and_csp(harness: Harness) -> None:
         "colors": {"accent": "#2563EB", "background": "#FFFFFF", "text": "#111827"},
         "placeholder": "Type your question...",
         "theme": "auto",
+        "typography": {"font": "system", "size": 15},
+        "shape": {
+            "panel_radius": 20,
+            "bubble_radius": 18,
+            "message_style": "bubbles",
+            "density": "comfortable",
+            "shadow": "soft",
+        },
+        "panel": {"width": 380, "height": 588, "offset_x": 24, "offset_y": 24},
+        "header": {
+            "style": "gradient",
+            "subtitle": "Usually replies instantly",
+            "show_avatar": True,
+        },
+        "launcher": {
+            "shape": "circle",
+            "size": 56,
+            "label": "",
+            "icon": "chat",
+            "teaser": "",
+            "teaser_delay_s": 0,
+        },
+        "starter_questions": [],
     }
     assert set(config["messages"]) == {"greeting", "privacy_notice"}
     assert await harness.security_rows() == []
@@ -72,6 +95,64 @@ async def test_look_options_are_passed_through(harness: Harness) -> None:
     assert look["logo_media_id"] == str(logo)
     assert look["bubble_position"] == "left"
     assert look["theme"] == "dark"
+
+
+async def test_branded_look_reaches_the_widget(harness: Harness) -> None:
+    def change(config: BotConfig) -> None:
+        look = config.look
+        look.colors.user_bubble = "#0F766E"
+        look.colors.header_background = "#111827"
+        look.typography.font = "serif"
+        look.shape.message_style = "flat"
+        look.panel.width = 440
+        look.header.subtitle = "We answer in seconds"
+        look.launcher.shape = "pill"
+        look.launcher.label = "Ask us"
+        look.launcher.teaser = "Need a hand?"
+        look.launcher.teaser_delay_s = 5
+        look.starter_questions = ["Pricing?", "Trial?"]
+
+    await harness.configure(change)
+    look = harness.config_of(await harness.embed())["look"]
+    # Unset optional colours are left out rather than sent as null.
+    assert look["colors"] == {
+        "accent": "#2563EB",
+        "background": "#FFFFFF",
+        "text": "#111827",
+        "user_bubble": "#0F766E",
+        "header_background": "#111827",
+    }
+    assert look["typography"]["font"] == "serif"
+    assert look["shape"]["message_style"] == "flat"
+    assert look["panel"]["width"] == 440
+    assert look["header"]["subtitle"] == "We answer in seconds"
+    assert look["launcher"] == {
+        "shape": "pill",
+        "size": 56,
+        "label": "Ask us",
+        "icon": "chat",
+        "teaser": "Need a hand?",
+        "teaser_delay_s": 5,
+    }
+    assert look["starter_questions"] == ["Pricing?", "Trial?"]
+    # Stored media ids, the greeting copy and other config never leak through the look.
+    assert "bubble_icon_media_id" not in look
+    assert "greeting" not in look
+    assert "privacy_notice" not in look
+
+
+async def test_starter_questions_cannot_break_out_of_script_tag(harness: Harness) -> None:
+    def change(config: BotConfig) -> None:
+        config.look.starter_questions = ["</script><script>alert(1)</script>"]
+        config.look.launcher.teaser = "<!-- </SCRIPT> &amp;"
+
+    await harness.configure(change)
+    response = await harness.embed()
+    _, _, rest = response.text.partition('id="scb-config">')
+    assert "<" not in rest.split("</script>", 1)[0]
+    look = harness.config_of(response)["look"]
+    assert look["starter_questions"] == ["</script><script>alert(1)</script>"]
+    assert look["launcher"]["teaser"] == "<!-- </SCRIPT> &amp;"
 
 
 async def test_config_json_cannot_break_out_of_script_tag(harness: Harness) -> None:

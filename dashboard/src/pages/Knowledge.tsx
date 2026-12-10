@@ -1,7 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import type { Chunk, ItemState, KImage, ReviewItem, Source, SourceStatus } from "../api/types";
-import { useApi, usePagedList } from "../app/context";
+import { useApi, useAuth, usePagedList } from "../app/context";
+import { ReadOnlyNote } from "../components/access";
 import { BotSelect } from "../components/pickers";
 import { Badge, Card, CheckField, ConfirmButton, Empty, ErrorNote, LoadMore, Loading, PageHead, SelectField, Tabs, TextField, type Tone } from "../components/ui";
 import { BotForm } from "../lib/botForm";
@@ -23,13 +24,15 @@ const stateTone = (s: ItemState): Tone => (s === "approved" ? "ok" : s === "held
 export function KnowledgePage() {
   const [botId, setBotId] = useState("");
   const [tab, setTab] = useState<Tab>("sources");
+  const { can } = useAuth();
   return (
     <>
       <PageHead title="Knowledge" subtitle="What each bot is allowed to answer from.">
         <BotSelect value={botId} onChange={setBotId} />
       </PageHead>
+      {!can("knowledge", "edit") && <ReadOnlyNote area="knowledge" />}
       {!botId ? (
-        <Empty>Choose a bot to manage its knowledge.</Empty>
+        <Empty>{can("bots", "view") ? "Choose a bot to manage its knowledge." : "Choosing a bot needs view access to Bots. Ask an owner for it."}</Empty>
       ) : (
         <>
           <Tabs
@@ -101,10 +104,11 @@ function SourcesTab({ botId }: { botId: string }) {
   });
   const reingest = useMutation({ mutationFn: (id: string) => api.reingest(id), onSuccess: refresh });
   const remove = useMutation({ mutationFn: (id: string) => api.deleteSource(id), onSuccess: refresh });
+  const editable = useAuth().can("knowledge", "edit");
 
   return (
     <>
-      <div className="grid cols-2">
+      {editable && <div className="grid cols-2">
         <Card title="Upload files">
           <input
             type="file"
@@ -149,7 +153,7 @@ function SourcesTab({ botId }: { botId: string }) {
             <ErrorNote error={addUrl.error} />
           </form>
         </Card>
-      </div>
+      </div>}
       <Card title="Sources">
         <ErrorNote error={q.error || reingest.error || remove.error} />
         {q.isPending && <Loading />}
@@ -185,12 +189,12 @@ function SourcesTab({ botId }: { botId: string }) {
                     <td className="num">{s.counts.images}</td>
                     <td>{Format.dateTime(s.last_ingested_at)}</td>
                     <td>
-                      <div className="row">
+                      {editable && <div className="row">
                         <button className="small" disabled={IN_PROGRESS.includes(s.status)} onClick={() => reingest.mutate(s.id)}>
                           Re-ingest
                         </button>
                         <ConfirmButton label="Delete" confirmLabel="Really delete" onConfirm={() => remove.mutate(s.id)} />
-                      </div>
+                      </div>}
                     </td>
                   </tr>
                 ))}
@@ -215,22 +219,23 @@ function StateFilter({ value, onChange }: { value: string; onChange: (v: string)
   );
 }
 
-function ChunkCard({ chunk, onState, busy }: { chunk: Chunk; onState: (s: ItemState) => void; busy: boolean }) {
+/** Without `onState` (view-only access) the card has no approve/exclude buttons. */
+function ChunkCard({ chunk, onState, busy }: { chunk: Chunk; onState?: (s: ItemState) => void; busy: boolean }) {
   return (
-    <div className="card" style={{ marginBottom: 8 }}>
-      <div className="row" style={{ justifyContent: "space-between" }}>
+    <div className="card item">
+      <div className="row between">
         <div className="row">
           <Badge tone={stateTone(chunk.state)}>{chunk.state}</Badge>
           <span className="hint">#{chunk.ordinal}</span>
           {chunk.headings.length > 0 && <span className="hint">{chunk.headings.join(" > ")}</span>}
         </div>
         <div className="row">
-          {chunk.state !== "approved" && <button className="small" disabled={busy} onClick={() => onState("approved")}>Approve</button>}
-          {chunk.state !== "excluded" && <button className="small danger" disabled={busy} onClick={() => onState("excluded")}>Exclude</button>}
+          {onState && chunk.state !== "approved" && <button className="small" disabled={busy} onClick={() => onState("approved")}>Approve</button>}
+          {onState && chunk.state !== "excluded" && <button className="small danger" disabled={busy} onClick={() => onState("excluded")}>Exclude</button>}
         </div>
       </div>
-      {chunk.screen_reasons.length > 0 && <div className="row" style={{ margin: "4px 0" }}>{chunk.screen_reasons.map((r, i) => <Badge key={i} tone="warn">{r}</Badge>)}</div>}
-      <div style={{ whiteSpace: "pre-wrap" }}>{Format.truncate(chunk.text, 800)}</div>
+      {chunk.screen_reasons.length > 0 && <div className="row item-flags">{chunk.screen_reasons.map((r, i) => <Badge key={i} tone="warn">{r}</Badge>)}</div>}
+      <div className="pre-wrap item-text">{Format.truncate(chunk.text, 800)}</div>
     </div>
   );
 }
@@ -242,9 +247,10 @@ function ChunksTab({ botId }: { botId: string }) {
   const [search, setSearch] = useState("");
   const list = usePagedList<Chunk>(["chunks", botId, state, search], (cursor) => api.chunks(botId, { state, q: search, limit: 50, cursor }));
   const setItem = useMutation({ mutationFn: ({ id, s }: { id: string; s: ItemState }) => api.setItemState("chunk", id, s), onSuccess: () => qc.invalidateQueries({ queryKey: ["chunks", botId] }) });
+  const editable = useAuth().can("knowledge", "edit");
   return (
     <>
-      <div className="row" style={{ alignItems: "flex-end", marginBottom: 8 }}>
+      <div className="row bottom filter-row table-filters">
         <StateFilter value={state} onChange={setState} />
         <TextField label="Text contains" value={search} onChange={setSearch} maxLength={200} />
       </div>
@@ -252,19 +258,19 @@ function ChunksTab({ botId }: { botId: string }) {
       {list.isPending && <Loading />}
       {!list.isPending && list.items.length === 0 && <Empty>No chunks match.</Empty>}
       {list.items.map((c) => (
-        <ChunkCard key={c.id} chunk={c} busy={setItem.isPending} onState={(s) => setItem.mutate({ id: c.id, s })} />
+        <ChunkCard key={c.id} chunk={c} busy={setItem.isPending} onState={editable ? (s) => setItem.mutate({ id: c.id, s }) : undefined} />
       ))}
       <LoadMore hasMore={list.hasMore} loading={list.loadingMore} onClick={list.loadMore} />
     </>
   );
 }
 
-function ImageCard({ image, url, onState, busy }: { image: KImage; url: string; onState: (s: ItemState) => void; busy: boolean }) {
+function ImageCard({ image, url, onState, busy }: { image: KImage; url: string; onState?: (s: ItemState) => void; busy: boolean }) {
   return (
-    <div className="card" style={{ marginBottom: 8 }}>
-      <div className="row" style={{ alignItems: "flex-start" }}>
+    <div className="card item">
+      <div className="row top">
         <img className="thumb" src={url} alt={image.caption ?? "Knowledge image"} loading="lazy" />
-        <div style={{ flex: 1, minWidth: 200 }}>
+        <div className="grow stack tight">
           <div className="row">
             <Badge tone={stateTone(image.state)}>{image.state}</Badge>
             {image.screen_reasons.map((r, i) => <Badge key={i} tone="warn">{r}</Badge>)}
@@ -273,8 +279,8 @@ function ImageCard({ image, url, onState, busy }: { image: KImage; url: string; 
           {image.ocr_text && <div className="hint">OCR: {Format.truncate(image.ocr_text, 300)}</div>}
         </div>
         <div className="row">
-          {image.state !== "approved" && <button className="small" disabled={busy} onClick={() => onState("approved")}>Approve</button>}
-          {image.state !== "excluded" && <button className="small danger" disabled={busy} onClick={() => onState("excluded")}>Exclude</button>}
+          {onState && image.state !== "approved" && <button className="small" disabled={busy} onClick={() => onState("approved")}>Approve</button>}
+          {onState && image.state !== "excluded" && <button className="small danger" disabled={busy} onClick={() => onState("excluded")}>Exclude</button>}
         </div>
       </div>
     </div>
@@ -287,16 +293,17 @@ function ImagesTab({ botId }: { botId: string }) {
   const [state, setState] = useState("");
   const list = usePagedList<KImage>(["images", botId, state], (cursor) => api.images(botId, { state, limit: 50, cursor }));
   const setItem = useMutation({ mutationFn: ({ id, s }: { id: string; s: ItemState }) => api.setItemState("image", id, s), onSuccess: () => qc.invalidateQueries({ queryKey: ["images", botId] }) });
+  const editable = useAuth().can("knowledge", "edit");
   return (
     <>
-      <div style={{ maxWidth: 220, marginBottom: 8 }}>
+      <div className="row bottom filter-row table-filters">
         <StateFilter value={state} onChange={setState} />
       </div>
       <ErrorNote error={list.error || setItem.error} />
       {list.isPending && <Loading />}
       {!list.isPending && list.items.length === 0 && <Empty>No images match.</Empty>}
       {list.items.map((i) => (
-        <ImageCard key={i.id} image={i} url={api.imageFileUrl(i.id)} busy={setItem.isPending} onState={(s) => setItem.mutate({ id: i.id, s })} />
+        <ImageCard key={i.id} image={i} url={api.imageFileUrl(i.id)} busy={setItem.isPending} onState={editable ? (s) => setItem.mutate({ id: i.id, s }) : undefined} />
       ))}
       <LoadMore hasMore={list.hasMore} loading={list.loadingMore} onClick={list.loadMore} />
     </>
@@ -328,27 +335,31 @@ function ReviewTab({ botId }: { botId: string }) {
       return n;
     });
   const act = (items: ReviewItem[], action: "approve" | "exclude") => items.length > 0 && items.length <= 500 && decide.mutate({ items, action });
+  const editable = useAuth().can("knowledge", "edit");
+  const onState = (r: ReviewItem) => (editable ? (s: ItemState) => act([r], s === "approved" ? "approve" : "exclude") : undefined);
   return (
     <>
-      <div className="row" style={{ alignItems: "flex-end", marginBottom: 8 }}>
+      <div className="row bottom filter-row table-filters">
         <SelectField label="Type" value={type} onChange={setType} placeholder="Chunks and images" options={[{ value: "chunk", label: "Chunks" }, { value: "image", label: "Images" }]} />
-        <button onClick={() => setPicked(new Set(list.items.map(keyOf)))} disabled={list.items.length === 0}>Select all loaded</button>
-        <button onClick={() => setPicked(new Set())} disabled={picked.size === 0}>Clear</button>
-        <button className="primary" disabled={chosen.length === 0 || decide.isPending} onClick={() => act(chosen, "approve")}>Approve {chosen.length || ""}</button>
-        <button className="danger" disabled={chosen.length === 0 || decide.isPending} onClick={() => act(chosen, "exclude")}>Exclude {chosen.length || ""}</button>
+        {editable && <>
+          <button onClick={() => setPicked(new Set(list.items.map(keyOf)))} disabled={list.items.length === 0}>Select all loaded</button>
+          <button onClick={() => setPicked(new Set())} disabled={picked.size === 0}>Clear</button>
+          <button className="primary" disabled={chosen.length === 0 || decide.isPending} onClick={() => act(chosen, "approve")}>Approve {chosen.length || ""}</button>
+          <button className="danger" disabled={chosen.length === 0 || decide.isPending} onClick={() => act(chosen, "exclude")}>Exclude {chosen.length || ""}</button>
+        </>}
       </div>
       <ErrorNote error={list.error || decide.error} />
       {decide.data && decide.data.missing.length > 0 && <div className="err">{decide.data.missing.length} items were already gone.</div>}
       {list.isPending && <Loading />}
       {!list.isPending && list.items.length === 0 && <Empty>Nothing is waiting for review.</Empty>}
       {list.items.map((r) => (
-        <div key={keyOf(r)} className="row" style={{ alignItems: "flex-start" }}>
-          <input type="checkbox" aria-label={`Select ${r.type} ${r.item.id}`} checked={picked.has(keyOf(r))} onChange={() => toggle(r)} style={{ marginTop: 16 }} />
-          <div style={{ flex: 1, minWidth: 0 }}>
+        <div key={keyOf(r)} className="row top review-row">
+          {editable && <input type="checkbox" aria-label={`Select ${r.type} ${r.item.id}`} checked={picked.has(keyOf(r))} onChange={() => toggle(r)} />}
+          <div className="grow">
             {r.type === "chunk" ? (
-              <ChunkCard chunk={r.item} busy={decide.isPending} onState={(s) => act([r], s === "approved" ? "approve" : "exclude")} />
+              <ChunkCard chunk={r.item} busy={decide.isPending} onState={onState(r)} />
             ) : (
-              <ImageCard image={r.item} url={api.imageFileUrl(r.item.id)} busy={decide.isPending} onState={(s) => act([r], s === "approved" ? "approve" : "exclude")} />
+              <ImageCard image={r.item} url={api.imageFileUrl(r.item.id)} busy={decide.isPending} onState={onState(r)} />
             )}
           </div>
         </div>
@@ -368,20 +379,19 @@ function RetrievalTab({ botId }: { botId: string }) {
   return (
     <>
       <form
-        className="row"
-        style={{ alignItems: "flex-start" }}
+        className="row form-row"
         onSubmit={(e) => {
           e.preventDefault();
           if (valid) run.mutate();
         }}
       >
-        <div style={{ flex: 1, minWidth: 240 }}>
+        <div className="grow">
           <TextField label="Question" value={question} onChange={setQuestion} maxLength={500} />
         </div>
-        <div style={{ width: 90 }}>
+        <div className="narrow">
           <TextField label="Top k" value={topK} onChange={setTopK} inputMode="numeric" error={Number.isInteger(k) && k >= 1 && k <= 20 ? undefined : "1-20"} />
         </div>
-        <button className="primary" type="submit" disabled={!valid || run.isPending} style={{ marginTop: 20 }}>Search</button>
+        <button className="primary" type="submit" disabled={!valid || run.isPending}>Search</button>
       </form>
       <ErrorNote error={run.error} />
       {run.data && (
@@ -393,7 +403,7 @@ function RetrievalTab({ botId }: { botId: string }) {
               <div className="hint">
                 score {p.score.toFixed(4)} · vector rank {p.rank_vector ?? Format.dash} · text rank {p.rank_text ?? Format.dash}
               </div>
-              <div style={{ whiteSpace: "pre-wrap" }}>{Format.truncate(p.chunk.text, 600)}</div>
+              <div className="pre-wrap">{Format.truncate(p.chunk.text, 600)}</div>
             </div>
           ))}
           {run.data.images.length > 0 && (

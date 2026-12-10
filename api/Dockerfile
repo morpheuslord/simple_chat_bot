@@ -36,6 +36,8 @@ RUN /opt/venv/bin/python -c "from huggingface_hub import snapshot_download; snap
 
 # ---- 3. runtime ----
 FROM python:3.12-slim AS runtime
+# Fixed uid/gid 10001, shared with the worker image. `scb-api serve` started as
+# root (api-admin in compose) chowns MEDIA_DIR to this user, then switches to it.
 RUN groupadd --system --gid 10001 app \
     && useradd --system --uid 10001 --gid app --home-dir /home/app --create-home --shell /usr/sbin/nologin app \
     && mkdir -p /data/media \

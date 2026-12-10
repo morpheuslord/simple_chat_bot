@@ -72,7 +72,7 @@ docker compose -p scb --env-file deploy/.env \
   -f deploy/compose.yaml -f deploy/compose.build.yaml up -d --build
 ```
 
-The override adds a `build:` section (context is the repository root) to the api, worker and dashboard images and tags them `scb-api:local`, `scb-worker:local` and `scb-dashboard:local`. The api image is built once and shared by `migrate`, `api-public` and `api-admin`. Expect the first build to take a long time and a lot of disk (torch, Docling and OCR models). Later builds reuse the cache.
+The override adds a `build:` section (context is the repository root) to the api, worker and dashboard images and tags them `scb-api:local`, `scb-worker:local` and `scb-dashboard:local`. The api image is built once and shared by `api-public` and `api-admin`. Expect the first build to take a long time and a lot of disk (torch, Docling and OCR models). Later builds reuse the cache.
 
 In Komodo you can build the same way: set the Stack's extra compose file to `deploy/compose.build.yaml` and enable "build on deploy" (the exact option names depend on your Komodo version).
 
@@ -118,11 +118,11 @@ Follow [Cloudflare setup](../getting-started/cloudflare.md) for the full detail.
 
 ## 4. Deploy
 
-Deploy the stack (Komodo, or the `docker compose up -d` command from step 1). The start order is automatic: postgres, `migrate` (one-shot), then `api-public`, `api-admin`, `worker`, `dashboard`, `cloudflared`.
+Deploy the stack (Komodo, or the `docker compose up -d` command from step 1). The start order is automatic: postgres and redis, then `api-admin` (migrates the database, then serves), then `api-public`, `worker`, `dashboard` once `api-admin` is healthy, then `cloudflared`. On a lab host, point `SCB_DATA_DIR` at a lab-only folder (for example `/root/simple_bot_data_lab`) so it never shares data with a real stack.
 
 ```bash
-docker compose -p scb ps
-docker compose -p scb logs migrate     # must end with the upgrade finishing, then exit 0
+docker compose -p scb ps               # 7 services, none exited
+docker compose -p scb logs api-admin   # "database is up to date" before the app starts
 ```
 
 The worker has a 60 second start period and the first start can take longer. If a container sits in `unhealthy`, jump to [Troubleshooting](#troubleshooting).
@@ -270,7 +270,7 @@ Do this from a device and network that are **not** on your exempt list.
 docker compose -p scb restart
 ```
 
-(or redeploy in Komodo). After it settles: you can still sign in (session may need a fresh login), bots, knowledge, bans and settings are all still there, `migrate` exits 0 again without errors, and the chat works. Run the smoke script again.
+(or redeploy in Komodo). After it settles: you can still sign in (session may need a fresh login), bots, knowledge, bans and settings are all still there, `api-admin` logs "database is up to date" again without errors, and the chat works. Run the smoke script again.
 
 ## 15. Backup and restore
 
@@ -278,16 +278,17 @@ Follow [Backup and restore](backup-restore.md). The lab version is a real fire d
 
 ```bash
 docker compose -p scb exec -T postgres pg_dump -U scb -Fc scb > scb-lab.dump
-docker run --rm -v scb_media:/data:ro -v "$PWD":/out alpine tar czf /out/media-lab.tgz -C /data .
+tar czf media-lab.tgz -C "$SCB_DATA_DIR/media" .
 ```
 
 Then destroy and restore. This **deletes the lab's data**, so only do it on the lab stack:
 
 ```bash
-docker compose -p scb down -v
+docker compose -p scb down
+rm -rf "$SCB_DATA_DIR"                 # the lab folder only; data is no longer in volumes, so `down -v` keeps it
 docker compose -p scb up -d postgres
 cat scb-lab.dump | docker compose -p scb exec -T postgres pg_restore -U scb -d scb --clean --if-exists
-docker run --rm -v scb_media:/data -v "$PWD":/in alpine tar xzf /in/media-lab.tgz -C /data
+mkdir -p "$SCB_DATA_DIR/media" && tar xzf media-lab.tgz -C "$SCB_DATA_DIR/media"
 docker compose -p scb up -d
 ```
 
@@ -378,7 +379,7 @@ sequenceDiagram
 | Symptom | Likely cause | Fix |
 |---|---|---|
 | `docker compose` says `set APP_MASTER_KEY` (or another variable) | Env file not found by compose | Pass `--env-file deploy/.env`, or in the smoke script set `ENV_FILE` |
-| `migrate` exits non-zero, nothing else starts | Postgres password changed after first start, or an incompatible edge migration | Read `docker compose -p scb logs migrate`. On a lab, `down -v` and start clean |
+| `api-admin` never turns healthy, nothing else starts | Postgres password changed after first start, or an incompatible edge migration | Read `docker compose -p scb logs api-admin`. On a lab, `down`, delete the lab `SCB_DATA_DIR`, and start clean |
 | Worker `unhealthy` for the first minutes | Models are loading; start period is 60 s | Wait, then check `logs worker`. Raise `WORKER_MEMORY` if it is OOM killed |
 | Worker killed during ingestion (exit 137) | Out of memory | Raise `WORKER_MEMORY` and `WORKER_CPUS`, lower `WORKER_THREADS` |
 | Path B build fails fetching models or packages | No internet during build, or disk full | Check connectivity and `docker system df`; retry |

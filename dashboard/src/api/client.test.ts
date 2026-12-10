@@ -124,4 +124,22 @@ describe("ApiClient", () => {
     const { client } = setup(jsonResponse(400, { error: { code: "x", message: "<img src=x onerror=alert(1)>" }, request_id: "r" }));
     await expect(client.get("/x")).rejects.toMatchObject({ message: "<img src=x onerror=alert(1)>" });
   });
+
+  it("reports a refused area (403 forbidden) but not a failed CSRF check or other errors", async () => {
+    const cases: [Response, number][] = [
+      [jsonResponse(403, { error: { code: "forbidden", message: "Your account cannot change bots." }, request_id: "r" }), 1],
+      [jsonResponse(403, { error: { code: "csrf_failed", message: "CSRF check failed." }, request_id: "r" }), 0],
+      [new Response("<html>proxy says no</html>", { status: 403 }), 0],
+      [jsonResponse(409, { error: { code: "conflict", message: "x" }, request_id: "r" }), 0],
+      [jsonResponse(401, { error: { code: "unauthenticated", message: "Sign in required." }, request_id: "r" }), 0],
+    ];
+    for (const [response, expected] of cases) {
+      const onForbidden = vi.fn();
+      const { client, onUnauthorized } = setup(response, { onForbidden });
+      await expect(client.post("/bots", {})).rejects.toBeInstanceOf(ApiError);
+      expect(onForbidden).toHaveBeenCalledTimes(expected);
+      if (expected) expect(onForbidden.mock.calls[0]![0]).toMatchObject({ status: 403, message: "Your account cannot change bots." });
+      expect(onUnauthorized).toHaveBeenCalledTimes(response.status === 401 ? 1 : 0);
+    }
+  });
 });

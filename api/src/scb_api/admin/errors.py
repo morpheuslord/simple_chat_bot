@@ -71,6 +71,14 @@ class Forbidden(AdminError):
     code = "forbidden"
 
 
+class MissingAccess(Forbidden):
+    """The signed-in user's role does not reach this part of the dashboard."""
+
+    def __init__(self, area: str, level: str) -> None:
+        verb = "change" if level == "edit" else "see"
+        super().__init__(f"Your account cannot {verb} {area}.")
+
+
 class CsrfFailed(Forbidden):
     code = "csrf_failed"
 

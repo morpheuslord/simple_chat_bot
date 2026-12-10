@@ -2,7 +2,7 @@
 
 ## Create the account
 
-The first admin comes from the environment on the **first start only**:
+The first admin comes from the environment on the **first start only**, and is an **owner** (full access, including user management):
 
 - `ADMIN_BOOTSTRAP_EMAIL`
 - `ADMIN_BOOTSTRAP_PASSWORD` (at least 12 characters, the app refuses to start with a shorter one)
@@ -33,15 +33,15 @@ After you can sign in:
 
 1. Remove `ADMIN_BOOTSTRAP_PASSWORD` from the environment.
 2. Redeploy the stack.
-3. Change your password from the dashboard if you want one that never lived in an environment file.
+3. Change your password under **Your account** (click your email at the bottom of the sidebar) if you want one that never lived in an environment file.
 
-## Add more admins
+## Add more users
 
-**Admins** page, **Add admin**. A new admin enrols TOTP at their first login. You cannot deactivate yourself or the last active admin. See [Admins](../dashboard/admins.md).
+**Users** page, **Add user**: email, an initial password and a role (owner, editor, viewer, or custom with a level per area). A new user enrols TOTP at their first login. You cannot change your own role or access, or switch off or delete yourself, and there is always at least one active owner. See [Users and access](../dashboard/admins.md).
 
 ## Lost your authenticator
 
-Another admin can use **Reset TOTP** on your account. If you are the only admin, clear the secret directly in the database, then sign in again and enrol a new device:
+An owner (or anyone with `users: edit` and at least your access) can use **Reset two-factor** on your account. If you are the only owner, clear the secret directly in the database, then sign in again and enrol a new device:
 
 ```bash
 docker compose exec postgres psql -U scb -d scb -c "UPDATE admins SET totp_secret = NULL WHERE email = 'you@example.com';"

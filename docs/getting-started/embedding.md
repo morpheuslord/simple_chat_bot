@@ -8,7 +8,9 @@ The host site adds **one script tag**. It needs no backend and holds no secret, 
 <script src="https://chat.example.com/loader.js" data-bot="b_xxxx" async></script>
 ```
 
-Replace `chat.example.com` with your `CHAT_DOMAIN` and `b_xxxx` with the bot's public ID. Add `data-position="left"` to put the bubble at the bottom left (the default is bottom right).
+Replace `chat.example.com` with your `CHAT_DOMAIN` and `b_xxxx` with the bot's public ID.
+
+The chat sits in the bottom corner chosen for the bot in the dashboard (**Bots → Look → Launcher → Position**), at the distance set there. To pin it to one corner on a particular site whatever the bot says, add `data-position="left"` or `data-position="right"` to the tag; the attribute wins over the bot's setting. Leave it out to let the dashboard decide, so a change there needs no change to your pages.
 
 === "Plain HTML"
 
@@ -89,6 +91,8 @@ flowchart LR
 ```
 
 The loader and the widget are different programs on different origins. The host page cannot read the iframe's contents, and the widget trusts only messages from the page that is on the allowed list.
+
+The widget tells the loader how big the frame must be and where it goes with one `scb:layout` message (and again whenever that changes, for example when the teaser pops up). The loader clamps every number, so a frame can never cover your whole page, and only goes full screen when the chat is open on a phone-sized viewport. Details: [postMessage between loader and iframe](../api/public.md#postmessage-between-loader-and-iframe).
 
 ## Local testing
 

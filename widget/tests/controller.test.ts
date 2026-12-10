@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FakeServer, type Harness, buildHarness, jsonResponse, settle } from "./support";
 
 const reply = (text: string, extra: Record<string, unknown> = {}) =>
@@ -525,5 +525,109 @@ describe("accessibility and keyboard", () => {
     expect(h.host.querySelector<HTMLElement>(".scb-panel")?.hidden).toBe(false);
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
     expect(h.host.querySelector<HTMLElement>(".scb-panel")?.hidden).toBe(true);
+  });
+});
+
+describe("starter questions", () => {
+  const look = { title: "Acme Bot", starter_questions: ["What does it cost?", "Is there a trial?"] };
+  const chips = (h: Harness) => Array.from(h.host.querySelectorAll<HTMLButtonElement>(".scb-starter"));
+
+  it("are offered under the greeting and sent like a typed message", async () => {
+    const h = buildHarness({ config: { look } });
+    await settle();
+    expect(chips(h).map((c) => c.textContent)).toEqual(look.starter_questions);
+    chips(h)[1]?.click();
+    await settle();
+    const chat = h.server.calls.find((c) => c.path === "/v1/chat");
+    expect(chat?.body).toEqual({ message: "Is there a trial?" });
+    expect(chat?.headers.Authorization).toBe("Bearer key-1");
+    expect(h.texts()).toEqual(["Hello there", "Is there a trial?", "Sure."]);
+    expect(chips(h)).toHaveLength(0);
+  });
+
+  it("go through the same gates: nothing is sent while a message is in flight", async () => {
+    const h = buildHarness({ config: { look } });
+    await settle();
+    const stale = chips(h)[0];
+    let release: () => void = () => undefined;
+    h.server.queueChat(() => new Promise((resolve) => (release = () => resolve(reply("ok")))));
+    void h.send("typed first");
+    await settle();
+    // The typed message removed them; a stale reference still cannot send.
+    expect(chips(h)).toHaveLength(0);
+    stale?.click();
+    release();
+    await settle();
+    expect(h.server.count("/v1/chat")).toBe(1);
+    expect(h.texts()).toEqual(["Hello there", "typed first", "ok"]);
+  });
+
+  it("a server refusal still applies to a starter question", async () => {
+    const h = buildHarness({ config: { look } });
+    await settle();
+    h.server.queueChat(() => err("blocked", 403));
+    chips(h)[0]?.click();
+    await settle();
+    expect(h.texts().at(-1)).toBe("This chat is not available to you right now.");
+    expect(h.host.querySelector<HTMLTextAreaElement>("textarea")?.disabled).toBe(true);
+  });
+
+  it("are not offered again once the visitor has asked something", async () => {
+    const first = buildHarness({ config: { look } });
+    await settle();
+    await first.send("question");
+    const second = buildHarness({ server: first.server, config: { look } });
+    expect(second.host.querySelector(".scb-starters")).toBeNull();
+  });
+
+  it("are offered again on a later page if the visitor never asked", async () => {
+    buildHarness({ config: { look } });
+    await settle();
+    const next = buildHarness({ config: { look } });
+    expect(chips(next)).toHaveLength(2);
+  });
+});
+
+describe("teaser", () => {
+  const look = { title: "Acme Bot", launcher: { teaser: "Need a hand?", teaser_delay_s: 2 } };
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("is scheduled for a new visitor in bubble mode", () => {
+    vi.useFakeTimers();
+    const h = buildHarness({ mode: "bubble", config: { look } });
+    vi.advanceTimersByTime(2000);
+    expect(h.host.querySelector(".scb-teaser-text")?.textContent).toBe("Need a hand?");
+  });
+
+  it("a dismissal holds for the rest of the visit", () => {
+    vi.useFakeTimers();
+    const h = buildHarness({ mode: "bubble", config: { look } });
+    vi.advanceTimersByTime(2000);
+    h.host.querySelector<HTMLButtonElement>(".scb-teaser-close")?.click();
+    expect(h.session.teaserSeen()).toBe(true);
+    const next = buildHarness({ mode: "bubble", config: { look } });
+    vi.advanceTimersByTime(10_000);
+    expect(next.host.querySelector(".scb-teaser")).toBeNull();
+  });
+
+  it("opening the chat counts as seeing it", () => {
+    vi.useFakeTimers();
+    const h = buildHarness({ mode: "bubble", config: { look } });
+    h.host.querySelector<HTMLButtonElement>(".scb-launcher")?.click();
+    expect(h.session.teaserSeen()).toBe(true);
+    vi.advanceTimersByTime(10_000);
+    expect(h.host.querySelector(".scb-teaser")).toBeNull();
+  });
+
+  it("still works without storage, for this page only", () => {
+    vi.useFakeTimers();
+    const h = buildHarness({ mode: "bubble", config: { look }, storage: null });
+    vi.advanceTimersByTime(2000);
+    h.host.querySelector<HTMLButtonElement>(".scb-teaser-close")?.click();
+    expect(h.host.querySelector(".scb-teaser")).toBeNull();
+    expect(h.session.teaserSeen()).toBe(false);
   });
 });

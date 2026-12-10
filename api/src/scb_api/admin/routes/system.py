@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import Request
+from scb_core.db.enums import AdminArea
 
 from ..auth_service import AdminAccountService
 from ..ports import AdminRecord, OverviewService, SettingsService
@@ -17,6 +18,8 @@ from .base import RouteGroup
 
 
 class AdminRoutes(RouteGroup):
+    area = AdminArea.USERS
+
     def __init__(self, audit: AuditRecorder, accounts: AdminAccountService) -> None:
         super().__init__(audit)
         self._accounts = accounts
@@ -39,21 +42,33 @@ class AdminRoutes(RouteGroup):
         return Page[AdminOut](items=await self._accounts.list())
 
     async def create_admin(self, body: AdminCreate, request: Request) -> AdminOut:
-        out = await self._accounts.create(body.email, body.password)
-        await self._audit.record(request, "admin.create", target_id=out.id)
+        actor: AdminRecord = request.state.admin
+        out = await self._accounts.create(actor, body)
+        await self._audit.record(request, "admin.create", target_id=out.id, **self._access_of(out))
         return out
 
     async def update_admin(self, admin_id: UUID, body: AdminUpdate, request: Request) -> AdminOut:
         actor: AdminRecord = request.state.admin
         out = await self._accounts.update(actor, admin_id, body)
         await self._audit.record(
-            request, "admin.update", target_id=admin_id, fields=sorted(body.model_fields_set)
+            request,
+            "admin.update",
+            target_id=admin_id,
+            fields=sorted(body.model_fields_set),
+            is_active=out.is_active,
+            **self._access_of(out),
         )
         return out
 
     async def reset_totp(self, admin_id: UUID, request: Request) -> None:
-        await self._accounts.reset_totp(admin_id)
+        actor: AdminRecord = request.state.admin
+        await self._accounts.reset_totp(actor, admin_id)
         await self._audit.record(request, "admin.reset_totp", target_id=admin_id)
+
+    @staticmethod
+    def _access_of(user: AdminOut) -> dict[str, Any]:
+        """The role and effective access, as plain JSON for the audit row."""
+        return user.model_dump(mode="json", include={"role", "permissions"})
 
     async def delete_admin(self, admin_id: UUID, request: Request) -> None:
         actor: AdminRecord = request.state.admin
@@ -62,6 +77,8 @@ class AdminRoutes(RouteGroup):
 
 
 class SettingsRoutes(RouteGroup):
+    area = AdminArea.SETTINGS
+
     def __init__(
         self, audit: AuditRecorder, settings: SettingsService, overview: OverviewService
     ) -> None:
@@ -76,7 +93,14 @@ class SettingsRoutes(RouteGroup):
         r.add_api_route(
             "/settings/signing-keys/rotate", self.rotate, methods=["POST"], response_model=RotateOut
         )
-        r.add_api_route("/overview", self.overview, methods=["GET"], response_model=OverviewOut)
+        # The overview is mostly traffic, so it is read with access to requests.
+        r.add_api_route(
+            "/overview",
+            self.overview,
+            methods=["GET"],
+            response_model=OverviewOut,
+            area=AdminArea.REQUESTS,
+        )
 
     async def get_settings(self) -> SettingsOut:
         return await self._settings.get()

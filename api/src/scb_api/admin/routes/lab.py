@@ -7,6 +7,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import Depends, Query, Request
+from scb_core.db.enums import AccessLevel, AdminArea
 
 from ..ports import AdminRecord, CostService, LabService, PlaygroundService
 from ..schemas.common import Page, PageParams, page_params
@@ -36,6 +37,8 @@ Paging = Annotated[PageParams, Depends(page_params)]
 
 
 class PlaygroundRoutes(RouteGroup):
+    area = AdminArea.PLAYGROUND
+
     def __init__(
         self, audit: AuditRecorder, playground: PlaygroundService, lab: LabService
     ) -> None:
@@ -172,6 +175,8 @@ class PlaygroundRoutes(RouteGroup):
 
 
 class CostRoutes(RouteGroup):
+    area = AdminArea.COST
+
     def __init__(self, audit: AuditRecorder, cost: CostService) -> None:
         super().__init__(audit)
         self._cost = cost
@@ -190,7 +195,11 @@ class CostRoutes(RouteGroup):
             response_model=TokenAveragesOut,
         )
         r.add_api_route(
-            "/cost/calculator", self.calculate, methods=["POST"], response_model=CalculatorOut
+            "/cost/calculator",
+            self.calculate,
+            methods=["POST"],
+            response_model=CalculatorOut,
+            level=AccessLevel.VIEW,  # only arithmetic on the posted numbers
         )
 
     async def actual(

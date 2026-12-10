@@ -177,6 +177,15 @@ describe("Loader frame", () => {
     expect(frame.style.width).toBe("100%");
   });
 
+  it("re-applies size when the window resizes, on the wide side too", () => {
+    loader = Loader.fromScript(script({ src: `${CHAT}/loader.js`, "data-bot": "b_1" }));
+    const frame = frameOf(loader!);
+    post(frame, { type: "scb:open" });
+    window.innerWidth = 380 + 520;
+    window.dispatchEvent(new Event("resize"));
+    expect(frame.style.width).toBe("404px");
+  });
+
   it("stop removes the frame and stops listening", () => {
     loader = Loader.fromScript(script({ src: `${CHAT}/loader.js`, "data-bot": "b_1" }));
     const frame = frameOf(loader!);
@@ -191,5 +200,89 @@ describe("Loader frame", () => {
     loader = Loader.fromScript(script({ src: `${CHAT}/loader.js`, "data-bot": "b_1" }));
     frameOf(loader!);
     expect(Object.keys(window).length).toBe(before);
+  });
+});
+
+describe("Loader layout from the widget", () => {
+  const LAYOUT = {
+    type: "scb:layout",
+    side: "right",
+    margin_x: 28,
+    margin_y: 4,
+    closed_width: 284,
+    closed_height: 189,
+    open_width: 464,
+    open_height: 700,
+  };
+  const start = (attrs: Record<string, string> = {}): HTMLIFrameElement => {
+    loader = Loader.fromScript(script({ src: `${CHAT}/loader.js`, "data-bot": "b_1", ...attrs }));
+    return frameOf(loader!);
+  };
+
+  it("sizes and places the closed and open frame from the layout", () => {
+    const frame = start();
+    post(frame, LAYOUT);
+    expect([frame.style.width, frame.style.height, frame.style.right, frame.style.bottom]).toEqual(["284px", "189px", "28px", "4px"]);
+    post(frame, { type: "scb:open" });
+    expect([frame.style.width, frame.style.height]).toEqual(["464px", "700px"]);
+    post(frame, { type: "scb:close" });
+    expect(frame.style.width).toBe("284px");
+  });
+
+  it("follows the bot's side unless the page chose one", () => {
+    const frame = start();
+    post(frame, { ...LAYOUT, side: "left" });
+    expect([frame.style.left, frame.style.right]).toEqual(["28px", ""]);
+    loader?.stop();
+    const pinned = start({ "data-position": "right" });
+    post(pinned, { ...LAYOUT, side: "left" });
+    expect([pinned.style.left, pinned.style.right]).toEqual(["", "28px"]);
+  });
+
+  it("keeps the open frame inside small viewports, and the teaser frame on phones", () => {
+    window.innerHeight = 600;
+    const frame = start();
+    post(frame, LAYOUT);
+    post(frame, { type: "scb:open" });
+    expect(frame.style.height).toBe("592px");
+    post(frame, { type: "scb:close" });
+    window.innerWidth = 300;
+    window.dispatchEvent(new Event("resize"));
+    expect(frame.style.width).toBe("244px");
+    post(frame, { type: "scb:open" });
+    expect(frame.style.width).toBe("100%");
+  });
+
+  it("clamps absurd numbers so the frame can never take over the page", () => {
+    const frame = start();
+    post(frame, { ...LAYOUT, margin_x: -500, margin_y: 1e9, closed_width: 1e9, closed_height: -1, open_width: 3.7, open_height: 1e12 });
+    window.innerWidth = 5000;
+    window.innerHeight = 5000;
+    window.dispatchEvent(new Event("resize"));
+    expect([frame.style.right, frame.style.bottom, frame.style.width, frame.style.height]).toEqual(["0px", "64px", "1200px", "40px"]);
+    post(frame, { type: "scb:open" });
+    expect([frame.style.width, frame.style.height]).toEqual(["40px", "1200px"]);
+  });
+
+  it.each([
+    ["no side", { ...LAYOUT, side: undefined }],
+    ["odd side", { ...LAYOUT, side: "top" }],
+    ["missing number", { ...LAYOUT, open_width: undefined }],
+    ["string number", { ...LAYOUT, closed_width: "284" }],
+    ["NaN", { ...LAYOUT, margin_x: NaN }],
+    ["Infinity", { ...LAYOUT, open_height: Infinity }],
+    ["null", { ...LAYOUT, closed_height: null }],
+    ["object", { ...LAYOUT, margin_y: { valueOf: (): number => 4 } }],
+  ])("ignores a layout with %s", (_name, data) => {
+    const frame = start();
+    post(frame, data);
+    expect([frame.style.width, frame.style.height, frame.style.right]).toEqual(["80px", "80px", "12px"]);
+  });
+
+  it("ignores a layout from the wrong origin or another window", () => {
+    const frame = start();
+    post(frame, LAYOUT, "https://evil.example");
+    post(frame, LAYOUT, CHAT, window);
+    expect(frame.style.width).toBe("80px");
   });
 });

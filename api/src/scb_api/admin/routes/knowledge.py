@@ -6,6 +6,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import Depends, File, Query, Request, Response, UploadFile
+from scb_core.db.enums import AccessLevel, AdminArea
 
 from ..errors import BadRequest
 from ..ports import KnowledgeService
@@ -32,6 +33,8 @@ State = Annotated[ItemState | None, Query()]
 
 
 class KnowledgeRoutes(RouteGroup):
+    area = AdminArea.KNOWLEDGE
+
     def __init__(
         self, audit: AuditRecorder, knowledge: KnowledgeService, uploads: UploadValidator
     ) -> None:
@@ -108,6 +111,7 @@ class KnowledgeRoutes(RouteGroup):
             self.preview,
             methods=["POST"],
             response_model=PreviewOut,
+            level=AccessLevel.VIEW,  # a search over the knowledge; changes nothing
         )
 
     async def list_sources(self, bot_id: UUID, page: Paging) -> Page[SourceOut]:

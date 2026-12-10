@@ -1,7 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import type { Ban } from "../api/types";
-import { useApi, usePagedList } from "../app/context";
+import { useApi, useAuth, usePagedList } from "../app/context";
+import { ReadOnlyNote } from "../components/access";
 import { Badge, Card, ConfirmButton, Empty, ErrorNote, LoadMore, Loading, PageHead, Tabs, TextField } from "../components/ui";
 import { LabelBadge } from "../components/Trace";
 import { Format } from "../lib/format";
@@ -11,10 +12,11 @@ type Tab = "active" | "past" | "review" | "exempt" | "score";
 
 export function BansPage() {
   const [tab, setTab] = useState<Tab>("active");
+  const { can } = useAuth();
   return (
     <>
       <PageHead title="Bans" subtitle="Blocked addresses, permanent-ban review and the exempt list." />
-      <ManualBan />
+      {can("bans", "edit") ? <ManualBan /> : <ReadOnlyNote area="bans" />}
       <Tabs
         active={tab}
         onChange={setTab}
@@ -23,7 +25,8 @@ export function BansPage() {
           { key: "past", label: "Past" },
           { key: "review", label: "Permanent review" },
           { key: "exempt", label: "Exempt list" },
-          { key: "score", label: "Score history" },
+          // Score history reads the request log.
+          ...(can("requests", "view") ? [{ key: "score" as const, label: "Score history" }] : []),
         ]}
       />
       {tab === "active" && <BanTable status="active" />}
@@ -66,8 +69,7 @@ function ManualBan() {
   return (
     <Card title="Ban an address">
       <form
-        className="row"
-        style={{ alignItems: "flex-start" }}
+        className="row form-row"
         onSubmit={(e) => {
           e.preventDefault();
           if (netOk && reason.trim() && hoursOk) ban.mutate();
@@ -76,7 +78,7 @@ function ManualBan() {
         <TextField label="IP or CIDR" value={network} onChange={setNetwork} placeholder="203.0.113.7 or 203.0.113.0/24" error={network && !netOk ? "Enter an IP or CIDR no wider than /16 (IPv4) or /48 (IPv6)." : undefined} maxLength={50} />
         <TextField label="Reason" value={reason} onChange={setReason} maxLength={300} />
         <TextField label="Hours (empty = until lifted)" value={hours} onChange={setHours} inputMode="numeric" error={hoursOk ? undefined : "Whole hours, 1 or more."} />
-        <button className="primary" type="submit" disabled={!netOk || !reason.trim() || !hoursOk || ban.isPending} style={{ marginTop: 20 }}>
+        <button className="primary" type="submit" disabled={!netOk || !reason.trim() || !hoursOk || ban.isPending}>
           Ban
         </button>
       </form>
@@ -117,11 +119,12 @@ function BanTable({ status }: { status: "active" | "past" }) {
   const api = useApi();
   const list = usePagedList<Ban>(["bans", status], (cursor) => api.bans({ status, limit: 50, cursor }));
   const { lift, confirm } = useBanActions();
+  const editable = useAuth().can("bans", "edit");
   return (
     <>
       <ErrorNote error={list.error || lift.error || confirm.error} />
       {list.isPending && <Loading />}
-      {!list.isPending && list.items.length === 0 && <Empty>No {status} bans.</Empty>}
+      {!list.isPending && list.items.length === 0 && <Empty>{status === "active" ? "No active bans. Addresses are banned automatically when their score crosses the threshold in Settings." : "No past bans."}</Empty>}
       {list.items.length > 0 && (
         <Card>
           <div className="table-wrap">
@@ -130,7 +133,7 @@ function BanTable({ status }: { status: "active" | "past" }) {
               <tbody>
                 {list.items.map((b) => (
                   <BanRow key={b.id} ban={b}>
-                    {status === "active" && <ConfirmButton label="Unban" confirmLabel="Confirm unban" className="small" onConfirm={() => lift.mutate(b.id)} />}
+                    {status === "active" && editable && <ConfirmButton label="Unban" confirmLabel="Confirm unban" className="small" onConfirm={() => lift.mutate(b.id)} />}
                   </BanRow>
                 ))}
               </tbody>
@@ -147,11 +150,12 @@ function ReviewTable() {
   const api = useApi();
   const list = usePagedList<Ban>(["bans", "review"], () => api.permanentReview());
   const { confirm, dismiss } = useBanActions();
+  const editable = useAuth().can("bans", "edit");
   return (
     <>
-      <div className="hint" style={{ marginBottom: 8 }}>
+      <p className="hint section-note">
         Addresses with repeated temporary bans. Until you confirm, the 7-day ban applies. Shared addresses (offices, mobile networks) are why this is manual.
-      </div>
+      </p>
       <ErrorNote error={list.error || confirm.error || dismiss.error} />
       {list.isPending && <Loading />}
       {!list.isPending && list.items.length === 0 && <Empty>Nothing is waiting for a decision.</Empty>}
@@ -163,10 +167,10 @@ function ReviewTable() {
               <tbody>
                 {list.items.map((b) => (
                   <BanRow key={b.id} ban={b}>
-                    <div className="row">
+                    {editable && <div className="row">
                       <ConfirmButton label="Make permanent" confirmLabel="Confirm permanent" onConfirm={() => confirm.mutate(b.id)} />
                       <button className="small" onClick={() => dismiss.mutate(b.id)}>Dismiss flag</button>
-                    </div>
+                    </div>}
                   </BanRow>
                 ))}
               </tbody>
@@ -188,35 +192,38 @@ function Exemptions() {
   const add = useMutation({ mutationFn: () => api.addExemption(network.trim(), note.trim()), onSuccess: () => { setNetwork(""); setNote(""); void refresh(); } });
   const del = useMutation({ mutationFn: (id: string) => api.deleteExemption(id), onSuccess: refresh });
   const ok = Network.isNetwork(network);
+  const editable = useAuth().can("bans", "edit");
   return (
     <>
-      <Card title="Exempt an address">
-        <div className="hint">Exempt addresses are never scored or banned, but are still rate limited and logged.</div>
-        <form className="row" style={{ alignItems: "flex-start" }} onSubmit={(e) => { e.preventDefault(); if (ok) add.mutate(); }}>
+      {editable && <Card title="Exempt an address">
+        <p className="hint section-note">Exempt addresses are never scored or banned, but are still rate limited and logged.</p>
+        <form className="row form-row" onSubmit={(e) => { e.preventDefault(); if (ok) add.mutate(); }}>
           <TextField label="IP or CIDR" value={network} onChange={setNetwork} error={network && !ok ? "Enter an IP or CIDR." : undefined} maxLength={50} />
           <TextField label="Note" value={note} onChange={setNote} maxLength={200} />
-          <button className="primary" type="submit" disabled={!ok || add.isPending} style={{ marginTop: 20 }}>Add</button>
+          <button className="primary" type="submit" disabled={!ok || add.isPending}>Add</button>
         </form>
         <ErrorNote error={add.error} />
-      </Card>
+      </Card>}
       <ErrorNote error={q.error || del.error} />
       {q.isPending && <Loading />}
       {q.data && q.data.items.length === 0 && <Empty>No exemptions.</Empty>}
       {q.data && q.data.items.length > 0 && (
         <Card>
-          <table>
-            <thead><tr><th>Network</th><th>Note</th><th>Added</th><th /></tr></thead>
-            <tbody>
-              {q.data.items.map((x) => (
-                <tr key={x.id}>
-                  <td className="mono">{x.network}</td>
-                  <td>{x.note}</td>
-                  <td>{Format.dateTime(x.created_at)}</td>
-                  <td><ConfirmButton label="Remove" confirmLabel="Confirm remove" onConfirm={() => del.mutate(x.id)} /></td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <div className="table-wrap">
+            <table>
+              <thead><tr><th>Network</th><th>Note</th><th>Added</th><th /></tr></thead>
+              <tbody>
+                {q.data.items.map((x) => (
+                  <tr key={x.id}>
+                    <td className="mono">{x.network}</td>
+                    <td>{x.note}</td>
+                    <td>{Format.dateTime(x.created_at)}</td>
+                    <td>{editable && <ConfirmButton label="Remove" confirmLabel="Confirm remove" onConfirm={() => del.mutate(x.id)} />}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </Card>
       )}
     </>
@@ -230,26 +237,31 @@ function ScoreLookup() {
   const q = useQuery({ queryKey: ["score", submitted], queryFn: () => api.score(submitted), enabled: submitted !== "" });
   return (
     <>
-      <form className="row" style={{ alignItems: "flex-start" }} onSubmit={(e) => { e.preventDefault(); setSubmitted(hash.trim()); }}>
-        <TextField label="IP hash (from the Requests log)" value={hash} onChange={setHash} maxLength={128} />
-        <button className="primary" type="submit" disabled={!/^[0-9a-zA-Z_-]{4,128}$/.test(hash.trim())} style={{ marginTop: 20 }}>Look up</button>
+      <form className="row form-row" onSubmit={(e) => { e.preventDefault(); setSubmitted(hash.trim()); }}>
+        <TextField label="IP hash (from the Requests log)" className="mono" value={hash} onChange={setHash} maxLength={128} />
+        <button className="primary" type="submit" disabled={!/^[0-9a-zA-Z_-]{4,128}$/.test(hash.trim())}>Look up</button>
       </form>
       <ErrorNote error={q.error} />
       {q.isFetching && <Loading />}
       {q.data && (
         <Card title={`Current score: ${q.data.current_score}`}>
-          {q.data.events.length === 0 && <Empty>No scoring events.</Empty>}
-          <table>
-            <tbody>
-              {q.data.events.map((e) => (
-                <tr key={e.id}>
-                  <td>{Format.dateTime(e.at)}</td>
-                  <td>{e.event ?? <LabelBadge label={e.label} />}</td>
-                  <td className="num">+{e.score_delta}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          {q.data.events.length === 0 && <Empty>No scoring events for this address.</Empty>}
+          {q.data.events.length > 0 && (
+            <div className="table-wrap">
+              <table>
+                <thead><tr><th>Time</th><th>Event</th><th className="num">Score</th></tr></thead>
+                <tbody>
+                  {q.data.events.map((e) => (
+                    <tr key={e.id}>
+                      <td>{Format.dateTime(e.at)}</td>
+                      <td>{e.event ?? <LabelBadge label={e.label} />}</td>
+                      <td className="num">+{e.score_delta}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </Card>
       )}
     </>

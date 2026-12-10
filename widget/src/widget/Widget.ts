@@ -69,11 +69,7 @@ export class Widget {
       bridge,
     );
     const host = doc.getElementById("scb-root") ?? doc.body.appendChild(doc.createElement("div"));
-    const panel = new ChatPanel(host, config, mode, {
-      onSend: (text) => void controller.handleSend(text),
-      onOpen: () => controller.handleOpen(),
-      onClose: () => controller.handleClose(),
-    });
+    const panel = new ChatPanel(host, config, mode, controller.panelEvents());
     controller.bind(panel);
     bridge.listen(() => controller.toggle());
     controller.start();

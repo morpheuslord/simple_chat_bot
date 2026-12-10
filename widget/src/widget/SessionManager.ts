@@ -34,6 +34,10 @@ export class SessionManager {
     return `scb:reconnect:${this.botId}`;
   }
 
+  private get teaserKey(): string {
+    return `scb:teaser:${this.botId}`;
+  }
+
   // Returns the live session, loading from storage on first use.
   current(): SessionState | null {
     if (!this.state) this.state = this.read();
@@ -104,6 +108,16 @@ export class SessionManager {
     } catch {
       return null;
     }
+  }
+
+  // Once the visitor has dismissed the teaser or opened the chat, the teaser
+  // stays away for the rest of the visit, across pages of the host site.
+  teaserSeen(): boolean {
+    return this.get(this.teaserKey) !== null;
+  }
+
+  markTeaserSeen(): void {
+    this.set(this.teaserKey, "1");
   }
 
   loadTranscript(): TranscriptEntry[] {

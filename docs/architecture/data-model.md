@@ -36,6 +36,8 @@ erDiagram
         text password_hash
         bytea totp_secret
         bool is_active
+        text role
+        jsonb permissions
     }
     admin_sessions {
         uuid id PK
@@ -250,12 +252,12 @@ erDiagram
 
 | Table | Purpose | Notes |
 |---|---|---|
-| `admins` | Dashboard users | `email` unique. `password_hash` is argon2. `totp_secret` is sealed. |
+| `admins` | Dashboard users | `email` unique. `password_hash` is argon2. `totp_secret` is sealed. `role` is `owner`, `editor`, `viewer` or `custom` (default `viewer`; migration 0003 made every existing admin an `owner`). `permissions` is `{area: level}` and only read for `custom`; the API computes effective access from the role in one place. |
 | `admin_sessions` | Signed-in dashboard sessions | `token_hash` unique. Only the hash of the token is stored. |
 | `providers` | Configured LLM providers | `kind` is one of `openai`, `anthropic`, `google`, `groq`, `mistral`, `openrouter`, `bedrock`, `ollama`, `openai_compatible`. `credentials` is sealed (AES-256-GCM). |
 | `model_prices` | Price per million tokens | `numeric(12,6)`. Unique on `(provider_kind, model_name)`. `source` is `default` or `manual`. |
 | `bots` | Bot identity and configuration | `public_id` unique. `allowed_origins` is `text[]`. `config` is `jsonb` (look, limits, sales, models, messages, scoring). |
-| `media` | Stored files | `kind` is `logo`, `bubble_icon`, `knowledge_image` or `source_file` (an uploaded knowledge file before conversion, added by migration `0002`). File lives on the media volume at `path`. |
+| `media` | Stored files | `kind` is `logo`, `bubble_icon`, `knowledge_image` or `source_file` (an uploaded knowledge file before conversion, added by migration `0002`). File lives in the media folder (`MEDIA_DIR`, host `SCB_DATA_DIR/media`) at `path`. |
 | `knowledge_sources` | Files, URLs and crawls | `status`: `queued`, `converting`, `ocr`, `screening`, `embedding`, `ready`, `needs_review`, `failed`. For a file, `settings.media_id` names its `source_file` media row. For a URL or crawl, `settings` holds `max_depth`, `max_pages`, `use_sitemap` and `recrawl_every_hours`. |
 | `knowledge_chunks` | Searchable passages | `state`: `approved`, `held`, `excluded`. `tsv` is generated from `text`. `embedding` is `vector(384)`. HNSW index (cosine) on `embedding`, GIN on `tsv`. |
 | `knowledge_images` | Figures and uploaded images | Linked to a `media` file, with caption, OCR text and a state. |

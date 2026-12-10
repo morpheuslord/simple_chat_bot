@@ -6,6 +6,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import Depends, File, Form, Request, Response, UploadFile
+from scb_core.db.enums import AdminArea
 
 from ..ports import BotService
 from ..schemas.bots import BotCreate, BotOut, BotPatch, EmbedOut, MediaOut
@@ -18,6 +19,8 @@ Paging = Annotated[PageParams, Depends(page_params)]
 
 
 class BotRoutes(RouteGroup):
+    area = AdminArea.BOTS
+
     def __init__(self, audit: AuditRecorder, bots: BotService, uploads: UploadValidator) -> None:
         super().__init__(audit)
         self._bots = bots

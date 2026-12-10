@@ -1,5 +1,7 @@
 """Fixed value sets stored in database columns."""
 
+from __future__ import annotations
+
 from enum import StrEnum
 
 
@@ -82,3 +84,39 @@ class BanKind(StrEnum):
     TEMPORARY = "temporary"
     MANUAL = "manual"
     PERMANENT = "permanent"
+
+
+class AdminRole(StrEnum):
+    """What a dashboard user is. Owners can do everything; custom users get a stored map."""
+
+    OWNER = "owner"
+    EDITOR = "editor"
+    VIEWER = "viewer"
+    CUSTOM = "custom"
+
+
+class AdminArea(StrEnum):
+    """One part of the dashboard that access is granted on."""
+
+    BOTS = "bots"
+    KNOWLEDGE = "knowledge"
+    REQUESTS = "requests"
+    BANS = "bans"
+    PLAYGROUND = "playground"
+    COST = "cost"
+    PROVIDERS = "providers"
+    SETTINGS = "settings"
+    USERS = "users"
+
+
+class AccessLevel(StrEnum):
+    """How much a user may do in an area. Each level includes the ones before it."""
+
+    NONE = "none"
+    VIEW = "view"
+    EDIT = "edit"
+
+    def covers(self, needed: AccessLevel) -> bool:
+        """True when this level is at least `needed`."""
+        order = list(AccessLevel)
+        return order.index(self) >= order.index(needed)

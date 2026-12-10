@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import base64
+from collections.abc import Iterable, Mapping
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
@@ -20,6 +22,7 @@ from scb_api.admin.schemas.providers import (
 )
 from scb_core.bots import BotConfig
 from scb_core.clock import Clock
+from scb_core.db.enums import AdminRole
 
 
 class FakeClock(Clock):
@@ -109,10 +112,26 @@ class MemoryDirectory:
     async def count_active(self) -> int:
         return sum(a.is_active for a in self.rows.values())
 
-    async def create(self, email: str, password_hash: str) -> AdminRecord:
-        rec = AdminRecord(uuid4(), email, password_hash, None, True, self._clock.now())
+    async def create(
+        self, email: str, password_hash: str, role: AdminRole, permissions: Mapping[str, str]
+    ) -> AdminRecord:
+        rec = AdminRecord(
+            uuid4(), email, password_hash, None, True, self._clock.now(), role, dict(permissions)
+        )
         self.rows[rec.id] = rec
         return rec
+
+    @staticmethod
+    def _owners(rows: Iterable[AdminRecord]) -> int:
+        return sum(a.is_active and a.role == AdminRole.OWNER for a in rows)
+
+    def _keep_an_owner(self, admin_id: UUID, after: AdminRecord | None) -> None:
+        """Refuse a change to one row (None: deleting it) that leaves no active owner."""
+        others = [a for a in self.rows.values() if a.id != admin_id]
+        if self._owners(self.rows.values()) and not self._owners(
+            others + ([after] if after else [])
+        ):
+            raise Conflict("There must always be at least one active owner.")
 
     async def set_password_hash(self, admin_id: UUID, password_hash: str) -> None:
         self.rows[admin_id].password_hash = password_hash
@@ -121,9 +140,19 @@ class MemoryDirectory:
         self.rows[admin_id].totp_secret_sealed = sealed
 
     async def set_active(self, admin_id: UUID, active: bool) -> None:
-        self.rows[admin_id].is_active = active
+        row = self.rows[admin_id]
+        self._keep_an_owner(admin_id, replace(row, is_active=active))
+        row.is_active = active
+
+    async def set_access(
+        self, admin_id: UUID, role: AdminRole, permissions: Mapping[str, str]
+    ) -> None:
+        row = self.rows[admin_id]
+        self._keep_an_owner(admin_id, replace(row, role=role))
+        row.role, row.permissions = role, dict(permissions)
 
     async def delete(self, admin_id: UUID) -> None:
+        self._keep_an_owner(admin_id, None)
         self.rows.pop(admin_id, None)
 
 

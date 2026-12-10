@@ -4,15 +4,59 @@ export type ErrorCode = "reverify" | "slow_down" | "blocked" | "unavailable" | "
 
 export type Theme = "light" | "dark" | "auto";
 
+export type FontPreset = "system" | "humanist" | "geometric" | "serif" | "mono" | "rounded";
+export type LauncherIcon = "chat" | "sparkle" | "help" | "headset";
+
+// The bot's look as the embed page sends it (core BotLook). Every field may be
+// missing or junk; Look.ts falls back to the defaults that match the server's.
 export interface BotLook {
   title?: string;
   logo_media_id?: string | null;
   logo_url?: string | null;
   bubble_icon_url?: string | null;
   bubble_position?: "left" | "right";
-  colors?: { accent?: string; background?: string; text?: string };
+  colors?: {
+    accent?: string;
+    background?: string;
+    text?: string;
+    user_bubble?: string | null;
+    bot_bubble?: string | null;
+    header_background?: string | null;
+  };
   placeholder?: string;
   theme?: Theme;
+  typography?: { font?: FontPreset; size?: number };
+  shape?: {
+    panel_radius?: number;
+    bubble_radius?: number;
+    message_style?: "bubbles" | "flat";
+    density?: "compact" | "comfortable";
+    shadow?: "none" | "soft" | "strong";
+  };
+  panel?: { width?: number; height?: number; offset_x?: number; offset_y?: number };
+  header?: { style?: "solid" | "gradient" | "minimal"; subtitle?: string; show_avatar?: boolean };
+  launcher?: {
+    shape?: "circle" | "rounded-square" | "pill";
+    size?: number;
+    label?: string;
+    icon?: LauncherIcon;
+    teaser?: string;
+    teaser_delay_s?: number;
+  };
+  starter_questions?: string[];
+}
+
+// What the bubble iframe needs from the host page, in CSS pixels. The widget
+// sends it as "scb:layout"; the loader clamps every number before using it.
+export interface FrameLayout {
+  side: "left" | "right";
+  // Distance from the viewport edge to the frame.
+  margin_x: number;
+  margin_y: number;
+  closed_width: number;
+  closed_height: number;
+  open_width: number;
+  open_height: number;
 }
 
 export interface ScbConfig {

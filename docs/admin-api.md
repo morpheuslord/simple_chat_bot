@@ -13,6 +13,15 @@ login), and `GET /healthz`. `/healthz` is the container healthcheck. It sits at 
 admin app, **not** under `/api/v1`, returns `{"status":"ok"}`, and is never proxied by the
 dashboard's nginx (nginx has its own `/healthz`). Cloudflare Access checks skip it too.
 
+**Access.** Every signed-in route also belongs to one dashboard **area** and needs a
+**level** there: reads (`GET`) need `view`, changes need `edit`. The caller's role
+decides what they have (see section 9 and [Users and access](dashboard/admins.md)).
+Missing access is `403 forbidden` with a message such as
+`"Your account cannot change bots."`. `GET /auth/me` returns the caller's role and
+full access map, so the UI can hide what the user cannot use. The caller's own
+account routes (`/auth/me`, `/auth/logout`, `/auth/password`) need no area. CSRF is
+checked before access, so a request without the token is `csrf_failed` either way.
+
 **Cookies.** Secure transport (request is https per `X-Forwarded-Proto`, or arrives via
 Cloudflare Access, or the host is `localhost`/`127.0.0.1`/`[::1]`): names carry the
 `__Host-` prefix and the cookies are `Secure; Path=/`. Plain http on another host (a LAN
@@ -66,9 +75,9 @@ type ApiError = {
 |---|---|
 | 400 | `bad_request` |
 | 401 | `unauthenticated`, `invalid_credentials`, `invalid_code`, `session_expired` |
-| 403 | `csrf_failed`, `forbidden`, `access_denied` (Cloudflare Access) |
+| 403 | `csrf_failed`, `forbidden` (the role does not reach this area or user), `access_denied` (Cloudflare Access) |
 | 404 | `not_found` |
-| 409 | `conflict` (duplicate, last admin, in use) |
+| 409 | `conflict` (duplicate, last active owner, changing yourself, in use) |
 | 413 | `payload_too_large` |
 | 415 | `unsupported_media_type` (extension or content does not match) |
 | 422 | `validation_error` (with `fields`) |
@@ -86,7 +95,7 @@ and `?cursor=` (opaque) and return:
 type Page<T> = { items: T[]; next_cursor: string | null };
 ```
 
-Small lists (bots, providers, prices, admins) return the same shape with
+Small lists (bots, providers, prices, users) return the same shape with
 `next_cursor: null`. Times are ISO-8601 UTC strings. Money is a decimal string
 (`"0.001234"`), tokens are integers.
 
@@ -110,8 +119,14 @@ type ProviderKind = "openai"|"anthropic"|"google"|"groq"|"mistral"|"openrouter"|
 ## 2. Auth
 
 ```ts
-type Admin = { id: UUID; email: string; is_active: boolean; totp_enrolled: boolean;
-               created_at: string };
+type Role = "owner" | "editor" | "viewer" | "custom";
+type Area = "bots" | "knowledge" | "requests" | "bans" | "playground" | "cost" |
+            "providers" | "settings" | "users";
+type Level = "none" | "view" | "edit";
+type Admin = { id: UUID; email: string; is_active: boolean;
+               role: Role;
+               permissions: Record<Area, Level>;   // effective access, every area present
+               totp_enrolled: boolean; created_at: string };
 ```
 
 ### `POST /auth/login`
@@ -373,15 +388,60 @@ type Settings = {
   `defaults` (each replaced whole; `environment` is rejected) -> `Settings`
 - `POST /settings/signing-keys/rotate` -> `{ rotated_at: string }`
 
-## 9. Admins
+## 9. Users and access
+
+Dashboard users (the API keeps the `/admins` path). `GET` needs `users: view`,
+everything else `users: edit`.
 
 | Method | Path | Notes |
 |---|---|---|
 | GET | `/admins` | `Page<Admin>` |
-| POST | `/admins` | `{ email; password (12-256) }` -> `201 Admin`; TOTP is enrolled at first login |
-| PATCH | `/admins/{id}` | `{ is_active?; password? }`; password change ends that admin's sessions. Cannot deactivate yourself or the last active admin (`409`). |
+| POST | `/admins` | `{ email; password (12-256); role: Role; permissions?: Partial<Record<Area, Level>> }` -> `201 Admin`. `permissions` is required for `custom` and refused for any other role (`422`); areas left out are `none`. TOTP is enrolled at first login. |
+| PATCH | `/admins/{id}` | any of `{ is_active?; password?; role?; permissions? }` -> `Admin`. `permissions` alone only for a user who is (or becomes) `custom`, else `422`. `role: "custom"` without `permissions` keeps the access the user has today. A change of role, access or password, or a deactivation, ends that user's sessions. |
 | POST | `/admins/{id}/reset-totp` | clears the secret, ends sessions -> `204` |
-| DELETE | `/admins/{id}` | not yourself, not the last active admin -> `204` |
+| DELETE | `/admins/{id}` | -> `204` |
+
+Role presets (`owner` cannot be limited; `custom` uses the stored map):
+
+| Area | owner | editor | viewer |
+|---|---|---|---|
+| `bots` | edit | edit | view |
+| `knowledge` | edit | edit | view |
+| `requests` | edit | view | view |
+| `bans` | edit | edit | view |
+| `playground` | edit | edit | view |
+| `cost` | edit | view | view |
+| `providers` | edit | view | none |
+| `settings` | edit | none | none |
+| `users` | edit | none | none |
+
+Which area each route belongs to:
+
+| Area | Routes |
+|---|---|
+| `bots` | `/bots`, `/bots/{id}`, `/bots/{id}/embed`, `/bots/{id}/media`, `/media/{id}` |
+| `knowledge` | `/bots/{id}/sources*`, `/sources/*`, `/bots/{id}/chunks`, `/bots/{id}/images`, `/images/*`, `/bots/{id}/review*`, `/chunks/{id}`, `/bots/{id}/retrieval-preview` (POST, needs only `view`) |
+| `requests` | `/requests*`, `/scores/{ip_hash}`, `/overview` |
+| `bans` | `/bans*`, `/exemptions*` |
+| `playground` | `/playground/*`, `/bots/{id}/test-sets`, `/test-sets/*`, `/test-cases/*`, `/test-runs*` |
+| `cost` | `/cost/*` (`POST /cost/calculator` needs only `view`) |
+| `providers` | `/providers*`, `/prices*` |
+| `settings` | `/settings`, `/settings/signing-keys/rotate` |
+| `users` | `/admins*` |
+| none | `/auth/me`, `/auth/logout`, `/auth/password` (any signed-in user) |
+
+Refusals:
+
+- `409 conflict`: the change would leave no active owner; changing your own role or
+  access; deactivating or deleting yourself; duplicate email.
+- `403 forbidden`: someone who is not an owner tries to create or promote an owner,
+  to touch an owner's account, to manage a user with wider access than their own, or
+  to grant more access than they have.
+- `422 validation_error`: unknown role, area or level, `permissions` with a non-custom
+  role, extra fields.
+
+Every change is audited as `admin.admin.create|update|reset_totp|delete` with the
+target id, changed field names, and the resulting `role` and `permissions`.
 
 ## 10. Overview
 

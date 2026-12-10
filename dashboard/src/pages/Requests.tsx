@@ -34,6 +34,11 @@ export function RequestsPage() {
   const [applied, setApplied] = useState<Filters>(EMPTY);
   const [openId, setOpenId] = useState<number | null>(null);
   const set = (k: keyof Filters) => (v: string) => setDraft((d) => ({ ...d, [k]: v }));
+  const reset = () => {
+    setDraft(EMPTY);
+    setApplied(EMPTY);
+  };
+  const filtered = Object.values(applied).some((v) => v !== "");
   const list = usePagedList<RequestRow>(["requests", applied], (cursor) =>
     api.requests({ ...applied, from: toIso(applied.from, false), to: toIso(applied.to, true), limit: 50, cursor }),
   );
@@ -41,7 +46,7 @@ export function RequestsPage() {
   return (
     <>
       <PageHead title="Requests" subtitle="Every chat message and security event." />
-      <Card>
+      <Card title="Filters">
         <form
           className="grid cols-4"
           onSubmit={(e) => {
@@ -59,17 +64,21 @@ export function RequestsPage() {
           <TextField label="Min score change" value={draft.min_score_delta} onChange={set("min_score_delta")} inputMode="numeric" />
           <TextField label="From" type="date" value={draft.from} onChange={set("from")} />
           <TextField label="To" type="date" value={draft.to} onChange={set("to")} />
-          <div className="row" style={{ alignSelf: "end" }}>
-            <button className="primary" type="submit">Apply</button>
-            <button type="button" onClick={() => { setDraft(EMPTY); setApplied(EMPTY); }}>Reset</button>
+          <div className="row filter-actions">
+            <button className="primary" type="submit">Apply filters</button>
+            <button type="button" onClick={reset}>Reset</button>
           </div>
         </form>
       </Card>
       <ErrorNote error={list.error} />
       {list.isPending && <Loading />}
-      {!list.isPending && list.items.length === 0 && <Empty>No requests match.</Empty>}
+      {!list.isPending && list.items.length === 0 && (
+        <Empty action={filtered && <button type="button" className="small" onClick={reset}>Clear filters</button>}>
+          {filtered ? "No requests match these filters." : "No requests yet. They appear here as soon as a visitor sends a message."}
+        </Empty>
+      )}
       {list.items.length > 0 && (
-        <Card>
+        <Card title={`Results (${list.items.length}${list.hasMore ? "+" : ""})`}>
           <div className="table-wrap">
             <table>
               <thead>
@@ -87,8 +96,8 @@ export function RequestsPage() {
               <tbody>
                 {list.items.map((r) => (
                   <tr key={r.id} className="clickable" tabIndex={0} onClick={() => setOpenId(r.id)} onKeyDown={(e) => e.key === "Enter" && setOpenId(r.id)}>
-                    <td>{Format.dateTime(r.at)}</td>
-                    <td>{r.bot_name ?? Format.dash}</td>
+                    <td className="nowrap">{Format.dateTime(r.at)}</td>
+                    <td className="nowrap">{r.bot_name ?? Format.dash}</td>
                     <td>{r.kind === "security" ? <Badge tone="bad">{r.event}</Badge> : <LabelBadge label={r.label} />}</td>
                     <td className="cell-text">{Format.truncate(r.message, 90)}</td>
                     <td className="mono">{r.ip ?? Format.shortId(r.ip_hash)}</td>
@@ -134,11 +143,11 @@ export function RequestDrawer({ id, onClose }: { id: number; onClose: () => void
           </dl>
           <div>
             <h3>Visitor message</h3>
-            <div style={{ whiteSpace: "pre-wrap" }}>{r.message ?? Format.dash}</div>
+            <div className="pre-wrap">{r.message ?? Format.dash}</div>
           </div>
           <div>
             <h3>Reply</h3>
-            <div style={{ whiteSpace: "pre-wrap" }}>{r.reply ?? Format.dash}</div>
+            <div className="pre-wrap">{r.reply ?? Format.dash}</div>
           </div>
           <div>
             <h3>Searches, passages, images and checks</h3>
