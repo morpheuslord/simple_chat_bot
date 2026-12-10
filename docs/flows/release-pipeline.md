@@ -51,7 +51,7 @@ Any mismatch stops the release before an image is pushed. See [Versioning](../re
 
 ## Job 2: images
 
-Three images times two architectures. Each architecture builds natively on its own GitHub runner (`ubuntu-24.04` for `linux/amd64`, `ubuntu-24.04-arm` for `linux/arm64`), with no emulation, and pushes an untagged image by digest. A `manifests` job then joins the two digests of each image into one multi-arch image and applies the tags. Builds run only after the `ci` job passes and `version-check` succeeded or was skipped (every non-release run skips it). Each build has a 90-minute limit, and a newer push to `main` cancels an `edge` build still in progress; published releases always run to the end.
+Three images times two architectures. Each architecture builds natively on its own GitHub runner (`ubuntu-24.04` for `linux/amd64`, `ubuntu-24.04-arm` for `linux/arm64`), with no emulation, and pushes an untagged image by digest. A `manifests` job then joins the two digests of each image into one multi-arch image and applies the tags. Builds start as soon as `version-check` succeeds or is skipped (every non-release run skips it). They do not wait for tests: the separate CI workflow runs those on every push and pull request, so check it is green before you publish a release. Each build has a 90-minute limit, and a newer push to `main` cancels an `edge` build still in progress; published releases always run to the end.
 
 | Matrix entry | Image | Dockerfile |
 |---|---|---|

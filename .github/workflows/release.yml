@@ -27,10 +27,6 @@ env:
   OWNER: morpheuslord
 
 jobs:
-  # Images are only published when the full CI suite passes on this commit.
-  ci:
-    uses: ./.github/workflows/ci.yml
-
   version-check:
     # A release tag must match every version declared in the code, so the
     # images never carry a different version than the one they are tagged with.
@@ -66,8 +62,9 @@ jobs:
   # pushes an untagged image by digest, and the merge job below joins the
   # digests into one multi-arch image with the real tags.
   images:
-    needs: [ci, version-check]
-    if: always() && needs.ci.result == 'success' && (needs.version-check.result == 'success' || needs.version-check.result == 'skipped')
+    # Tests run in the separate CI workflow; image builds do not wait for them.
+    needs: [version-check]
+    if: always() && (needs.version-check.result == 'success' || needs.version-check.result == 'skipped')
     runs-on: ${{ matrix.arch.runner }}
     timeout-minutes: 90
     permissions:

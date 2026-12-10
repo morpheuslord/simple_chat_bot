@@ -120,6 +120,9 @@ services:
       ADMIN_BOOTSTRAP_PASSWORD:
       CF_ACCESS_TEAM_DOMAIN:
       CF_ACCESS_AUD:
+      # Large uploads are spooled to disk under the media folder instead of the
+      # RAM-backed /tmp. api-admin creates this folder when it starts.
+      TMPDIR: /data/media/.staging
     depends_on:
       postgres:
         condition: service_healthy

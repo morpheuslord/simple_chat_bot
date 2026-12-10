@@ -492,14 +492,16 @@ class TestStaging:
     def test_size_labels(self, max_bytes: int, label: str) -> None:
         assert UploadPolicy("p", max_bytes, {}).size_label == label
 
-    def test_prepare_creates_staging_and_moves_temp_files_there(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    def test_prepare_creates_staging_and_leaves_the_global_temp_dir_alone(
+        self, tmp_path: Path
     ) -> None:
-        monkeypatch.setattr(tempfile, "tempdir", None)
+        before = tempfile.gettempdir()
         staging = tmp_path / "media" / ".staging"
         UploadValidator(staging).prepare()
         assert staging.is_dir()
-        assert tempfile.gettempdir() == str(staging)
+        # Changing it would leak into every later tempfile user in the process.
+        assert tempfile.gettempdir() == before
+        assert not tempfile.gettempdir().startswith(str(tmp_path))
         # Running it twice is harmless.
         UploadValidator(staging).prepare()
 

@@ -10,7 +10,6 @@ import asyncio
 import codecs
 import hashlib
 import re
-import tempfile
 import zipfile
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -135,14 +134,15 @@ class UploadValidator:
         self._staging = staging
 
     def prepare(self) -> None:
-        """Creates the staging folder and points Python's temp files at it.
+        """Creates the staging folder.
 
         Starlette spools large multipart files through ``tempfile`` before the
-        route sees them. In compose /tmp is RAM-backed, so without this a 1 GB
-        upload would sit in memory first.
+        route sees them, and /tmp is RAM-backed in compose. Compose points
+        TMPDIR at this folder for api-admin so those spools land on disk. This
+        method never changes the process-wide temp dir itself: that is global
+        state, and other code (and tests) must keep their own temp folder.
         """
         self._staging.mkdir(parents=True, exist_ok=True)
-        tempfile.tempdir = str(self._staging)
 
     @asynccontextmanager
     async def stage(
