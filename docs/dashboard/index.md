@@ -15,7 +15,8 @@ flowchart LR
         CO["Cost analysis"]
         PR["Providers and pricing"]
         SE["Settings"]
-        AD["Admins"]
+        US["Users and access"]
+        YA["Your account"]
     end
     OV --> RQ
     OV --> KN
@@ -38,7 +39,12 @@ flowchart LR
 | [Cost analysis](cost-analysis.md) | Understand spend, estimate cost, compare models |
 | [Providers and pricing](providers.md) | Connect providers and keep the price table right |
 | [Settings](settings.md) | Gateway policy, answer mode, defaults, key rotation |
-| [Admins](admins.md) | Manage dashboard users and TOTP |
+| [Users and access](admins.md) | Add users, set their role and per-area access, reset two-factor |
+| [Your account](admins.md#your-account) | See your own access, change your password |
+
+What you see depends on your role: pages your account cannot open are left out of
+the menu, and pages you can only read have no change controls. See
+[What each user sees](admins.md#what-each-user-sees).
 
 ## Access
 

@@ -1,16 +1,17 @@
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
-import type { Admin, Provider } from "../api/types";
+import type { Provider } from "../api/types";
 import { ErrorNote } from "../components/ui";
 import { ApiError } from "../api/client";
 import { json, renderWithApi, type Route } from "../test/render";
 import { App } from "./App";
 import { ProvidersPage } from "../pages/Providers";
 import { SettingsForm } from "../pages/Settings";
-import { passwordProblem } from "../pages/Admins";
+import { UserForm } from "../lib/access";
+import { sampleUser } from "../test/fixtures";
 
-const admin: Admin = { id: "a1", email: "me@example.com", is_active: true, totp_enrolled: true, created_at: "2026-01-01T00:00:00Z" };
+const admin = sampleUser("owner", { id: "a1", email: "me@example.com" });
 const unauth = json(401, { error: { code: "unauthenticated", message: "Sign in" }, request_id: "r" });
 
 describe("App auth flow", () => {
@@ -63,6 +64,45 @@ describe("App auth flow", () => {
     };
     renderWithApi(<App />, route, "/admins");
     expect(await screen.findByRole("button", { name: "Continue" })).toBeInTheDocument();
+  });
+});
+
+describe("Shell navigation", () => {
+  const signedIn: Route = (_m, p) => {
+    if (p === "/auth/me") return json(200, { admin, csrf_token: "c" });
+    if (p === "/admins") return json(200, { items: [admin], next_cursor: null });
+    if (p === "/overview") return json(200, { range: "24h", series: [], totals: { messages: 0, answered: 0, deflected: 0, blocked: 0, verifications: 0 }, spend: { today_usd: "0", per_bot: [] }, pending: { held_items: 0, permanent_review: 0, failed_sources: 0 } });
+    if (p === "/bots") return json(200, { items: [], next_cursor: null });
+    return undefined;
+  };
+
+  it("groups the links under labelled sections and shows who is signed in", async () => {
+    renderWithApi(<App />, signedIn);
+    const nav = await screen.findByRole("navigation", { name: "Main" });
+    const groups = within(nav).getAllByRole("list");
+    expect(groups.map((g) => g.getAttribute("aria-labelledby") && document.getElementById(g.getAttribute("aria-labelledby")!)?.textContent)).toEqual(["Operate", "Content", "Spend", "System"]);
+    expect(within(screen.getByRole("list", { name: "System" })).getAllByRole("link").map((a) => a.textContent)).toEqual(["Settings", "Users"]);
+    expect(within(nav).queryByRole("link", { name: "Admins" })).toBeNull();
+    expect(screen.getByText("me@example.com")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Sign out" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Overview" })).toHaveAttribute("aria-current", "page");
+  });
+
+  it.each(["/users", "/admins"])("opens the users page from %s and marks Users as current", async (path) => {
+    const { calls } = renderWithApi(<App />, signedIn, path);
+    await waitFor(() => expect(screen.getByRole("link", { name: "Users" })).toHaveAttribute("aria-current", "page"));
+    await waitFor(() => expect(calls.some((c) => c.path.startsWith("/admins"))).toBe(true));
+  });
+
+  it("toggles the narrow-screen menu and closes it after navigating", async () => {
+    const user = userEvent.setup();
+    renderWithApi(<App />, signedIn);
+    const toggle = await screen.findByRole("button", { name: "Menu" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await user.click(toggle);
+    expect(screen.getByRole("button", { name: "Close" })).toHaveAttribute("aria-expanded", "true");
+    await user.click(screen.getByRole("link", { name: "Bans" }));
+    expect(screen.getByRole("button", { name: "Menu" })).toHaveAttribute("aria-expanded", "false");
   });
 });
 
@@ -125,11 +165,12 @@ describe("SettingsForm", () => {
   });
 });
 
-describe("passwordProblem", () => {
+describe("UserForm.passwordProblem", () => {
   it("enforces 12 to 256 characters", () => {
-    expect(passwordProblem("short")).not.toBeNull();
-    expect(passwordProblem("x".repeat(12))).toBeNull();
-    expect(passwordProblem("x".repeat(257))).not.toBeNull();
-    expect(passwordProblem("")).not.toBeNull();
+    expect(UserForm.passwordProblem("short")).not.toBeNull();
+    expect(UserForm.passwordProblem("x".repeat(12))).toBeNull();
+    expect(UserForm.passwordProblem("x".repeat(256))).toBeNull();
+    expect(UserForm.passwordProblem("x".repeat(257))).not.toBeNull();
+    expect(UserForm.passwordProblem("")).not.toBeNull();
   });
 });

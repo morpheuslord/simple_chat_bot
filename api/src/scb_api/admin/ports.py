@@ -6,10 +6,13 @@ Handlers only see these Protocols, so tests inject fakes.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Protocol
 from uuid import UUID
+
+from scb_core.db.enums import AdminRole
 
 from .schemas.bots import BotCreate, BotOut, EmbedOut, MediaOut
 from .schemas.common import Page, PageParams
@@ -86,6 +89,8 @@ class AdminRecord:
     totp_secret_sealed: bytes | None
     is_active: bool
     created_at: datetime
+    role: AdminRole
+    permissions: dict[str, Any]  # stored {area: level}; read through AccessPolicy
 
 
 @dataclass
@@ -96,15 +101,23 @@ class SessionRecord:
 
 
 class AdminDirectory(Protocol):
+    """Admin accounts. `set_active`, `set_access` and `delete` raise Conflict
+    instead of leaving the install without an active owner."""
+
     async def find_by_email(self, email: str) -> AdminRecord | None: ...
     async def get(self, admin_id: UUID) -> AdminRecord | None: ...
     async def list(self) -> list[AdminRecord]: ...
     async def count(self) -> int: ...
     async def count_active(self) -> int: ...
-    async def create(self, email: str, password_hash: str) -> AdminRecord: ...
+    async def create(
+        self, email: str, password_hash: str, role: AdminRole, permissions: Mapping[str, str]
+    ) -> AdminRecord: ...
     async def set_password_hash(self, admin_id: UUID, password_hash: str) -> None: ...
     async def set_totp_secret(self, admin_id: UUID, sealed: bytes | None) -> None: ...
     async def set_active(self, admin_id: UUID, active: bool) -> None: ...
+    async def set_access(
+        self, admin_id: UUID, role: AdminRole, permissions: Mapping[str, str]
+    ) -> None: ...
     async def delete(self, admin_id: UUID) -> None: ...
 
 

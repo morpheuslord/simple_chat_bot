@@ -191,6 +191,16 @@ describe("Widget look and config", () => {
     expect(Widget.readConfig(document)?.max_message_chars).toBe(expected);
   });
 
+  it("tells the host page the bubble frame it needs, at the exact origin", () => {
+    const parent = { postMessage: vi.fn() };
+    setConfig({ ...makeConfig(), look: { panel: { width: 440 }, bubble_position: "left" } });
+    mount(fakeWin({ ancestors: ["https://www.example.com"], search: "?mode=bubble", parent }));
+    expect(parent.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "scb:layout", side: "left", open_width: 464, closed_width: 80 }),
+      "https://www.example.com",
+    );
+  });
+
   it("tolerates a missing look and missing messages", () => {
     setConfig({ bot_id: "b", ticket: "t", allowed_origins: ["https://www.example.com"] });
     const cfg = Widget.readConfig(document);
@@ -216,6 +226,16 @@ describe("HostBridge", () => {
     const { parent, win } = bridgeWin();
     new HostBridge("https://www.example.com", win).post("scb:open");
     expect(parent.postMessage).toHaveBeenCalledWith({ type: "scb:open" }, "https://www.example.com");
+  });
+
+  it("sends the frame layout with whole-pixel numbers", () => {
+    const { parent, win } = bridgeWin();
+    const frame = { side: "left" as const, margin_x: 12.4, margin_y: 0, closed_width: 80.6, closed_height: 80, open_width: 404, open_height: 680 };
+    new HostBridge("https://www.example.com", win).post("scb:layout", frame);
+    expect(parent.postMessage).toHaveBeenCalledWith(
+      { type: "scb:layout", side: "left", margin_x: 12, margin_y: 0, closed_width: 81, closed_height: 80, open_width: 404, open_height: 680 },
+      "https://www.example.com",
+    );
   });
 
   it("does nothing when the parent origin is unknown or we are top level", () => {

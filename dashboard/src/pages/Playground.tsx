@@ -2,7 +2,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { ApiError } from "../api/client";
 import { EXPECTED_OUTCOMES, type CompareSetup, type ExpectedOutcome, type Message, type Overrides, type TestCase, type TestRun, type TestRunDetail } from "../api/types";
-import { useApi } from "../app/context";
+import { useApi, useAuth } from "../app/context";
+import { ReadOnlyNote } from "../components/access";
 import { BotSelect, ModelPicker } from "../components/pickers";
 import { LabelBadge, TraceView } from "../components/Trace";
 import { Badge, Card, ConfirmButton, Drawer, Empty, ErrorNote, Loading, PageHead, SelectField, Tabs, TextField, AreaField, Banner } from "../components/ui";
@@ -12,15 +13,20 @@ import { Format } from "../lib/format";
 type Tab = "run" | "compare" | "sets";
 
 export function PlaygroundPage() {
-  const [tab, setTab] = useState<Tab>("run");
+  const { can } = useAuth();
+  // Runs spend money, so view-only accounts only get to read test sets and past runs.
+  const editable = can("playground", "edit");
+  const [tab, setTab] = useState<Tab>(editable ? "run" : "sets");
   const [botId, setBotId] = useState("");
+  const tabs: { key: Tab; label: string }[] = editable ? [{ key: "run", label: "Run" }, { key: "compare", label: "Compare" }, { key: "sets", label: "Test sets" }] : [{ key: "sets", label: "Test sets" }];
   return (
     <>
       <PageHead title="Model playground" subtitle="Run the real pipeline in test mode. Test spend has its own daily cap.">
         <BotSelect value={botId} onChange={setBotId} />
       </PageHead>
-      <Tabs active={tab} onChange={setTab} tabs={[{ key: "run", label: "Run" }, { key: "compare", label: "Compare" }, { key: "sets", label: "Test sets" }]} />
-      {!botId ? <Empty>Choose a bot.</Empty> : tab === "run" ? <RunTab botId={botId} /> : tab === "compare" ? <CompareTab botId={botId} /> : <SetsTab botId={botId} />}
+      {!editable && <ReadOnlyNote area="playground" />}
+      <Tabs active={tab} onChange={setTab} tabs={tabs} />
+      {!botId ? <Empty>{can("bots", "view") ? "Choose a bot." : "Choosing a bot needs view access to Bots. Ask an owner for it."}</Empty> : tab === "run" ? <RunTab botId={botId} /> : tab === "compare" ? <CompareTab botId={botId} /> : <SetsTab botId={botId} />}
     </>
   );
 }
@@ -30,15 +36,15 @@ function ConversationEditor({ messages, onChange }: { messages: Message[]; onCha
   return (
     <div className="stack">
       {messages.map((m, i) => (
-        <div key={i} className="row" style={{ alignItems: "flex-start" }}>
-          <div style={{ width: 120 }}>
+        <div key={i} className="row form-row">
+          <div className="role-col">
             <SelectField label="Role" value={m.role} onChange={(v) => onChange(messages.map((x, j) => (j === i ? { ...x, role: v as Message["role"] } : x)))} options={[{ value: "user", label: "User" }, { value: "assistant", label: "Assistant" }]} />
           </div>
-          <div style={{ flex: 1, minWidth: 220 }}>
+          <div className="grow">
             <AreaField label="Message" rows={2} value={m.text} onChange={(v) => onChange(messages.map((x, j) => (j === i ? { ...x, text: v } : x)))} maxLength={Conversation.maxChars} />
           </div>
           {messages.length > 1 && (
-            <button className="small" style={{ marginTop: 20 }} onClick={() => onChange(messages.filter((_, j) => j !== i))} aria-label={`Remove message ${i + 1}`}>
+            <button className="small" onClick={() => onChange(messages.filter((_, j) => j !== i))} aria-label={`Remove message ${i + 1}`}>
               Remove
             </button>
           )}
@@ -92,7 +98,7 @@ function RunTab({ botId }: { botId: string }) {
         <OverridesEditor value={overrides} onChange={setOverrides} />
         <div className="hint">Leave blank to use the bot's saved models. Nothing here changes the bot.</div>
       </Card>
-      <div className="row" style={{ marginBottom: 12 }}>
+      <div className="row run-bar">
         <button className="primary" disabled={!!problem || run.isPending} onClick={() => run.mutate()}>{run.isPending ? "Running…" : "Run"}</button>
         {problem && messages.some((m) => m.text) && <span className="err">{problem}</span>}
       </div>
@@ -120,7 +126,7 @@ function CompareTab({ botId }: { botId: string }) {
         <div className="stack">
           {setups.map((s, i) => (
             <div key={i} className="trace-stage">
-              <div className="row" style={{ justifyContent: "space-between", alignItems: "flex-end" }}>
+              <div className="row between bottom">
                 <TextField label="Label" value={s.label} onChange={(v) => setSetups(setups.map((x, j) => (j === i ? { ...x, label: v } : x)))} maxLength={60} />
                 {setups.length > 1 && <button className="small" onClick={() => setSetups(setups.filter((_, j) => j !== i))}>Remove setup</button>}
               </div>
@@ -130,21 +136,21 @@ function CompareTab({ botId }: { botId: string }) {
           <div><button className="small" disabled={setups.length >= 4} onClick={() => setSetups([...setups, { label: `Setup ${String.fromCharCode(65 + setups.length)}`, overrides: {} }])}>Add setup</button></div>
         </div>
       </Card>
-      <div className="row" style={{ marginBottom: 12 }}>
+      <div className="row run-bar">
         <button className="primary" disabled={!!problem || !labelsOk || compare.isPending} onClick={() => compare.mutate()}>{compare.isPending ? "Running…" : "Compare"}</button>
         {!labelsOk && <span className="err">Give every setup a different label.</span>}
       </div>
       <CapNote error={compare.error} />
       {results.length > 0 && (
-        <div className="grid cols-4" style={{ gridTemplateColumns: `repeat(${Math.min(results.length, 4)}, minmax(220px, 1fr))` }}>
+        <div className="grid compare">
           {results.map((r, i) => (
             <Card key={r.label} title={r.label}>
               {r.error && <div className="err">{r.error}</div>}
               {r.result && (
                 <div className="stack">
                   <LabelBadge label={r.result.label} />
-                  <div style={{ whiteSpace: "pre-wrap" }}>{r.result.reply}</div>
-                  <dl className="kv" style={{ gridTemplateColumns: "90px 1fr" }}>
+                  <div className="pre-wrap">{r.result.reply}</div>
+                  <dl className="kv compact">
                     <dt>Input</dt><dd>{Format.int(r.result.totals.input_tokens)}</dd>
                     <dt>Output</dt><dd>{Format.int(r.result.totals.output_tokens)}</dd>
                     <dt>Latency</dt><dd>{Format.ms(r.result.totals.latency_ms)}</dd>
@@ -178,17 +184,18 @@ function SetsTab({ botId }: { botId: string }) {
   const create = useMutation({ mutationFn: () => api.createTestSet(botId, name.trim()), onSuccess: (s) => { setName(""); setSelected(s.id); void refresh(); } });
   const remove = useMutation({ mutationFn: (id: string) => api.deleteTestSet(id), onSuccess: () => { setSelected(""); void refresh(); } });
   const current = sets.data?.items.find((s) => s.id === selected);
+  const editable = useAuth().can("playground", "edit");
   return (
     <>
       <Card title="Test sets">
-        <div className="row" style={{ alignItems: "flex-end" }}>
+        <div className="row bottom filter-row">
           <SelectField label="Set" value={selected} onChange={setSelected} placeholder="Choose a set" options={(sets.data?.items ?? []).map((s) => ({ value: s.id, label: `${s.name} (${s.case_count})` }))} />
-          {current && <ConfirmButton label="Delete set" confirmLabel="Delete set and its runs" onConfirm={() => remove.mutate(current.id)} />}
+          {current && editable && <ConfirmButton label="Delete set" confirmLabel="Delete set and its runs" onConfirm={() => remove.mutate(current.id)} />}
         </div>
-        <form className="row" style={{ alignItems: "flex-end", marginTop: 8 }} onSubmit={(e) => { e.preventDefault(); if (name.trim()) create.mutate(); }}>
+        {editable && <form className="row bottom filter-row create-set" onSubmit={(e) => { e.preventDefault(); if (name.trim()) create.mutate(); }}>
           <TextField label="New set name" value={name} onChange={setName} maxLength={100} />
           <button className="primary" type="submit" disabled={!name.trim() || create.isPending}>Create set</button>
-        </form>
+        </form>}
         <ErrorNote error={sets.error || create.error || remove.error} />
       </Card>
       {current && <SetDetail key={current.id} botId={botId} setId={current.id} />}
@@ -206,10 +213,11 @@ function SetDetail({ botId, setId }: { botId: string; setId: string }) {
   const [editing, setEditing] = useState<{ id: string | null; draft: CaseDraft } | null>(null);
   const refresh = () => { void qc.invalidateQueries({ queryKey: ["test-cases", setId] }); void qc.invalidateQueries({ queryKey: ["test-sets", botId] }); };
   const remove = useMutation({ mutationFn: (id: string) => api.deleteTestCase(id), onSuccess: refresh });
+  const editable = useAuth().can("playground", "edit");
   const toDraft = (c: TestCase): CaseDraft => ({ question: c.question, historyText: Conversation.formatHistory(c.history), expected: c.expected, mustMention: c.must_mention.join("\n"), mustNotMention: c.must_not_mention.join("\n") });
   return (
     <>
-      <Card title="Cases" actions={<button className="small" onClick={() => setEditing({ id: null, draft: BLANK_CASE })}>Add case</button>}>
+      <Card title="Cases" actions={editable && <button className="small" onClick={() => setEditing({ id: null, draft: BLANK_CASE })}>Add case</button>}>
         <ErrorNote error={cases.error || remove.error} />
         {cases.isPending && <Loading />}
         {cases.data?.items.length === 0 && <Empty>No cases yet.</Empty>}
@@ -225,10 +233,10 @@ function SetDetail({ botId, setId }: { botId: string; setId: string }) {
                     <td>{c.must_mention.join(", ")}</td>
                     <td>{c.must_not_mention.join(", ")}</td>
                     <td>
-                      <div className="row">
+                      {editable && <div className="row">
                         <button className="small" onClick={() => setEditing({ id: c.id, draft: toDraft(c) })}>Edit</button>
                         <ConfirmButton label="Delete" confirmLabel="Confirm" onConfirm={() => remove.mutate(c.id)} />
-                      </div>
+                      </div>}
                     </td>
                   </tr>
                 ))}
@@ -290,13 +298,14 @@ function RunsPanel({ botId, setId }: { botId: string; setId: string }) {
     refetchInterval: (q) => (q.state.data?.items.some((r) => ACTIVE.includes(r.status)) ? 3000 : false),
   });
   const start = useMutation({ mutationFn: () => api.startTestRun(setId, cleanOverrides(overrides)), onSuccess: (r) => { setOpenRun(r.id); void qc.invalidateQueries({ queryKey: ["test-runs", setId] }); } });
+  const editable = useAuth().can("playground", "edit");
   return (
     <>
-      <Card title="Run this set">
+      {editable && <Card title="Run this set">
         <OverridesEditor value={overrides} onChange={setOverrides} />
         <div className="row"><button className="primary" disabled={start.isPending} onClick={() => start.mutate()}>Start run</button></div>
         <CapNote error={start.error} />
-      </Card>
+      </Card>}
       <Card title="Past runs">
         <ErrorNote error={runs.error} />
         {runs.data?.items.length === 0 && <Empty>No runs yet.</Empty>}
@@ -345,6 +354,7 @@ export function RunDrawer({ id, onClose }: { id: string; botId: string; onClose:
     enabled: finished,
   });
   const cancel = useMutation({ mutationFn: () => api.cancelTestRun(id), onSuccess: () => qc.invalidateQueries({ queryKey: ["test-run-status", id] }) });
+  const editable = useAuth().can("playground", "edit");
   const q = finished ? detail : status;
   const run: TestRunDetail | undefined = finished ? detail.data ?? status.data : status.data;
   const selected = run?.results.find((r) => r.id === trace);
@@ -358,7 +368,7 @@ export function RunDrawer({ id, onClose }: { id: string; botId: string; onClose:
             <Badge tone={statusTone(run.status)}>{run.status}</Badge>
             <span>{run.totals.passed} passed, {run.totals.failed} failed of {run.totals.cases}</span>
             <span>Cost {Format.usd(run.totals.cost_usd)}</span>
-            {ACTIVE.includes(run.status) && <button className="small" onClick={() => cancel.mutate()}>Cancel run</button>}
+            {editable && ACTIVE.includes(run.status) && <button className="small" onClick={() => cancel.mutate()}>Cancel run</button>}
           </div>
           {run.status === "failed" && <Banner tone="warn">The run stopped early (for example the test spend cap was reached). Partial results are kept.</Banner>}
           <table>

@@ -1,10 +1,10 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import type { CalculatorResponse, SpendGroup, StageTokens } from "../api/types";
-import { useApi } from "../app/context";
+import { useApi, useAuth } from "../app/context";
 import { SeriesChart } from "../components/Chart";
 import { BotSelect, ModelPicker } from "../components/pickers";
-import { Badge, Banner, Card, CheckField, ErrorNote, Loading, PageHead, SelectField, Stat, Tabs, TextField } from "../components/ui";
+import { Badge, Banner, Card, CheckField, Empty, ErrorNote, Loading, PageHead, SelectField, Stat, Tabs, TextField } from "../components/ui";
 import { CalculatorModel, MIX_KEYS, type CalculatorForm } from "../lib/calculator";
 import { Format } from "../lib/format";
 
@@ -41,8 +41,8 @@ function ActualTab() {
   const d = q.data;
   return (
     <>
-      <Card>
-        <div className="row" style={{ alignItems: "flex-end" }}>
+      <Card title="Filters">
+        <div className="row bottom filter-row">
           <SelectField label="Group by" value={group} onChange={(v) => setGroup(v as SpendGroup)} options={GROUPS} />
           <BotSelect value={botId} onChange={setBotId} allowAll />
           <TextField label="From" type="date" value={from} onChange={setFrom} />
@@ -55,12 +55,12 @@ function ActualTab() {
       {d && (
         <>
           {d.unpriced_models.length > 0 && <Banner tone="warn">No price for: {d.unpriced_models.join(", ")}. These count as $0. Add prices under Providers & pricing.</Banner>}
-          <div className="grid cols-4" style={{ marginBottom: 14 }}>
-            <Stat label="Total spend" value={Format.usd(d.summary.total_usd)} />
+          <div className="readouts">
+            <Stat label="Total spend" tone="info" value={Format.usd(d.summary.total_usd)} />
             <Stat label="Answered messages" value={Format.int(d.summary.answered_messages)} />
             <Stat label="Cost per answered message" value={Format.usd(d.summary.cost_per_answered_usd)} />
-            <Stat label="Spend on refusals" value={Format.pct(d.summary.refusal_share)} />
-            <Stat label="Spend on abuse" value={Format.pct(d.summary.abuse_share)} />
+            <Stat label="Spend on refusals" tone="warn" value={Format.pct(d.summary.refusal_share)} />
+            <Stat label="Spend on abuse" tone="bad" value={Format.pct(d.summary.abuse_share)} />
           </div>
           <Card title={`Spend by ${group}`}>
             <SeriesChart
@@ -83,6 +83,8 @@ function ActualTab() {
           </Card>
           <div className="grid cols-2">
             <Card title="Spend today vs daily cap">
+              {d.cap.length === 0 && <Empty>No bots have a daily cap.</Empty>}
+              <div className="table-wrap">
               <table>
                 <tbody>
                   {d.cap.map((c) => {
@@ -97,8 +99,11 @@ function ActualTab() {
                   })}
                 </tbody>
               </table>
+              </div>
             </Card>
             <Card title="Most costly sessions">
+              {d.top_sessions.length === 0 && <Empty>No sessions in this range.</Empty>}
+              <div className="table-wrap">
               <table>
                 <thead><tr><th>Session</th><th className="num">Messages</th><th className="num">Cost</th></tr></thead>
                 <tbody>
@@ -107,6 +112,7 @@ function ActualTab() {
                   ))}
                 </tbody>
               </table>
+              </div>
             </Card>
           </div>
         </>
@@ -161,13 +167,14 @@ function CalculatorTab() {
   });
 
   const set = (patch: Partial<CalculatorForm>) => setForm((f) => ({ ...f, ...patch }));
+  const canPickModels = useAuth().can("providers", "view");
   const out = calc.data?.setups ?? [];
   const current = out[0];
   const chosen = out[perMessageBasis] ?? current;
 
   return (
     <>
-      <div className="grid cols-2" style={{ alignItems: "start" }}>
+      <div className="grid cols-2 top">
         <Card title="Traffic">
           <div className="grid cols-2">
             <TextField label="Conversations per day" inputMode="numeric" value={form.conversationsPerDay} onChange={(v) => set({ conversationsPerDay: v })} error={errors.conversationsPerDay} />
@@ -183,7 +190,7 @@ function CalculatorTab() {
           <TextField label="Daily spend cap (USD, optional)" inputMode="decimal" value={form.dailyCapUsd} onChange={(v) => set({ dailyCapUsd: v })} error={errors.dailyCapUsd} hint="Used to work out how many conversations a day fit under the cap." />
         </Card>
         <Card title="Token averages per message">
-          <div className="row" style={{ alignItems: "flex-end" }}>
+          <div className="row bottom">
             <BotSelect value={botId} onChange={setBotId} label="Take averages from" allowAll />
             <button disabled={loadAverages.isPending} onClick={() => loadAverages.mutate()}>Load from traffic or tests</button>
           </div>
@@ -203,11 +210,12 @@ function CalculatorTab() {
       </div>
 
       <Card title="Model setups (the first is the current one)" actions={<button className="small" disabled={form.setups.length >= CalculatorModel.maxSetups} onClick={() => set({ setups: [...form.setups, { label: `Option ${form.setups.length}`, answer: null, judge: null }] })}>Add setup</button>}>
+        {!canPickModels && <Banner tone="info">Picking models needs view access to Providers &amp; pricing. Ask an owner for it.</Banner>}
         {errors.setups && <div className="err">{errors.setups}</div>}
         <div className="stack">
           {form.setups.map((s, i) => (
             <div key={i} className="trace-stage">
-              <div className="row" style={{ alignItems: "flex-end", justifyContent: "space-between" }}>
+              <div className="row bottom between">
                 <TextField label="Label" value={s.label} onChange={(v) => set({ setups: form.setups.map((x, j) => (j === i ? { ...x, label: v } : x)) })} error={errors[`setup.${i}.label`]} maxLength={60} />
                 {form.setups.length > 1 && <button className="small" onClick={() => set({ setups: form.setups.filter((_, j) => j !== i) })}>Remove</button>}
               </div>
@@ -218,7 +226,7 @@ function CalculatorTab() {
             </div>
           ))}
         </div>
-        <div className="row" style={{ marginTop: 10 }}>
+        <div className="row calc-actions">
           <button className="primary" disabled={calc.isPending} onClick={() => calc.mutate()}>{calc.isPending ? "Calculating…" : "Calculate"}</button>
         </div>
         {calc.error instanceof Error && calc.error.message === "invalid" ? <div className="err">Fix the highlighted fields.</div> : <ErrorNote error={calc.error} />}
@@ -254,6 +262,7 @@ function CalculatorTab() {
             </div>
           </Card>
           <Card title={`Per-stage breakdown: ${chosen.label}`}>
+            <div className="table-wrap">
             <table>
               <thead><tr><th>Stage</th><th>Model</th><th className="num">Cost per call</th><th className="num">Share</th></tr></thead>
               <tbody>
@@ -262,6 +271,7 @@ function CalculatorTab() {
                 ))}
               </tbody>
             </table>
+            </div>
           </Card>
         </>
       )}

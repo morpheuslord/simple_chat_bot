@@ -1,4 +1,5 @@
-import type { Bot } from "../api/types";
+import type { Admin, Bot, Permissions, Role } from "../api/types";
+import { Access } from "../lib/access";
 
 export const sampleBot: Bot = {
   id: "11111111-1111-1111-1111-111111111111",
@@ -11,8 +12,14 @@ export const sampleBot: Bot = {
     restricted_topics: ["pricing"], restricted_patterns: ["secret\\d+"],
     look: {
       title: "Hi", logo_media_id: null, bubble_icon_media_id: null, bubble_position: "bottom-right",
-      colors: { accent: "#112233", background: "#ffffff", text: "#000000" },
+      colors: { accent: "#112233", background: "#ffffff", text: "#000000", user_bubble: null, bot_bubble: null, header_background: null },
       greeting: "Hello", placeholder: "Ask", privacy_notice: "We log chats", theme: "auto",
+      typography: { font: "system", size: 15 },
+      shape: { panel_radius: 20, bubble_radius: 18, message_style: "bubbles", density: "comfortable", shadow: "soft" },
+      panel: { width: 380, height: 588, offset_x: 24, offset_y: 24 },
+      header: { style: "gradient", subtitle: "Usually replies instantly", show_avatar: true },
+      launcher: { shape: "circle", size: 56, label: "", icon: "chat", teaser: "", teaser_delay_s: 0 },
+      starter_questions: [],
     },
     limits: { max_message_chars: 500, messages_per_session: 10, bot_messages_per_minute: 60, daily_spend_cap_usd: "2.00", history_turns: 4, max_output_tokens: 400, answer_timeout_s: 15 },
     sales: { cta_links: [{ label: "Demo", url: "https://example.com/demo" }], contact: "sales@example.com" },
@@ -23,3 +30,16 @@ export const sampleBot: Bot = {
   },
 };
 
+/** A dashboard user as /auth/me and /admins return it; permissions default to the role's preset. */
+export function sampleUser(role: Role, extra: Partial<Admin> & { permissions?: Permissions } = {}): Admin {
+  return {
+    id: `u-${role}`,
+    email: `${role}@example.com`,
+    is_active: true,
+    role,
+    permissions: Access.effective(role, extra.permissions ?? Access.none.permissions),
+    totp_enrolled: true,
+    created_at: "2026-01-01T00:00:00Z",
+    ...extra,
+  };
+}

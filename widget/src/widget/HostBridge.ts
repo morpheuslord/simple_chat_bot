@@ -1,3 +1,5 @@
+import type { FrameLayout } from "./types";
+
 // postMessage link to the loader on the host page. Exact origins only.
 export class HostBridge {
   constructor(
@@ -5,11 +7,17 @@ export class HostBridge {
     private readonly win: Window = window,
   ) {}
 
-  post(type: "scb:open" | "scb:close" | "scb:resize", height?: number): void {
+  // Numbers are rounded to whole pixels; the loader clamps them again.
+  post(type: "scb:open" | "scb:close"): void;
+  post(type: "scb:resize", data: { height: number }): void;
+  post(type: "scb:layout", data: FrameLayout): void;
+  post(type: string, data: object = {}): void {
     const parent = this.win.parent;
     if (!this.parentOrigin || parent === this.win) return;
-    const message: { type: string; height?: number } = { type };
-    if (height !== undefined) message.height = Math.round(height);
+    const message: Record<string, unknown> = { type };
+    for (const [key, value] of Object.entries(data)) {
+      message[key] = typeof value === "number" ? Math.round(value) : value;
+    }
     parent.postMessage(message, this.parentOrigin);
   }
 

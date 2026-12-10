@@ -12,6 +12,10 @@ const TEXT_PAIRS: [string, string][] = [
   ["--scb-on-accent", "--scb-accent"],
   ["--scb-head-text", "--scb-tint"],
   ["--scb-head-muted", "--scb-tint"],
+  ["--scb-head-text", "--scb-tint-soft"],
+  ["--scb-head-muted", "--scb-tint-soft"],
+  ["--scb-user-text", "--scb-user"],
+  ["--scb-link-surface", "--scb-bg"],
   ["--scb-placeholder", "--scb-field"],
   ["--scb-warn", "--scb-warn-bg"],
 ];
@@ -165,6 +169,90 @@ describe("Palette", () => {
     for (let i = 0; i + 2 < pool.length; i += 3) {
       for (const scheme of schemes) {
         checkReadable(new Palette({ accent: pool[i], background: pool[i + 1], text: pool[i + 2] }, scheme).tokens());
+      }
+    }
+  });
+
+  it.each(schemes)("without overrides the new shades follow the accent and surface (%s)", (scheme) => {
+    const colors = { accent: hex("#0b5cad"), background: hex("#ffffff"), text: hex("#111827") };
+    const tokens = new Palette(colors, scheme).tokens();
+    const same = new Palette({ ...colors, userBubble: null, botBubble: null, headerBackground: null }, scheme).tokens();
+    expect(same).toEqual(tokens);
+    expect(tokens["--scb-user"]).toBe(tokens["--scb-accent"]);
+    expect(tokens["--scb-user-text"]).toBe(tokens["--scb-on-accent"]);
+  });
+
+  it("keeps the original light-scheme shades for the default look", () => {
+    // Pinned so the new options can never shift a bot that does not use them.
+    expect(new Palette({ accent: hex("#2563eb"), background: hex("#ffffff"), text: hex("#111827") }, "light").tokens()).toMatchObject({
+      "--scb-bot": "#f2f2f3",
+      "--scb-tint": "#ecf2fd",
+      "--scb-tint-soft": "#fafbff",
+      "--scb-head-text": "#111827",
+    });
+  });
+
+  it("uses the owner's bubble and header colours and keeps text readable on them", () => {
+    for (const scheme of schemes) {
+      const tokens = new Palette(
+        { accent: hex("#2563eb"), userBubble: hex("#fde047"), botBubble: hex("#0f172a"), headerBackground: hex("#7c3aed") },
+        scheme,
+      ).tokens();
+      expect(tokens["--scb-user"]).toBe("#fde047");
+      expect(tokens["--scb-bot"]).toBe("#0f172a");
+      expect(tokens["--scb-tint"]).toBe("#7c3aed");
+      // Dark ink on the yellow bubble, light ink on the dark ones.
+      expect(hex(tokens["--scb-user-text"]!).luminance).toBeLessThan(0.1);
+      expect(hex(tokens["--scb-bot-text"]!).luminance).toBeGreaterThan(hex(tokens["--scb-bot"]!).luminance);
+      checkReadable(tokens);
+    }
+  });
+
+  it("moves the second header stop away from the header text", () => {
+    const dark = new Palette({ headerBackground: hex("#1e3a8a") }, "light").tokens();
+    expect(hex(dark["--scb-tint-soft"]!).luminance).toBeLessThan(hex(dark["--scb-tint"]!).luminance);
+    const light = new Palette({ headerBackground: hex("#fef3c7") }, "dark").tokens();
+    expect(hex(light["--scb-tint-soft"]!).luminance).toBeGreaterThan(hex(light["--scb-tint"]!).luminance);
+  });
+
+  it.each([
+    ["white on white", { userBubble: "#ffffff", botBubble: "#ffffff", headerBackground: "#ffffff" }],
+    ["black on black", { userBubble: "#000000", botBubble: "#000000", headerBackground: "#000000" }],
+    ["mid greys", { userBubble: "#777777", botBubble: "#808080", headerBackground: "#767676" }],
+    ["bubble equal to text", { userBubble: "#111827", botBubble: "#111827", headerBackground: "#111827" }],
+  ])("stays readable with absurd overrides: %s", (_name, look) => {
+    for (const scheme of schemes) {
+      checkReadable(
+        new Palette(
+          {
+            text: hex("#111827"),
+            userBubble: hex(look.userBubble),
+            botBubble: hex(look.botBubble),
+            headerBackground: hex(look.headerBackground),
+          },
+          scheme,
+        ).tokens(),
+      );
+    }
+  });
+
+  it("stays readable for hundreds of random looks with every override set", () => {
+    const pool = Array.from(colours(1200));
+    for (let i = 0; i + 5 < pool.length; i += 6) {
+      for (const scheme of schemes) {
+        checkReadable(
+          new Palette(
+            {
+              accent: pool[i],
+              background: pool[i + 1],
+              text: pool[i + 2],
+              userBubble: pool[i + 3],
+              botBubble: pool[i + 4],
+              headerBackground: pool[i + 5],
+            },
+            scheme,
+          ).tokens(),
+        );
       }
     }
   });

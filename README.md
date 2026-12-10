@@ -41,7 +41,11 @@ Images (multi-arch amd64 and arm64) on GHCR:
 <script src="https://chat.example.com/loader.js" data-bot="b_xxxx" async></script>
 ```
 
-Nothing is built on the homelab; Komodo only pulls images. Details in
+Nothing is built on the homelab; Komodo only pulls images. All data lives in
+host folders under `SCB_DATA_DIR` (default `/root/simple_bot_data`), and
+`api-admin` runs the database migrations before it starts serving. Upgrading
+from 0.1.0 means moving the old named volumes into that folder first; see
+[docs/operations/upgrades.md](docs/operations/upgrades.md). Details in
 [docs/operations.md](docs/operations.md).
 
 ## Local development

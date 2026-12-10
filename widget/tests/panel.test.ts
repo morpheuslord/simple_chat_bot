@@ -33,7 +33,7 @@ const REDUCE = "(prefers-reduced-motion: reduce)";
 function mountPanel(mode: PanelMode = "panel", look: BotLook = { title: "Acme Bot" }, max = 500) {
   document.body.replaceChildren();
   const host = document.body.appendChild(document.createElement("div"));
-  const events: PanelEvents = { onSend: vi.fn(), onOpen: vi.fn(), onClose: vi.fn() };
+  const events: PanelEvents = { onSend: vi.fn(), onOpen: vi.fn(), onClose: vi.fn(), onLayout: vi.fn(), onTeaserDismiss: vi.fn() };
   const panel = new ChatPanel(host, makeConfig({ look, max_message_chars: max }), mode, events);
   const q = <T extends Element>(sel: string): T => host.querySelector<T>(sel)!;
   const type = (text: string): void => {
@@ -329,5 +329,305 @@ describe("theme", () => {
 
   it("without matchMedia, auto means light", () => {
     expect(mountPanel("panel", { theme: "auto" }).root.dataset.scheme).toBe("light");
+  });
+});
+
+describe("look options", () => {
+  it("a bot without the new options gets the original header, launcher and sizes", () => {
+    const { root, q } = mountPanel("bubble");
+    expect(root.dataset).toMatchObject({
+      side: "right",
+      font: "system",
+      density: "comfortable",
+      shadow: "soft",
+      messages: "bubbles",
+      header: "gradient",
+      launcher: "circle",
+    });
+    expect(root.style.getPropertyValue("--scb-font-size")).toBe("15px");
+    expect(root.style.getPropertyValue("--scb-launcher-size")).toBe("56px");
+    expect(root.style.getPropertyValue("--scb-panel-radius")).toBe("20px");
+    expect(q(".scb-presence")?.textContent).toBe("Usually replies instantly");
+    expect(q(".scb-header > .scb-avatar-lg")).not.toBeNull();
+    expect(q(".scb-launcher-label")).toBeNull();
+    expect(q(".scb-starters")).toBeNull();
+    expect(q(".scb-teaser")).toBeNull();
+  });
+
+  it("applies typography, shape, density, shadow and message style as data and sizes", () => {
+    const { root } = mountPanel("panel", {
+      typography: { font: "serif", size: 17 },
+      shape: { panel_radius: 4, bubble_radius: 0, message_style: "flat", density: "compact", shadow: "strong" },
+    });
+    expect(root.dataset).toMatchObject({ font: "serif", density: "compact", shadow: "strong", messages: "flat" });
+    expect(root.style.getPropertyValue("--scb-font-size")).toBe("17px");
+    expect(root.style.getPropertyValue("--scb-panel-radius")).toBe("4px");
+    expect(root.style.getPropertyValue("--scb-bubble-radius")).toBe("0px");
+    expect(root.style.getPropertyValue("--scb-room")).toBe("20px");
+  });
+
+  it("never lets look values smuggle CSS into the page", () => {
+    const evil = "red; background: url(https://evil.example/x)";
+    const { root } = mountPanel("bubble", {
+      typography: { font: evil, size: evil },
+      shape: { shadow: evil, panel_radius: evil },
+      launcher: { shape: evil, size: evil },
+      colors: { user_bubble: evil, bot_bubble: "url(x)", header_background: "expression(alert(1))" },
+    } as unknown as BotLook);
+    const style = root.getAttribute("style") ?? "";
+    expect(style).not.toContain("evil");
+    expect(style).not.toContain("url(");
+    expect(root.dataset.font).toBe("system");
+    expect(root.style.getPropertyValue("--scb-user")).toBe(root.style.getPropertyValue("--scb-accent"));
+  });
+
+  it("applies the owner's bubble and header colours", () => {
+    const { root } = mountPanel("panel", {
+      theme: "light",
+      colors: { accent: "#2563eb", user_bubble: "#0f766e", bot_bubble: "#fef3c7", header_background: "#111827" },
+    });
+    expect(root.style.getPropertyValue("--scb-user")).toBe("#0f766e");
+    expect(root.style.getPropertyValue("--scb-bot")).toBe("#fef3c7");
+    expect(root.style.getPropertyValue("--scb-tint")).toBe("#111827");
+    expect(root.style.getPropertyValue("--scb-head-text")).not.toBe("#111827");
+  });
+
+  it.each(["solid", "gradient", "minimal"] as const)("renders the %s header style", (style) => {
+    expect(mountPanel("panel", { header: { style } }).root.dataset.header).toBe(style);
+  });
+
+  it("shows the subtitle as text, hides it when empty, and can drop the avatar", () => {
+    const custom = mountPanel("panel", { header: { subtitle: "<b>Fast</b> replies", show_avatar: false } });
+    expect(custom.q(".scb-presence")?.textContent).toBe("<b>Fast</b> replies");
+    expect(custom.q(".scb-presence b")).toBeNull();
+    expect(custom.q(".scb-header .scb-avatar")).toBeNull();
+    const bare = mountPanel("panel", { header: { subtitle: "" } });
+    expect(bare.q(".scb-presence")).toBeNull();
+    expect(bare.q(".scb-title")?.textContent).toBe("Chat");
+  });
+
+  it("message avatars stay when the header avatar is hidden", () => {
+    const { panel, q } = mountPanel("panel", { header: { show_avatar: false } });
+    panel.addMessage("bot", "Hi");
+    expect(q(".scb-bot .scb-avatar")).not.toBeNull();
+  });
+
+  it.each(["chat", "sparkle", "help", "headset"] as const)("draws the %s launcher icon", (icon) => {
+    const { q } = mountPanel("bubble", { launcher: { icon } });
+    const paths = (svg: Element): string[] => Array.from(svg.querySelectorAll("path"), (p) => p.getAttribute("d") ?? "");
+    const drawn = paths(q("svg.scb-launcher-open"));
+    expect(drawn.length).toBeGreaterThan(0);
+    const other = mountPanel("bubble", { launcher: { icon: icon === "chat" ? "help" : "chat" } });
+    expect(paths(other.q("svg.scb-launcher-open"))).not.toEqual(drawn);
+  });
+
+  it("an uploaded bubble icon wins over the icon preset", () => {
+    const { q } = mountPanel("bubble", { bubble_icon_url: "/media/b_test/bubble-icon", launcher: { icon: "sparkle" } });
+    expect(q("img.scb-launcher-open")).not.toBeNull();
+    expect(q("svg.scb-launcher-open")).toBeNull();
+  });
+
+  it("shows the label on a pill only, as text", () => {
+    const pill = mountPanel("bubble", { launcher: { shape: "pill", label: "<i>Ask</i> us" } });
+    const launcher = pill.q<HTMLButtonElement>(".scb-launcher");
+    expect(pill.root.dataset.launcher).toBe("pill");
+    expect(launcher.hasAttribute("data-labelled")).toBe(true);
+    expect(pill.q(".scb-launcher-label")?.textContent).toBe("<i>Ask</i> us");
+    expect(pill.q(".scb-launcher i")).toBeNull();
+    // The accessible name stays the action, not the label.
+    expect(launcher.getAttribute("aria-label")).toBe("Open chat: Chat");
+    const circle = mountPanel("bubble", { launcher: { shape: "circle", label: "Ask us" } });
+    expect(circle.q(".scb-launcher-label")).toBeNull();
+    expect(mountPanel("bubble", { launcher: { shape: "rounded-square" } }).root.dataset.launcher).toBe("rounded-square");
+  });
+});
+
+describe("starter questions", () => {
+  const STARTERS = { starter_questions: ["What does it cost?", "Is there a trial?"] };
+
+  it("are not shown until offered, then sit last in the log as buttons", () => {
+    const { panel, q, host } = mountPanel("panel", STARTERS);
+    expect(q(".scb-starters")).toBeNull();
+    panel.addMessage("bot", "Hello");
+    panel.offerStarters();
+    panel.offerStarters();
+    const chips = Array.from(host.querySelectorAll<HTMLButtonElement>(".scb-starter"));
+    expect(chips.map((c) => c.textContent)).toEqual(STARTERS.starter_questions);
+    expect(chips.every((c) => c.type === "button")).toBe(true);
+    expect(host.querySelectorAll(".scb-starters")).toHaveLength(1);
+    expect(q(".scb-starters")?.getAttribute("aria-label")).toBe("Suggested questions");
+    // A later bot or system line goes above them; they stay last.
+    panel.addMessage("system", "Checking");
+    expect(q(".scb-log")?.lastElementChild?.classList.contains("scb-starters")).toBe(true);
+  });
+
+  it("a click sends the question through the normal send path", () => {
+    const { panel, q, events } = mountPanel("panel", STARTERS);
+    panel.offerStarters();
+    q<HTMLButtonElement>(".scb-starter").click();
+    expect(events.onSend).toHaveBeenCalledWith("What does it cost?");
+  });
+
+  it("go away with the visitor's first message", () => {
+    const { panel, q } = mountPanel("panel", STARTERS);
+    panel.offerStarters();
+    panel.addMessage("user", "Hi");
+    expect(q(".scb-starters")).toBeNull();
+    panel.offerStarters();
+    // Offering again is the controller's call; the panel simply obeys.
+    expect(q(".scb-starters")).not.toBeNull();
+  });
+
+  it("are disabled while busy and dropped for a blocked visitor", () => {
+    const { panel, q, events } = mountPanel("panel", STARTERS);
+    panel.offerStarters();
+    panel.setBusy(true);
+    const chip = q<HTMLButtonElement>(".scb-starter");
+    expect(chip.disabled).toBe(true);
+    chip.click();
+    expect(events.onSend).not.toHaveBeenCalled();
+    panel.setBusy(false);
+    expect(chip.disabled).toBe(false);
+    panel.setBlocked(true);
+    expect(q(".scb-starters")).toBeNull();
+    panel.offerStarters();
+    expect(q(".scb-starters")).toBeNull();
+  });
+
+  it("nothing is offered without questions", () => {
+    for (const starter_questions of [[], ["", "   "], undefined, "Pricing?"]) {
+      const { panel, q } = mountPanel("panel", { starter_questions } as unknown as BotLook);
+      panel.offerStarters();
+      expect(q(".scb-starters")).toBeNull();
+    }
+  });
+});
+
+describe("teaser", () => {
+  const TEASER = { launcher: { teaser: "Questions about pricing?", teaser_delay_s: 4 } };
+
+  it("pops up after the delay and grows the frame to fit it", () => {
+    vi.useFakeTimers();
+    const { panel, q, events } = mountPanel("bubble", TEASER);
+    panel.scheduleTeaser();
+    vi.advanceTimersByTime(3999);
+    expect(q(".scb-teaser")).toBeNull();
+    vi.advanceTimersByTime(1);
+    expect(q(".scb-teaser-text")?.textContent).toBe("Questions about pricing?");
+    expect(q(".scb-teaser")?.getAttribute("role")).toBe("status");
+    const layouts = vi.mocked(events.onLayout).mock.calls.map(([frame]) => frame);
+    expect(layouts.at(0)).toMatchObject({ closed_width: 80, closed_height: 80 });
+    expect(layouts.at(-1)).toMatchObject({ closed_width: 284 });
+    expect(layouts.at(-1)!.closed_height).toBeGreaterThan(80);
+  });
+
+  it("dismissing it remembers the choice, shrinks the frame and returns focus", () => {
+    vi.useFakeTimers();
+    const { panel, q, events } = mountPanel("bubble", TEASER);
+    panel.scheduleTeaser();
+    vi.advanceTimersByTime(4000);
+    q<HTMLButtonElement>(".scb-teaser-close").click();
+    expect(q(".scb-teaser")).toBeNull();
+    expect(events.onTeaserDismiss).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(events.onLayout).mock.calls.at(-1)?.[0]).toMatchObject({ closed_width: 80, closed_height: 80 });
+    expect(document.activeElement).toBe(q(".scb-launcher"));
+  });
+
+  it("clicking it opens the chat", () => {
+    vi.useFakeTimers();
+    const { panel, q, events } = mountPanel("bubble", TEASER);
+    panel.scheduleTeaser();
+    vi.advanceTimersByTime(4000);
+    q<HTMLButtonElement>(".scb-teaser-text").click();
+    expect(panel.isOpen()).toBe(true);
+    expect(q(".scb-teaser")).toBeNull();
+    expect(events.onOpen).toHaveBeenCalledTimes(1);
+    expect(events.onTeaserDismiss).not.toHaveBeenCalled();
+  });
+
+  it("never shows once the chat was opened, nor after destroy", () => {
+    vi.useFakeTimers();
+    const opened = mountPanel("bubble", TEASER);
+    opened.panel.scheduleTeaser();
+    opened.panel.open();
+    vi.advanceTimersByTime(10_000);
+    expect(opened.q(".scb-teaser")).toBeNull();
+    const gone = mountPanel("bubble", TEASER);
+    gone.panel.scheduleTeaser();
+    gone.panel.destroy();
+    vi.advanceTimersByTime(10_000);
+    expect(gone.host.querySelector(".scb-teaser")).toBeNull();
+  });
+
+  it("is off in panel mode, without text, with a zero delay, and is scheduled only once", () => {
+    vi.useFakeTimers();
+    const cases: BotLook[] = [
+      { launcher: { teaser: "", teaser_delay_s: 3 } },
+      { launcher: { teaser: "Hi", teaser_delay_s: 0 } },
+      { launcher: { teaser: "Hi", teaser_delay_s: -5 } },
+    ];
+    for (const look of cases) {
+      const { panel, q } = mountPanel("bubble", look);
+      panel.scheduleTeaser();
+      vi.advanceTimersByTime(200_000);
+      expect(q(".scb-teaser")).toBeNull();
+    }
+    const inline = mountPanel("panel", TEASER);
+    inline.panel.scheduleTeaser();
+    vi.advanceTimersByTime(10_000);
+    expect(inline.q(".scb-teaser")).toBeNull();
+    const twice = mountPanel("bubble", TEASER);
+    twice.panel.scheduleTeaser();
+    twice.panel.scheduleTeaser();
+    vi.advanceTimersByTime(10_000);
+    twice.panel.scheduleTeaser();
+    vi.advanceTimersByTime(10_000);
+    expect(twice.host.querySelectorAll(".scb-teaser")).toHaveLength(1);
+  });
+});
+
+describe("frame layout", () => {
+  it("bubble mode reports the original frame for a default look", () => {
+    const { events } = mountPanel("bubble");
+    expect(events.onLayout).toHaveBeenCalledTimes(1);
+    expect(events.onLayout).toHaveBeenCalledWith({
+      side: "right",
+      margin_x: 12,
+      margin_y: 12,
+      closed_width: 80,
+      closed_height: 80,
+      open_width: 404,
+      open_height: 680,
+    });
+  });
+
+  it("follows the configured side, panel size and offsets", () => {
+    const { events } = mountPanel("bubble", {
+      bubble_position: "left",
+      panel: { width: 440, height: 600, offset_x: 40, offset_y: 16 },
+      launcher: { size: 64 },
+    });
+    expect(events.onLayout).toHaveBeenCalledWith({
+      side: "left",
+      margin_x: 28,
+      margin_y: 4,
+      closed_width: 88,
+      closed_height: 88,
+      open_width: 464,
+      open_height: 12 + 64 + 12 + 600 + 12,
+    });
+  });
+
+  it("assumes the widest pill until the label is laid out", () => {
+    const { events } = mountPanel("bubble", { launcher: { shape: "pill", label: "Ask us anything" } });
+    expect(vi.mocked(events.onLayout).mock.calls[0]?.[0].closed_width).toBe(264);
+  });
+
+  it("only reports changes, and never in panel mode", () => {
+    const bubble = mountPanel("bubble");
+    bubble.panel.open();
+    bubble.panel.close();
+    expect(bubble.events.onLayout).toHaveBeenCalledTimes(1);
+    expect(mountPanel("panel").events.onLayout).not.toHaveBeenCalled();
   });
 });

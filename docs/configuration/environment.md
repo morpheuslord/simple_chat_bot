@@ -16,7 +16,7 @@ Read by `scb_core.settings.AppSettings` in every app container.
 | `TURNSTILE_SITE_KEY` | yes | none | Public Turnstile key. Sent to browsers. |
 | `TURNSTILE_SECRET_KEY` | yes | none | Turnstile secret. Used server-side for siteverify. |
 | `RETENTION_DAYS` | no | `30` | Days to keep request logs and visitor messages (1 to 3650). |
-| `MEDIA_DIR` | no | `/data/media` | Where uploads (logos, bubble icons, knowledge source files) and extracted images live. Backed by the shared `media` volume. Compose fixes it to `/data/media`. |
+| `MEDIA_DIR` | no | `/data/media` | Where uploads (logos, bubble icons, knowledge source files) and extracted images live. Backed by the `media/` folder under `SCB_DATA_DIR`, shared by `api-public`, `api-admin` and `worker`. Compose fixes it to `/data/media`. |
 | `ADMIN_BOOTSTRAP_EMAIL` | first start | none | Email of the first admin. Set together with the password or the app refuses to start. |
 | `ADMIN_BOOTSTRAP_PASSWORD` | first start | none | Password of the first admin (at least 12 characters). Remove after first login. |
 | `CF_ACCESS_TEAM_DOMAIN` | no | none | Cloudflare Access team domain, such as `yourteam.cloudflareaccess.com`. Set together with `CF_ACCESS_AUD`. |
@@ -31,7 +31,8 @@ Used by `compose.yaml`, not by the application.
 
 | Variable | Required | Default | Description |
 |---|:---:|---|---|
-| `SCB_VERSION` | no | `latest` (releases set it to the version) | Image tag for all three images: `0.1.0`, `0.1`, `latest` or `edge`. |
+| `SCB_VERSION` | no | `latest` (releases set it to the version) | Image tag for all three images: `0.1.1`, `0.1`, `latest` or `edge`. |
+| `SCB_DATA_DIR` | no | `/root/simple_bot_data` | Host folder for all persistent data. Compose bind-mounts `postgres/`, `redis/` and `media/` from it, and Docker creates them on first start. Back this folder up. |
 | `POSTGRES_PASSWORD` | yes | none | Password for the bundled Postgres user `scb`. |
 | `TUNNEL_TOKEN` | yes | none | Cloudflare named tunnel token. |
 | `DASHBOARD_BIND` | no | `127.0.0.1` | Host address the dashboard publishes on. Use a LAN IP to reach it from your network. |
@@ -62,9 +63,9 @@ flowchart LR
     ENV --> PUB["api-public<br/>app env"]
     ENV --> ADM["api-admin<br/>app env + bootstrap + Access"]
     ENV --> WRK["worker<br/>app env + OMP_NUM_THREADS"]
-    ENV --> MIG["migrate<br/>app env"]
     ENV --> PG["postgres<br/>POSTGRES_*"]
     ENV --> CFD["cloudflared<br/>TUNNEL_TOKEN"]
+    ENV --> DIR["postgres, redis, api-*, worker<br/>SCB_DATA_DIR mounts"]
 ```
 
 `ADMIN_BOOTSTRAP_*` and `CF_ACCESS_*` are passed only to `api-admin`. `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY` are required by compose, but the app starts without them: the embed page then has no site key and verification answers `503 unavailable`.

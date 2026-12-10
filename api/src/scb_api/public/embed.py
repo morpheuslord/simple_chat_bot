@@ -107,12 +107,21 @@ class EmbedController:
             TokenAudience.EMBED, claims, timedelta(seconds=policy.embed_ticket_ttl_s)
         )
 
+    # Look sections that hold only presentation, sent to the widget as they are stored.
+    _STYLE_SECTIONS = ("typography", "shape", "panel", "header", "launcher")
+
     def _config(self, bot: BotView, ticket: str) -> dict[str, Any]:
-        """The widget's scb-config, shaped exactly as widget/src/widget/types.ts reads it."""
+        """The widget's scb-config, shaped exactly as widget/src/widget/types.ts reads it.
+
+        Only look fields go out; media ids become public URLs and unset colours are left out.
+        """
         look = bot.config.look
         logo_id = look.logo_media_id
         icon_id = look.bubble_icon_media_id
         colors = look.colors.model_dump() if isinstance(look.colors, BaseModel) else look.colors
+        styles = {
+            name: getattr(look, name).model_dump(mode="json") for name in self._STYLE_SECTIONS
+        }
         return {
             "bot_id": bot.public_id,
             "ticket": ticket,
@@ -126,11 +135,20 @@ class EmbedController:
                 "bubble_position": "left" if "left" in str(look.bubble_position) else "right",
                 "colors": {
                     key: str(colors[key])
-                    for key in ("accent", "background", "text")
+                    for key in (
+                        "accent",
+                        "background",
+                        "text",
+                        "user_bubble",
+                        "bot_bubble",
+                        "header_background",
+                    )
                     if colors and colors.get(key)
                 },
                 "placeholder": look.placeholder,
                 "theme": str(look.theme),
+                **styles,
+                "starter_questions": list(look.starter_questions),
             },
             "messages": {
                 "greeting": bot.config.messages.greeting,

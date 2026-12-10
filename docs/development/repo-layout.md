@@ -54,7 +54,7 @@ flowchart TD
 | `security/` | Challenges, sessions, signed token claims, Turnstile, headers and CSP, middleware |
 | `templates/` | Embed and unavailable pages |
 | `static/` | `loader.js` and `widget/widget.js`, `widget.css` (built from `widget/`) |
-| `cli.py` | `scb-api serve`, `migrate`, `healthcheck`, `bots create` |
+| `cli.py` | `scb-api serve [--migrate]`, `migrate`, `healthcheck`, `bots create`; `PrivilegeDrop` (root start-up: chown media, then become `app`) |
 
 The worker's CLI is `worker/src/scb_worker/cli.py` (`scb-worker run`, `healthcheck`, `download-models`).
 

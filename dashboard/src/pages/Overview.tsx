@@ -3,9 +3,9 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import { REPLY_LABELS } from "../api/types";
 import { useApi } from "../app/context";
-import { SeriesChart } from "../components/Chart";
+import { LABEL_COLORS, SeriesChart } from "../components/Chart";
 import { BotSelect } from "../components/pickers";
-import { Card, ErrorNote, Loading, PageHead, SelectField, Stat } from "../components/ui";
+import { Card, Empty, ErrorNote, Loading, PageHead, SelectField, Stat } from "../components/ui";
 import { Format } from "../lib/format";
 
 export function OverviewPage() {
@@ -32,30 +32,39 @@ export function OverviewPage() {
       {q.isPending && <Loading />}
       {o && (
         <>
-          <div className="grid cols-4" style={{ marginBottom: 14 }}>
+          <div className="readouts">
             <Stat label="Messages" value={Format.int(o.totals.messages)} />
-            <Stat label="Answered" value={Format.int(o.totals.answered)} />
-            <Stat label="Deflected" value={Format.int(o.totals.deflected)} />
-            <Stat label="Blocked" value={Format.int(o.totals.blocked)} />
+            <Stat label="Answered" tone="ok" value={Format.int(o.totals.answered)} />
+            <Stat label="Deflected" tone="warn" value={Format.int(o.totals.deflected)} />
+            <Stat label="Blocked" tone="bad" value={Format.int(o.totals.blocked)} />
             <Stat label="Verifications" value={Format.int(o.totals.verifications)} />
-            <Stat label="Spend today" value={Format.usd(o.spend.today_usd)} />
+            <Stat label="Spend today" tone="info" value={Format.usd(o.spend.today_usd)} />
           </div>
           {(o.pending.held_items > 0 || o.pending.permanent_review > 0 || o.pending.failed_sources > 0) && (
             <Card title="Needs attention">
-              <ul style={{ margin: 0, paddingLeft: 18 }}>
+              <ul className="attention">
                 {o.pending.held_items > 0 && (
                   <li>
-                    <Link to="/knowledge">{o.pending.held_items} held knowledge items</Link> waiting for review
+                    <span className="count">{Format.int(o.pending.held_items)}</span>
+                    <span>
+                      <Link to="/knowledge">held knowledge items</Link> waiting for review
+                    </span>
                   </li>
                 )}
                 {o.pending.permanent_review > 0 && (
                   <li>
-                    <Link to="/bans">{o.pending.permanent_review} bans</Link> flagged for a permanent decision
+                    <span className="count">{Format.int(o.pending.permanent_review)}</span>
+                    <span>
+                      <Link to="/bans">bans</Link> flagged for a permanent decision
+                    </span>
                   </li>
                 )}
                 {o.pending.failed_sources > 0 && (
                   <li>
-                    <Link to="/knowledge">{o.pending.failed_sources} sources</Link> failed to ingest
+                    <span className="count">{Format.int(o.pending.failed_sources)}</span>
+                    <span>
+                      <Link to="/knowledge">sources</Link> failed to ingest
+                    </span>
                   </li>
                 )}
               </ul>
@@ -65,40 +74,54 @@ export function OverviewPage() {
             <SeriesChart
               data={rows}
               xKey="bucket"
-              series={REPLY_LABELS.map((l) => ({ key: l, label: l }))}
+              series={REPLY_LABELS.map((l) => ({ key: l, label: l, color: LABEL_COLORS[l] }))}
               summary={`Stacked bars of requests per ${range === "24h" ? "hour" : "day"} by reply label`}
             />
           </Card>
-          <Card title="Verifications and blocks">
-            <SeriesChart data={rows} xKey="bucket" kind="line" series={[{ key: "verifications", label: "Verifications" }, { key: "blocks", label: "Blocks" }]} summary="Lines of verifications and blocks over time" height={180} />
-          </Card>
-          <Card title="Spend today per bot">
-            <div className="table-wrap">
-              <table>
-                <thead>
-                  <tr>
-                    <th>Bot</th>
-                    <th className="num">Spent</th>
-                    <th className="num">Cap</th>
-                    <th className="num">Used</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {o.spend.per_bot.map((b) => {
-                    const used = Number(b.cap_usd) > 0 ? Number(b.today_usd) / Number(b.cap_usd) : null;
-                    return (
-                      <tr key={b.bot_id}>
-                        <td>{b.name}</td>
-                        <td className="num">{Format.usd(b.today_usd)}</td>
-                        <td className="num">{Format.usd(b.cap_usd)}</td>
-                        <td className="num">{used === null ? Format.dash : <progress value={Math.min(used, 1)} max={1} aria-label={`${Format.pct(used, 0)} of cap`} />} {used !== null && Format.pct(used, 0)}</td>
+          <div className="grid cols-2 top">
+            <Card title="Verifications and blocks">
+              <SeriesChart data={rows} xKey="bucket" kind="line" series={[{ key: "verifications", label: "Verifications" }, { key: "blocks", label: "Blocks" }]} summary="Lines of verifications and blocks over time" height={180} />
+            </Card>
+            <Card title="Spend today per bot">
+              {o.spend.per_bot.length === 0 && <Empty>No bots to show yet.</Empty>}
+              {o.spend.per_bot.length > 0 && (
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Bot</th>
+                        <th className="num">Spent</th>
+                        <th className="num">Cap</th>
+                        <th className="num">Used</th>
                       </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </Card>
+                    </thead>
+                    <tbody>
+                      {o.spend.per_bot.map((b) => {
+                        const used = Number(b.cap_usd) > 0 ? Number(b.today_usd) / Number(b.cap_usd) : null;
+                        return (
+                          <tr key={b.bot_id}>
+                            <td>{b.name}</td>
+                            <td className="num">{Format.usd(b.today_usd)}</td>
+                            <td className="num">{Format.usd(b.cap_usd)}</td>
+                            <td className="num">
+                              {used === null ? (
+                                Format.dash
+                              ) : (
+                                <span className="row end">
+                                  <progress value={Math.min(used, 1)} max={1} aria-label={`${Format.pct(used, 0)} of cap`} />
+                                  {Format.pct(used, 0)}
+                                </span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </Card>
+          </div>
         </>
       )}
     </>

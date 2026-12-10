@@ -17,7 +17,7 @@ flowchart LR
 | Page | Covers |
 |---|---|
 | [Upgrades](operations/upgrades.md) | Bumping `SCB_VERSION`, rollback, migrations |
-| [Backup and restore](operations/backup-restore.md) | Postgres, media volume, master key |
+| [Backup and restore](operations/backup-restore.md) | Postgres, the `SCB_DATA_DIR` folder, master key |
 | [Key rotation](operations/key-rotation.md) | Provider keys, Turnstile, signing keys, master key, database password |
 | [Retention](operations/retention.md) | How long data is kept and how to change it |
 | [Monitoring and logs](operations/monitoring.md) | Health checks, logs, what to watch |
@@ -32,7 +32,7 @@ flowchart LR
     python -c "import base64,secrets;print(base64.b64encode(secrets.token_bytes(32)).decode())"
     ```
 
-3. Deploy. Startup order is automatic: Postgres, then `migrate` (one-shot), then `api-public`, `api-admin` and `worker`. If `migrate` fails, nothing else starts. Check its logs.
+3. Deploy. Startup order is automatic: Postgres and Redis, then `api-admin` (it migrates the database, then serves), then `api-public`, `worker` and `dashboard` once `api-admin` is healthy. If the migration fails, `api-admin` never turns healthy and nothing else starts. Check its logs. Data lives in host folders under `SCB_DATA_DIR` (default `/root/simple_bot_data`).
 
 Only the dashboard publishes a host port (`DASHBOARD_BIND:DASHBOARD_PORT`). The full walkthrough is [Komodo stack](getting-started/komodo.md).
 
@@ -59,10 +59,10 @@ Follow [Cloudflare setup](getting-started/cloudflare.md). The tunnel hostname mu
 ```bash
 docker compose -p scb ps                      # health of every service
 docker compose -p scb logs -f api-public      # follow a service
-docker compose -p scb logs migrate            # why did migrations fail?
+docker compose -p scb logs api-admin          # did migrations finish? ("database is up to date")
 docker compose -p scb exec api-admin scb-api healthcheck --port 8081
 docker compose -p scb restart worker
-docker volume ls | grep scb_                  # named volumes
+ls -ln /root/simple_bot_data                  # postgres/, redis/, media/ (SCB_DATA_DIR)
 ```
 
-The compose project name is `scb`, so networks and volumes carry the `scb_` prefix.
+The compose project name is `scb` (Komodo uses the stack name instead), so networks carry that prefix. Data is in bind-mounted host folders, not named volumes.

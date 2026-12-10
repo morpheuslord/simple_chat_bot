@@ -7,6 +7,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import Depends, Path, Query, Request
+from scb_core.db.enums import AdminArea
 
 from ..ports import AdminRecord, BanAdminService, RequestLogService
 from ..schemas.common import Page, PageParams, ReplyLabel, page_params
@@ -26,6 +27,8 @@ Paging = Annotated[PageParams, Depends(page_params)]
 
 
 class RequestLogRoutes(RouteGroup):
+    area = AdminArea.REQUESTS
+
     def __init__(self, audit: AuditRecorder, log: RequestLogService) -> None:
         super().__init__(audit)
         self._log = log
@@ -88,6 +91,8 @@ class RequestLogRoutes(RouteGroup):
 
 
 class BanRoutes(RouteGroup):
+    area = AdminArea.BANS
+
     def __init__(self, audit: AuditRecorder, bans: BanAdminService) -> None:
         super().__init__(audit)
         self._bans = bans

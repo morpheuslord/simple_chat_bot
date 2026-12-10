@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useId } from "react";
 import type { ModelRef, Price, Provider } from "../api/types";
-import { useApi, useBots } from "../app/context";
+import { useApi, useAuth, useBots } from "../app/context";
 import { BotForm } from "../lib/botForm";
 import { SelectField } from "./ui";
 
@@ -20,8 +20,10 @@ export function BotSelect({ value, onChange, label = "Bot", allowAll }: { value:
 
 export function useModelCatalog(): { providers: Provider[]; prices: Price[] } {
   const api = useApi();
-  const providers = useQuery({ queryKey: ["providers"], queryFn: () => api.providers() });
-  const prices = useQuery({ queryKey: ["prices"], queryFn: () => api.prices() });
+  // Model lists come from the providers area; without access there is nothing to ask for.
+  const enabled = useAuth().can("providers", "view");
+  const providers = useQuery({ queryKey: ["providers"], queryFn: () => api.providers(), enabled });
+  const prices = useQuery({ queryKey: ["prices"], queryFn: () => api.prices(), enabled });
   return { providers: providers.data?.items ?? [], prices: prices.data?.items ?? [] };
 }
 
