@@ -1,4 +1,9 @@
-"""Every route must be guarded; the only open ones are named here."""
+"""Every route must be guarded; the only open ones are named here.
+
+Every protected route must also say which dashboard area it belongs to. The
+expected areas below are written out by hand on purpose: a new route that
+lands in the wrong area, or in none, fails here.
+"""
 
 from __future__ import annotations
 
@@ -8,6 +13,7 @@ from uuid import uuid4
 import pytest
 from fastapi.dependencies.models import Dependant
 from fastapi.routing import APIRoute
+from scb_api.admin.security.guard import AccessRequirement
 
 from .conftest import Harness
 
@@ -19,6 +25,31 @@ OPEN_ROUTES = {
 }
 SAFE = {"GET", "HEAD", "OPTIONS"}
 INT_PARAMS = {"request_id": "1", "ip_hash": "abc123"}
+# The caller's own account: any signed-in user, whatever their role.
+AREA_FREE = {
+    ("GET", "/api/v1/auth/me"),
+    ("POST", "/api/v1/auth/logout"),
+    ("POST", "/api/v1/auth/password"),
+}
+# POSTs that only read or calculate, so `view` is enough.
+READ_ONLY_POSTS = {
+    ("POST", "/api/v1/cost/calculator"),
+    ("POST", "/api/v1/bots/{bot_id}/retrieval-preview"),
+}
+# First match wins, so the more specific paths come first.
+EXPECTED_AREAS = [
+    (r"^/bots/\{bot_id\}/test-sets", "playground"),
+    (r"^/bots/\{bot_id\}/(sources|chunks|images|review|retrieval-preview)", "knowledge"),
+    (r"^/(sources|chunks|images)(/|$)", "knowledge"),
+    (r"^/(bots|media)(/|$)", "bots"),
+    (r"^/(playground|test-sets|test-cases|test-runs)(/|$)", "playground"),
+    (r"^/(requests|scores|overview)(/|$)", "requests"),
+    (r"^/(bans|exemptions)(/|$)", "bans"),
+    (r"^/(providers|prices)(/|$)", "providers"),
+    (r"^/cost(/|$)", "cost"),
+    (r"^/settings(/|$)", "settings"),
+    (r"^/admins(/|$)", "users"),
+]
 
 
 def routes(h: Harness) -> list[tuple[str, str, Dependant]]:
@@ -35,6 +66,15 @@ def routes(h: Harness) -> list[tuple[str, str, Dependant]]:
             for method in sorted((methods or set()) - {"HEAD", "OPTIONS"}):
                 found.append((method, path, dependant))
     return found
+
+
+def requirements(dependant: Dependant) -> list[AccessRequirement]:
+    return [d.call for d in dependant.dependencies if isinstance(d.call, AccessRequirement)]
+
+
+def expected_area(path: str) -> str | None:
+    short = path.removeprefix("/api/v1")
+    return next((area for pattern, area in EXPECTED_AREAS if re.match(pattern, short)), None)
 
 
 def fill(path: str) -> str:
@@ -74,8 +114,55 @@ async def test_every_protected_route_declares_the_auth_dependencies(harness: Har
     for method, path, dependant in routes(harness):
         if (method, path) in OPEN_ROUTES:
             continue
-        names = {d.call.__name__ for d in dependant.dependencies if d.call}
-        assert {"require_admin", "csrf_protect"} <= names, f"{method} {path}"
+        names = [getattr(d.call, "__name__", type(d.call).__name__) for d in dependant.dependencies]
+        assert {"require_admin", "csrf_protect"} <= set(names), f"{method} {path}"
+        # The access check reads the admin that require_admin stored, so it must run after it.
+        assert names.index("AccessRequirement") > names.index("require_admin"), f"{method} {path}"
+
+
+async def test_every_protected_route_declares_exactly_one_area_and_level(
+    harness: Harness,
+) -> None:
+    area_free: set[tuple[str, str]] = set()
+    checked = 0
+    for method, path, dependant in routes(harness):
+        reqs = requirements(dependant)
+        if (method, path) in OPEN_ROUTES:
+            assert reqs == [], f"{method} {path} is open but declares an area"
+            continue
+        assert len(reqs) == 1, f"{method} {path} declares {len(reqs)} access requirements"
+        (req,) = reqs
+        if req.area is None:
+            area_free.add((method, path))
+            continue
+        assert req.area.value == expected_area(path), f"{method} {path} is in {req.area}"
+        read = method in SAFE or (method, path) in READ_ONLY_POSTS
+        assert req.level.value == ("view" if read else "edit"), f"{method} {path}"
+        checked += 1
+    assert area_free == AREA_FREE
+    assert checked >= 65
+
+
+async def test_every_area_has_routes_to_read_and_to_change(harness: Harness) -> None:
+    seen: dict[str, set[str]] = {}
+    for _, _, dependant in routes(harness):
+        for req in requirements(dependant):
+            if req.area is not None:
+                seen.setdefault(req.area.value, set()).add(req.level.value)
+    assert set(seen) == {
+        "bots",
+        "knowledge",
+        "requests",
+        "bans",
+        "playground",
+        "cost",
+        "providers",
+        "settings",
+        "users",
+    }
+    # requests and cost are read-only areas today; every other area has both levels.
+    for area, levels in seen.items():
+        assert levels == ({"view"} if area in {"requests", "cost"} else {"view", "edit"}), area
 
 
 async def test_every_state_changing_route_needs_a_csrf_token(signed_in: Harness) -> None:

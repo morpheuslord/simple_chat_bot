@@ -6,6 +6,7 @@ from ipaddress import ip_address, ip_network
 import pytest
 from scb_core.db import Database
 from scb_core.db.enums import (
+    AdminRole,
     BanKind,
     BanScope,
     ItemState,
@@ -89,6 +90,38 @@ class TestDefaults:
             await session.commit()
         assert isinstance(bot_id, uuid.UUID)
         assert (enabled, origins, config) == (True, [], {})
+
+    async def test_new_admins_get_the_smallest_preset_and_an_empty_map(
+        self, database: Database
+    ) -> None:
+        async with database.session() as session:
+            row = await session.execute(
+                text(
+                    "INSERT INTO admins (email, password_hash) VALUES ('raw@example.com', 'h') "
+                    "RETURNING role, permissions"
+                )
+            )
+            role, permissions = row.one()
+            await session.commit()
+        assert (role, permissions) == ("viewer", {})
+        async with database.session() as session:
+            admin = Admin(email="orm@example.com", password_hash="h")
+            session.add(admin)
+            await session.commit()
+            await session.refresh(admin)
+        assert admin.role is AdminRole.VIEWER and admin.permissions == {}
+
+    async def test_admin_role_and_map_round_trip(self, database: Database) -> None:
+        stored = {"bots": "edit", "cost": "view"}
+        async with database.session() as session:
+            admin = Admin(
+                email="c@example.com", password_hash="h", role=AdminRole.CUSTOM, permissions=stored
+            )
+            session.add(admin)
+            await session.commit()
+        async with database.session() as session:
+            loaded = await session.get_one(Admin, admin.id)
+        assert loaded.role is AdminRole.CUSTOM and loaded.permissions == stored
 
     async def test_updated_at_moves_on_update(self, database: Database) -> None:
         bot = await add_bot(database)
@@ -337,6 +370,30 @@ class TestConstraints:
                 await session.execute(
                     text(
                         "INSERT INTO providers (name, kind, credentials) VALUES ('x', 'bogus', '')"
+                    )
+                )
+
+    @pytest.mark.parametrize("role", ["superuser", "OWNER", ""])
+    async def test_unknown_admin_role_is_rejected_by_the_database(
+        self, database: Database, role: str
+    ) -> None:
+        async with database.session() as session:
+            with pytest.raises(IntegrityError):
+                await session.execute(
+                    text(
+                        "INSERT INTO admins (email, password_hash, role) "
+                        "VALUES ('x@example.com', 'h', :role)"
+                    ),
+                    {"role": role},
+                )
+
+    async def test_admin_role_cannot_be_null(self, database: Database) -> None:
+        async with database.session() as session:
+            with pytest.raises(IntegrityError):
+                await session.execute(
+                    text(
+                        "INSERT INTO admins (email, password_hash, role) "
+                        "VALUES ('x@example.com', 'h', NULL)"
                     )
                 )
 

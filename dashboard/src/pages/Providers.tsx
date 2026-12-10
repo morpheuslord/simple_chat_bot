@@ -1,8 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { PROVIDER_KINDS, type Price, type Provider, type ProviderKind } from "../api/types";
-import { useApi } from "../app/context";
-import { Badge, Banner, Card, CheckField, ConfirmButton, Empty, ErrorNote, Loading, Modal, PageHead, SelectField, Tabs, TextField } from "../components/ui";
+import { useApi, useAuth } from "../app/context";
+import { ReadOnlyNote } from "../components/access";
+import { Badge, Banner, Card, ConfirmButton, Empty, ErrorNote, Loading, Modal, PageHead, SelectField, Tabs, TextField, Toggle } from "../components/ui";
 import { BotForm } from "../lib/botForm";
 import { Format } from "../lib/format";
 
@@ -28,9 +29,11 @@ const SECRET_KEYS = new Set(["api_key", "secret_access_key", "session_token", "a
 
 export function ProvidersPage() {
   const [tab, setTab] = useState<"providers" | "prices">("providers");
+  const { can } = useAuth();
   return (
     <>
       <PageHead title="Providers & pricing" subtitle="Credentials are write-only: once saved they are never shown again." />
+      {!can("providers", "edit") && <ReadOnlyNote area="providers" />}
       <Tabs active={tab} onChange={setTab} tabs={[{ key: "providers", label: "Providers" }, { key: "prices", label: "Price table" }]} />
       {tab === "providers" ? <ProviderList /> : <PriceTable />}
     </>
@@ -66,16 +69,17 @@ function ProviderList() {
   const [testResult, setTestResult] = useState<Record<string, string>>({});
   const toggle = useMutation({ mutationFn: (p: Provider) => api.updateProvider(p.id, { enabled: !p.enabled }), onSuccess: refresh });
   const remove = useMutation({ mutationFn: (id: string) => api.deleteProvider(id), onSuccess: refresh });
+  const editable = useAuth().can("providers", "edit");
   const test = useMutation({
     mutationFn: (id: string) => api.testProvider(id),
     onSuccess: (res, id) => setTestResult((t) => ({ ...t, [id]: res.ok ? `OK in ${Format.ms(res.latency_ms)}` : `Failed: ${res.detail ?? "no detail"}` })),
   });
   return (
     <>
-      <Card title="Providers" actions={<button className="primary small" onClick={() => setCreating(true)}>Add provider</button>}>
+      <Card title="Providers" actions={editable && <button className="primary small" onClick={() => setCreating(true)}>Add provider</button>}>
         <ErrorNote error={q.error || toggle.error || remove.error || test.error} />
         {q.isPending && <Loading />}
-        {q.data?.items.length === 0 && <Empty>No providers yet.</Empty>}
+        {q.data?.items.length === 0 && <Empty action={editable && <button className="small primary" onClick={() => setCreating(true)}>Add provider</button>}>No providers yet. Bots need at least one to answer.</Empty>}
         {q.data && q.data.items.length > 0 && (
           <div className="table-wrap">
             <table>
@@ -92,12 +96,12 @@ function ProviderList() {
                       {testResult[p.id] && <div className="hint">{testResult[p.id]}</div>}
                     </td>
                     <td>
-                      <div className="row">
+                      {editable && <div className="row">
                         <button className="small" onClick={() => test.mutate(p.id)} disabled={test.isPending}>Test</button>
                         <button className="small" onClick={() => setReplacing(p)}>Replace credentials</button>
                         <button className="small" onClick={() => toggle.mutate(p)}>{p.enabled ? "Disable" : "Enable"}</button>
                         <ConfirmButton label="Delete" confirmLabel="Confirm" onConfirm={() => remove.mutate(p.id)} />
-                      </div>
+                      </div>}
                     </td>
                   </tr>
                 ))}
@@ -141,7 +145,7 @@ export function ProviderForm({ onClose, onSaved }: { onClose: () => void; onSave
         <SelectField label="Kind" value={kind} onChange={(v) => { setKind(v as ProviderKind); setCreds({}); }} options={PROVIDER_KINDS.map((k) => ({ value: k, label: k }))} />
         <TextField label={needsUrl ? "Base URL (required)" : "Base URL (optional)"} value={baseUrl} onChange={setBaseUrl} placeholder="http://localhost:11434/v1" error={baseUrl && !urlOk ? "Enter a full http(s) address." : undefined} />
         <CredentialInputs kind={kind} values={creds} onChange={setCreds} requireAll />
-        <CheckField label="Enabled" checked={enabled} onChange={setEnabled} />
+        <Toggle label="Enabled" checked={enabled} onChange={setEnabled} />
         <ErrorNote error={save.error} />
         <div className="row end">
           <button type="button" onClick={onClose}>Cancel</button>
@@ -200,9 +204,10 @@ function PriceTable() {
   const importDefaults = useMutation({ mutationFn: () => api.importPrices(), onSuccess: refresh });
   const edit = (p: Price) => setD({ provider_kind: p.provider_kind, model_name: p.model_name, input: p.input_per_mtok, output: p.output_per_mtok, cacheRead: p.cache_read_per_mtok, cacheWrite: p.cache_write_per_mtok });
   const bad = (v: string) => (v !== "" && !isPrice(v) ? "Number with up to 6 decimals" : undefined);
+  const editable = useAuth().can("providers", "edit");
   return (
     <>
-      <Card title="Add or override a price (USD per 1M tokens)">
+      {editable && <Card title="Add or override a price (USD per 1M tokens)">
         <form className="grid cols-4" onSubmit={(e) => { e.preventDefault(); if (valid) save.mutate(); }}>
           <SelectField label="Provider kind" value={d.provider_kind} onChange={(v) => setD({ ...d, provider_kind: v as ProviderKind })} options={PROVIDER_KINDS.map((k) => ({ value: k, label: k }))} />
           <TextField label="Model" value={d.model_name} onChange={(v) => setD({ ...d, model_name: v })} maxLength={200} />
@@ -210,24 +215,24 @@ function PriceTable() {
           <TextField label="Output" inputMode="decimal" value={d.output} onChange={(v) => setD({ ...d, output: v })} error={bad(d.output)} />
           <TextField label="Cache read" inputMode="decimal" value={d.cacheRead} onChange={(v) => setD({ ...d, cacheRead: v })} error={bad(d.cacheRead)} />
           <TextField label="Cache write" inputMode="decimal" value={d.cacheWrite} onChange={(v) => setD({ ...d, cacheWrite: v })} error={bad(d.cacheWrite)} />
-          <div className="row" style={{ alignSelf: "end" }}>
+          <div className="row filter-actions">
             <button className="primary" type="submit" disabled={!valid || save.isPending}>Save price</button>
           </div>
         </form>
         <ErrorNote error={save.error} />
-      </Card>
+      </Card>}
       <Card
         title="Price table"
-        actions={<button className="small" disabled={importDefaults.isPending} onClick={() => importDefaults.mutate()}>Import built-in prices</button>}
+        actions={editable && <button className="small" disabled={importDefaults.isPending} onClick={() => importDefaults.mutate()}>Import built-in prices</button>}
       >
         {importDefaults.data && <Banner tone="ok">Added {importDefaults.data.added}, updated {importDefaults.data.updated}, kept {importDefaults.data.kept_manual} manual prices.</Banner>}
-        <div className="row" style={{ alignItems: "flex-end", marginBottom: 8 }}>
+        <div className="row bottom filter-row table-filters">
           <SelectField label="Kind" value={kind} onChange={setKind} placeholder="All kinds" options={PROVIDER_KINDS.map((k) => ({ value: k, label: k }))} />
           <TextField label="Model contains" value={search} onChange={setSearch} maxLength={100} />
         </div>
         <ErrorNote error={q.error || remove.error || importDefaults.error} />
         {q.isPending && <Loading />}
-        {q.data?.items.length === 0 && <Empty>No prices.</Empty>}
+        {q.data?.items.length === 0 && <Empty>No prices match. Import the built-in prices or add one above.</Empty>}
         {q.data && q.data.items.length > 0 && (
           <div className="table-wrap">
             <table>
@@ -243,10 +248,10 @@ function PriceTable() {
                     <td className="num">{p.cache_write_per_mtok}</td>
                     <td><Badge tone={p.source === "manual" ? "info" : ""}>{p.source}</Badge></td>
                     <td>
-                      <div className="row">
+                      {editable && <div className="row">
                         <button className="small" onClick={() => edit(p)}>Edit</button>
                         <ConfirmButton label="Delete" confirmLabel="Confirm" onConfirm={() => remove.mutate(p.id)} />
-                      </div>
+                      </div>}
                     </td>
                   </tr>
                 ))}

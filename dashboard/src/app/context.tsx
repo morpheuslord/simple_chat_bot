@@ -1,21 +1,24 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AdminApi } from "../api/admin";
 import { ApiClient, ApiError } from "../api/client";
-import type { Admin, Bot, Page, SessionResponse } from "../api/types";
+import type { Admin, Area, Bot, Level, Page, SessionResponse } from "../api/types";
+import { Access } from "../lib/access";
 
-/** Lets the API client tell the auth layer that the session ended. */
-class SessionSignal {
-  private listener: (() => void) | null = null;
-  readonly fire = () => this.listener?.();
-  listen(fn: (() => void) | null) {
+export type SessionEvent = "ended" | "forbidden";
+
+/** Lets the API client tell the auth layer that the session ended or that access was refused. */
+export class SessionSignal {
+  private listener: ((event: SessionEvent, error?: ApiError) => void) | null = null;
+  readonly fire = (event: SessionEvent = "ended", error?: ApiError) => this.listener?.(event, error);
+  listen(fn: ((event: SessionEvent, error?: ApiError) => void) | null) {
     this.listener = fn;
   }
 }
 
 export function createServices() {
   const signal = new SessionSignal();
-  const client = new ApiClient({ onUnauthorized: signal.fire });
+  const client = new ApiClient({ onUnauthorized: () => signal.fire("ended"), onForbidden: (e) => signal.fire("forbidden", e) });
   return { api: new AdminApi(client), signal };
 }
 export type Services = ReturnType<typeof createServices>;
@@ -30,9 +33,18 @@ export function useApi(): AdminApi {
 
 export interface AuthState {
   admin: Admin | null;
+  /** The signed-in user's role and effective access (no access when signed out). */
+  access: Access;
+  /** The one permission check the whole app uses. */
+  can: (area: Area, level?: Level) => boolean;
   insecure: boolean;
   loading: boolean;
+  /** Set when a refused call showed that this account's access changed mid-session. */
+  notice: string | null;
+  dismissNotice: () => void;
   setSession: (s: SessionResponse) => void;
+  /** Reads /auth/me again; signs out when the session has ended. `reason` leads the notice if access changed. */
+  refresh: (reason?: string) => Promise<void>;
   signOut: () => Promise<void>;
 }
 const AuthContext = createContext<AuthState | null>(null);
@@ -73,26 +85,62 @@ function AuthProvider({ services, children }: { services: Services; children: Re
     };
   }, [services]);
 
+  const [notice, setNotice] = useState<string | null>(null);
+
   const clear = useCallback(() => {
     setSessionState(null);
+    setNotice(null);
     queryClient.clear();
   }, [queryClient]);
 
+  // One /auth/me at a time, however many calls were refused together.
+  const refreshing = useRef<Promise<void> | null>(null);
+  const current = useRef(session);
   useEffect(() => {
-    services.signal.listen(clear);
-    return () => services.signal.listen(null);
-  }, [services, clear]);
+    current.current = session;
+  }, [session]);
+  const refresh = useCallback((reason?: string) => {
+    refreshing.current ??= services.api
+      .me()
+      .then((s) => {
+        const before = current.current;
+        if (before && !Access.of(before.admin).equals(Access.of(s.admin))) {
+          setNotice([reason, "Your access changed while you were signed in. The menu and pages now show what you can use."].filter(Boolean).join(" "));
+          void queryClient.invalidateQueries();
+        }
+        setSessionState(s);
+      })
+      .catch((e: unknown) => {
+        if (e instanceof ApiError && e.status === 401) clear();
+      })
+      .finally(() => {
+        refreshing.current = null;
+      });
+    return refreshing.current;
+  }, [services, queryClient, clear]);
 
-  const value = useMemo<AuthState>(
-    () => ({
+  useEffect(() => {
+    services.signal.listen((event, error) => (event === "ended" ? clear() : void refresh(error?.message)));
+    return () => services.signal.listen(null);
+  }, [services, clear, refresh]);
+
+  const value = useMemo<AuthState>(() => {
+    const access = Access.of(session?.admin);
+    return {
       admin: session?.admin ?? null,
+      access,
+      can: (area, level = "view") => access.can(area, level),
       insecure,
       loading: !checked && !session,
+      notice,
+      dismissNotice: () => setNotice(null),
       setSession: (s) => {
         setSessionState(s);
+        setNotice(null);
         if (s.insecure_transport !== undefined) setInsecure(s.insecure_transport);
         queryClient.clear();
       },
+      refresh,
       signOut: async () => {
         try {
           await services.api.logout();
@@ -102,9 +150,8 @@ function AuthProvider({ services, children }: { services: Services; children: Re
         services.api.client.setCsrfToken(null);
         clear();
       },
-    }),
-    [session, insecure, checked, queryClient, services, clear],
-  );
+    };
+  }, [session, insecure, checked, notice, queryClient, services, clear, refresh]);
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 
@@ -130,6 +177,9 @@ export function usePagedList<T>(key: unknown[], fetchPage: (cursor: string | und
 
 export function useBots(): { bots: Bot[]; isPending: boolean; error: unknown } {
   const api = useApi();
-  const q = useQuery({ queryKey: ["bots"], queryFn: () => api.bots() });
-  return { bots: q.data?.items ?? [], isPending: q.isPending, error: q.error };
+  const { can } = useAuth();
+  // Pickers on other pages use this list; without bots access there is nothing to ask for.
+  const enabled = can("bots", "view");
+  const q = useQuery({ queryKey: ["bots"], queryFn: () => api.bots(), enabled });
+  return { bots: q.data?.items ?? [], isPending: enabled && q.isPending, error: q.error };
 }

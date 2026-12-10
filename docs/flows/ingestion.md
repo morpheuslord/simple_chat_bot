@@ -10,7 +10,7 @@ sequenceDiagram
     participant API as api-admin
     participant R as Redis queue
     participant W as Worker
-    participant M as Media volume
+    participant M as Media folder
     participant DB as Postgres
     A->>D: Upload files or add a URL or crawl
     D->>API: POST /bots/{id}/sources/files or /urls

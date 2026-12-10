@@ -35,11 +35,13 @@ RUN scb-worker download-models --target /opt/models \
 
 FROM python:3.12-slim AS runtime
 
+# Same app user and uid/gid (10001) as the api image, so both can write the shared
+# media directory that api-admin hands to 10001:10001 at start-up.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends libgl1 libglib2.0-0 \
     && rm -rf /var/lib/apt/lists/* \
-    && groupadd --gid 10001 scb \
-    && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin scb \
+    && groupadd --gid 10001 app \
+    && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin app \
     && mkdir -p /data/media \
     && chown 10001:10001 /data/media
 

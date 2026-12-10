@@ -14,6 +14,7 @@ from pydantic import SecretStr
 from scb_api.admin import AdminAppFactory, AdminConfig, AdminServices, ports
 from scb_api.admin.ports import AdminRecord
 from scb_api.admin.security.passwords import PasswordHasher
+from scb_core.db.enums import AdminRole
 
 from .fakes import (
     FakeBots,
@@ -88,9 +89,17 @@ class Harness:
             await self.client.aclose()
 
     async def add_admin(
-        self, email: str = EMAIL, password: str = PASSWORD, *, totp: bool = True
+        self,
+        email: str = EMAIL,
+        password: str = PASSWORD,
+        *,
+        totp: bool = True,
+        role: AdminRole = AdminRole.OWNER,
+        permissions: dict[str, Any] | None = None,
     ) -> AdminRecord:
-        rec = await self.directory.create(email, self.hasher.hash(password))
+        rec = await self.directory.create(
+            email, self.hasher.hash(password), role, permissions or {}
+        )
         if totp:
             await self.directory.set_totp_secret(
                 rec.id,

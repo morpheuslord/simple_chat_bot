@@ -1,27 +1,40 @@
 // Host-page loader. Creates the chat iframe and resizes it on request.
 // It holds no secrets and makes no network calls of its own.
+import type { FrameLayout } from "../widget/types";
 
 const BOT_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
-const BUBBLE_SIZE = 80;
-// The open panel floats 12px inside the frame so its shadow has room.
-const PANEL_WIDTH = 404;
-const PANEL_MAX_HEIGHT = 680;
-const MARGIN = 12;
 const NARROW_VIEWPORT = 520;
 const FRAME_ID = "scb-chat-frame";
+// The frame until the widget says otherwise: a 56px launcher 24px from the
+// corner, and a 380 by 588 panel above it, each with 12px of shadow room.
+const DEFAULT_LAYOUT: FrameLayout = {
+  side: "right",
+  margin_x: 12,
+  margin_y: 12,
+  closed_width: 80,
+  closed_height: 80,
+  open_width: 404,
+  open_height: 680,
+};
+// What a layout from the widget may ask for, whatever it sends.
+const MAX_MARGIN = 64;
+const MIN_SIZE = 40;
+const MAX_SIZE = 1200;
 
 type FrameState = "closed" | "open";
 
 export interface LoaderOptions {
   botId: string;
   chatOrigin: string;
-  position: "left" | "right";
+  // Set by data-position on the script tag; null follows the bot's own look.
+  position: "left" | "right" | null;
 }
 
 export class Loader {
   private frame: HTMLIFrameElement | null = null;
   private state: FrameState = "closed";
   private requestedHeight: number | null = null;
+  private layout: FrameLayout = DEFAULT_LAYOUT;
 
   constructor(
     private readonly options: LoaderOptions,
@@ -41,7 +54,8 @@ export class Loader {
     } catch {
       return null;
     }
-    const position = script.getAttribute("data-position") === "left" ? "left" : "right";
+    const attr = script.getAttribute("data-position");
+    const position = attr === "left" || attr === "right" ? attr : null;
     return new Loader({ botId, chatOrigin: origin, position }, win);
   }
 
@@ -82,6 +96,12 @@ export class Loader {
     if (typeof data !== "object" || data === null) return;
     const message = data as { type?: unknown; height?: unknown };
     switch (message.type) {
+      case "scb:layout": {
+        const layout = Loader.readLayout(data);
+        if (!layout) return;
+        this.layout = layout;
+        break;
+      }
       case "scb:open":
         this.state = "open";
         break;
@@ -100,12 +120,30 @@ export class Loader {
     this.applySize();
   };
 
+  // Accepts a layout only when every field is usable, and keeps each number
+  // inside sane bounds so the frame can never cover the whole host page.
+  private static readLayout(data: object): FrameLayout | null {
+    const d = data as Partial<Record<keyof FrameLayout, unknown>>;
+    if (d.side !== "left" && d.side !== "right") return null;
+    const fields = ["margin_x", "margin_y", "closed_width", "closed_height", "open_width", "open_height"] as const;
+    const values: number[] = [];
+    for (const field of fields) {
+      const value = d[field];
+      if (typeof value !== "number" || !Number.isFinite(value)) return null;
+      const [low, high] = field.startsWith("margin") ? [0, MAX_MARGIN] : [MIN_SIZE, MAX_SIZE];
+      values.push(Math.round(Math.min(high, Math.max(low, value))));
+    }
+    const [margin_x = 0, margin_y = 0, closed_width = 0, closed_height = 0, open_width = 0, open_height = 0] = values;
+    return { side: d.side, margin_x, margin_y, closed_width, closed_height, open_width, open_height };
+  }
+
   private readonly applySize = (): void => {
     if (!this.frame) return;
     const style = this.frame.style;
     const vw = this.win.innerWidth;
     const vh = this.win.innerHeight;
-    const side = this.options.position;
+    const layout = this.layout;
+    const side = this.options.position ?? layout.side;
     style.cssText = "";
     style.position = "fixed";
     style.border = "0";
@@ -121,15 +159,18 @@ export class Loader {
       style.height = "100%";
       return;
     }
-    style.bottom = `${MARGIN}px`;
-    style[side] = `${MARGIN}px`;
+    // Never wider or taller than the viewport minus the margins.
+    const roomX = Math.max(0, vw - layout.margin_x * 2);
+    const roomY = Math.max(0, vh - layout.margin_y * 2);
+    style.bottom = `${layout.margin_y}px`;
+    style[side] = `${layout.margin_x}px`;
     if (this.state === "open") {
-      const wanted = this.requestedHeight ?? PANEL_MAX_HEIGHT;
-      style.width = `${Math.min(PANEL_WIDTH, vw - MARGIN * 2)}px`;
-      style.height = `${Math.max(BUBBLE_SIZE, Math.min(wanted, PANEL_MAX_HEIGHT, vh - MARGIN * 2))}px`;
+      const wanted = this.requestedHeight ?? layout.open_height;
+      style.width = `${Math.min(layout.open_width, roomX)}px`;
+      style.height = `${Math.max(layout.closed_height, Math.min(wanted, layout.open_height, roomY))}px`;
     } else {
-      style.width = `${BUBBLE_SIZE}px`;
-      style.height = `${BUBBLE_SIZE}px`;
+      style.width = `${Math.min(layout.closed_width, roomX)}px`;
+      style.height = `${Math.min(layout.closed_height, roomY)}px`;
     }
   };
 }

@@ -21,7 +21,7 @@ flowchart TB
         WRK["worker"]
         PG[("postgres")]
         RD[("redis")]
-        MED[("media volume")]
+        MED[("media folder")]
     end
     LLM["LLM providers"]
     VIS --> WAF --> TUN --> CFD --> PUB
@@ -38,7 +38,7 @@ flowchart TB
 |---|---|
 | [Components](components.md) | What each container does, with a C4-style component view |
 | [Network layout](network.md) | The four compose networks and what sits on each |
-| [Process roles](process-roles.md) | `public`, `admin`, `migrate` and the worker |
+| [Process roles](process-roles.md) | `public`, `admin` (which runs migrations), the worker, and dropping root at start-up |
 | [Data model](data-model.md) | Every Postgres table, with an ER diagram |
 | [Redis keyspace](redis-keyspace.md) | Every Redis key family, with TTLs |
 

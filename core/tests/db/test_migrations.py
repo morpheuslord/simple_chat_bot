@@ -95,6 +95,81 @@ class TestFreshDatabase:
             await MigrationRunner().upgrade_head("postgresql+asyncpg://scb:scb@127.0.0.1:1/nothing")
 
 
+class TestAdminRolesMigration:
+    """0003 adds roles: admins that already exist become owners."""
+
+    async def test_existing_admins_become_owners_and_new_ones_viewers(
+        self, fresh_database: DatabaseProvisioner
+    ) -> None:
+        runner = MigrationRunner()
+        await runner.upgrade_head(fresh_database.url)
+        await runner.downgrade(fresh_database.url, "0002")
+        database = Database(fresh_database.url)
+        try:
+            async with database.session() as session:
+                await session.execute(
+                    text(
+                        "INSERT INTO admins (email, password_hash, is_active) VALUES "
+                        "('a@example.com', 'h', true), ('b@example.com', 'h', false)"
+                    )
+                )
+                await session.commit()
+            await runner.upgrade_head(fresh_database.url)
+            async with database.session() as session:
+                rows = (
+                    await session.execute(
+                        text("SELECT email, role, permissions FROM admins ORDER BY email")
+                    )
+                ).all()
+                assert [tuple(r) for r in rows] == [
+                    ("a@example.com", "owner", {}),
+                    ("b@example.com", "owner", {}),
+                ]
+                await session.execute(
+                    text("INSERT INTO admins (email, password_hash) VALUES ('c@example.com', 'h')")
+                )
+                role = await session.scalar(
+                    text("SELECT role FROM admins WHERE email = 'c@example.com'")
+                )
+                assert role == "viewer"
+                await session.rollback()
+        finally:
+            await database.dispose()
+
+    async def test_downgrade_drops_the_columns_and_keeps_the_admins(
+        self, fresh_database: DatabaseProvisioner
+    ) -> None:
+        runner = MigrationRunner()
+        await runner.upgrade_head(fresh_database.url)
+        database = Database(fresh_database.url)
+        try:
+            async with database.session() as session:
+                await session.execute(
+                    text(
+                        "INSERT INTO admins (email, password_hash, role) "
+                        "VALUES ('a@example.com', 'h', 'editor')"
+                    )
+                )
+                await session.commit()
+            await runner.downgrade(fresh_database.url, "0002")
+            async with database.session() as session:
+                columns = set(
+                    (
+                        await session.execute(
+                            text(
+                                "SELECT column_name FROM information_schema.columns "
+                                "WHERE table_name = 'admins'"
+                            )
+                        )
+                    ).scalars()
+                )
+                count = await session.scalar(text("SELECT count(*) FROM admins"))
+            assert "role" not in columns and "permissions" not in columns
+            assert count == 1
+        finally:
+            await database.dispose()
+
+
 class TestSchemaMatchesModels:
     async def test_models_and_migration_agree(self, database: Database) -> None:
         def differences(sync: Connection) -> list[object]:

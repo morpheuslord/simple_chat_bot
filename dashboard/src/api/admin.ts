@@ -98,8 +98,8 @@ export class AdminApi {
     this.client.patch<T.Settings>("/settings", body);
   rotateKeys = () => this.client.post<{ rotated_at: string }>("/settings/signing-keys/rotate");
   admins = () => this.client.get<T.Page<T.Admin>>("/admins");
-  createAdmin = (email: string, password: string) => this.client.post<T.Admin>("/admins", { email, password });
-  updateAdmin = (id: string, body: { is_active?: boolean; password?: string }) => this.client.patch<T.Admin>(`/admins/${id}`, body);
+  createAdmin = (body: T.AdminCreate) => this.client.post<T.Admin>("/admins", body);
+  updateAdmin = (id: string, body: T.AdminUpdate) => this.client.patch<T.Admin>(`/admins/${id}`, body);
   resetTotp = (id: string) => this.client.post<void>(`/admins/${id}/reset-totp`);
   deleteAdmin = (id: string) => this.client.delete<void>(`/admins/${id}`);
 

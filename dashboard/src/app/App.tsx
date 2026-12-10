@@ -1,6 +1,9 @@
-import { Suspense, lazy } from "react";
-import { NavLink, Navigate, Route, Routes } from "react-router-dom";
-import { InsecureBanner, Loading } from "../components/ui";
+import { Suspense, lazy, useState } from "react";
+import { Link, NavLink, Navigate, Route, Routes } from "react-router-dom";
+import type { Area } from "../api/types";
+import { NoAccess, RequireAccess } from "../components/access";
+import { Banner, BrandMark, InsecureBanner, Loading } from "../components/ui";
+import { Access } from "../lib/access";
 import { LoginPage } from "../pages/Login";
 import { useAuth } from "./context";
 
@@ -14,56 +17,112 @@ const ProvidersPage = lazy(() => import("../pages/Providers").then((m) => ({ def
 const RequestsPage = lazy(() => import("../pages/Requests").then((m) => ({ default: m.RequestsPage })));
 const SettingsPage = lazy(() => import("../pages/Settings").then((m) => ({ default: m.SettingsPage })));
 const AdminsPage = lazy(() => import("../pages/Admins").then((m) => ({ default: m.AdminsPage })));
+const AccountPage = lazy(() => import("../pages/Account").then((m) => ({ default: m.AccountPage })));
 
-const LINKS: [string, string][] = [
-  ["/", "Overview"],
-  ["/bots", "Bots"],
-  ["/knowledge", "Knowledge"],
-  ["/requests", "Requests"],
-  ["/bans", "Bans"],
-  ["/playground", "Playground"],
-  ["/cost", "Cost analysis"],
-  ["/providers", "Providers & pricing"],
-  ["/settings", "Settings"],
-  ["/admins", "Admins"],
+// Each entry is shown only when the account can at least view its area. Overview reads the request log.
+const NAV: { label: string; items: { to: string; label: string; area: Area }[] }[] = [
+  { label: "Operate", items: [{ to: "/", label: "Overview", area: "requests" }, { to: "/requests", label: "Requests", area: "requests" }, { to: "/bans", label: "Bans", area: "bans" }] },
+  { label: "Content", items: [{ to: "/bots", label: "Bots", area: "bots" }, { to: "/knowledge", label: "Knowledge", area: "knowledge" }, { to: "/playground", label: "Playground", area: "playground" }] },
+  { label: "Spend", items: [{ to: "/cost", label: "Cost analysis", area: "cost" }, { to: "/providers", label: "Providers & pricing", area: "providers" }] },
+  { label: "System", items: [{ to: "/settings", label: "Settings", area: "settings" }, { to: "/users", label: "Users", area: "users" }] },
 ];
 
+/** Overview when the account can read it, otherwise the first page it can open. */
+function Home() {
+  const { can } = useAuth();
+  if (can("requests", "view")) return <OverviewPage />;
+  const first = NAV.flatMap((g) => g.items).find((i) => i.to !== "/" && can(i.area, "view"));
+  return first ? <Navigate to={first.to} replace /> : <NoAccess />;
+}
+
 function Shell() {
-  const { admin, insecure, signOut } = useAuth();
+  const { admin, access, can, insecure, notice, dismissNotice, signOut } = useAuth();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const groups = NAV.map((g) => ({ ...g, items: g.items.filter((i) => can(i.area, "view")) })).filter((g) => g.items.length > 0);
   return (
     <div className="shell">
-      <nav className="nav" aria-label="Main">
-        <div className="brand">Chatbot admin</div>
-        {LINKS.map(([to, label]) => (
-          <NavLink key={to} to={to} end={to === "/"}>
-            {label}
-          </NavLink>
-        ))}
-        <div className="spacer" />
-        <div className="hint" style={{ padding: "0 10px", wordBreak: "break-all" }}>
-          {admin?.email}
+      <a className="skip-link" href="#content">
+        Skip to content
+      </a>
+      <aside className={`sidebar ${menuOpen ? "open" : ""}`}>
+        <div className="sidebar-top">
+          <Link to="/" className="brand" onClick={() => setMenuOpen(false)}>
+            <BrandMark />
+            <span>
+              <span className="brand-name">Simple Chat Bot</span>
+              <span className="brand-sub">Operations console</span>
+            </span>
+          </Link>
+          <button type="button" className="menu-toggle small" aria-expanded={menuOpen} aria-controls="main-nav" onClick={() => setMenuOpen((o) => !o)}>
+            {menuOpen ? "Close" : "Menu"}
+          </button>
         </div>
-        <button className="small" onClick={() => void signOut()}>
-          Sign out
-        </button>
-      </nav>
-      <main className="main">
-        {insecure && <InsecureBanner />}
-        <Suspense fallback={<Loading />}>
-        <Routes>
-          <Route path="/" element={<OverviewPage />} />
-          <Route path="/bots/*" element={<BotsPage />} />
-          <Route path="/knowledge" element={<KnowledgePage />} />
-          <Route path="/requests" element={<RequestsPage />} />
-          <Route path="/bans" element={<BansPage />} />
-          <Route path="/playground" element={<PlaygroundPage />} />
-          <Route path="/cost" element={<CostPage />} />
-          <Route path="/providers" element={<ProvidersPage />} />
-          <Route path="/settings" element={<SettingsPage />} />
-          <Route path="/admins" element={<AdminsPage />} />
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
-        </Suspense>
+        <nav className="nav-body" id="main-nav" aria-label="Main">
+          {groups.map((group) => (
+            <div key={group.label} className="nav-group">
+              <div className="nav-label" id={`nav-${group.label}`}>
+                {group.label}
+              </div>
+              <ul aria-labelledby={`nav-${group.label}`}>
+                {group.items.map((item) => (
+                  <li key={item.to}>
+                    <NavLink to={item.to} end={item.to === "/"} onClick={() => setMenuOpen(false)}>
+                      {item.label}
+                    </NavLink>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))}
+        </nav>
+        <div className="nav-foot">
+          <span className="avatar" aria-hidden="true">
+            {admin?.email.charAt(0) ?? "?"}
+          </span>
+          <Link to="/account" className="who" onClick={() => setMenuOpen(false)}>
+            <div className="who-email" title={admin?.email}>
+              {admin?.email}
+            </div>
+            <div className="who-role">
+              {Access.roleInfo[access.role].label}
+              <span className="sr-only"> · Your account</span>
+            </div>
+          </Link>
+          <button type="button" className="small" onClick={() => void signOut()}>
+            Sign out
+          </button>
+        </div>
+      </aside>
+      <main className="main" id="content" tabIndex={-1}>
+        <div className="main-inner">
+          {insecure && <InsecureBanner />}
+          {notice && (
+            <Banner tone="warn">
+              <div className="row between">
+                <span>{notice}</span>
+                <button type="button" className="small ghost" onClick={dismissNotice}>Dismiss</button>
+              </div>
+            </Banner>
+          )}
+          <Suspense fallback={<Loading />}>
+            <Routes>
+              <Route path="/" element={<Home />} />
+              <Route path="/bots/*" element={<RequireAccess area="bots"><BotsPage /></RequireAccess>} />
+              <Route path="/knowledge" element={<RequireAccess area="knowledge"><KnowledgePage /></RequireAccess>} />
+              <Route path="/requests" element={<RequireAccess area="requests"><RequestsPage /></RequireAccess>} />
+              <Route path="/bans" element={<RequireAccess area="bans"><BansPage /></RequireAccess>} />
+              <Route path="/playground" element={<RequireAccess area="playground"><PlaygroundPage /></RequireAccess>} />
+              <Route path="/cost" element={<RequireAccess area="cost"><CostPage /></RequireAccess>} />
+              <Route path="/providers" element={<RequireAccess area="providers"><ProvidersPage /></RequireAccess>} />
+              <Route path="/settings" element={<RequireAccess area="settings"><SettingsPage /></RequireAccess>} />
+              <Route path="/users/*" element={<RequireAccess area="users"><AdminsPage /></RequireAccess>} />
+              <Route path="/account" element={<AccountPage />} />
+              {/* The page used to be called Admins; old links and bookmarks still land on it. */}
+              <Route path="/admins/*" element={<Navigate to="/users" replace />} />
+              <Route path="*" element={<Navigate to="/" replace />} />
+            </Routes>
+          </Suspense>
+        </div>
       </main>
     </div>
   );
@@ -71,7 +130,13 @@ function Shell() {
 
 export function App() {
   const { admin, loading, insecure } = useAuth();
-  if (loading) return <div style={{ padding: 24 }}><Loading label="Checking session" /></div>;
+  if (loading) {
+    return (
+      <div className="page-loading">
+        <Loading label="Checking session" />
+      </div>
+    );
+  }
   if (!admin) {
     return (
       <Routes>
@@ -87,4 +152,3 @@ export function App() {
     </Routes>
   );
 }
-

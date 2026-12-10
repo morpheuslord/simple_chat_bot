@@ -6,12 +6,23 @@
 |---|---|---|---|
 | `postgres` | `pgvector/pgvector:pg17` | Bots, knowledge, vectors, logs, bans, settings | no |
 | `redis` | `redis:8-alpine` | Sessions, challenges, counters, scores, ban mirror, job queue, worker heartbeat | no |
-| `migrate` | `simple-chat-bot-api` | Runs database migrations, then exits | no |
 | `api-public` | `simple-chat-bot-api` | Internet-facing API: loader, embed page, session, chat, media | no (edge network only) |
-| `api-admin` | `simple-chat-bot-api` | Admin API for the dashboard | no |
+| `api-admin` | `simple-chat-bot-api` | Admin API for the dashboard. Runs the database migrations on start (`serve admin --migrate`) and hands the media folder to the app user | no |
 | `worker` | `simple-chat-bot-worker` | Ingestion, crawls, scheduled re-crawls and retention cleanup | no |
 | `dashboard` | `simple-chat-bot-dashboard` | nginx serving the React SPA, proxying `/api/` | yes, `DASHBOARD_BIND:DASHBOARD_PORT` |
 | `cloudflared` | `cloudflare/cloudflared` | Outbound tunnel connector | no |
+
+Every service is long-running, so nothing sits in an `exited` state and Komodo reports the stack healthy. `api-public`, `worker` and `dashboard` wait for `api-admin` to be healthy, which means the schema is already current when they start.
+
+## Persistent data
+
+All state lives in host folders under `SCB_DATA_DIR` (default `/root/simple_bot_data`), bind-mounted into the containers:
+
+| Host folder | Container path | Mounted in |
+|---|---|---|
+| `postgres/` | `/var/lib/postgresql/data` | `postgres` |
+| `redis/` | `/data` | `redis` |
+| `media/` | `/data/media` | `api-public`, `api-admin`, `worker` |
 
 ## Component view of the public API
 

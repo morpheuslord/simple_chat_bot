@@ -8,10 +8,12 @@ from typing import ClassVar
 from urllib.parse import urlsplit
 
 from fastapi import Request
+from scb_core.db.enums import AccessLevel, AdminArea
 
 from ..config import AdminConfig
-from ..errors import CsrfFailed, Unauthenticated
+from ..errors import CsrfFailed, MissingAccess, Unauthenticated
 from ..ports import AdminRecord
+from .access import AccessPolicy
 from .cookies import CookiePolicy
 from .sessions import PendingLogin, SessionManager
 
@@ -60,6 +62,27 @@ class ClientIp:
         if isinstance(address, IPv6Address) and address.ipv4_mapped is not None:
             return address.ipv4_mapped
         return address
+
+
+class AccessRequirement:
+    """What one route needs: an area and a level. Used as a FastAPI dependency.
+
+    It runs after `AuthGuard.require_admin` (the protected router lists that
+    first) and reads the admin it stored. With no admin on the request it
+    refuses, so a wiring mistake locks a route instead of opening it. An area
+    of None marks the caller's own-account routes, which every user may use.
+    """
+
+    def __init__(self, area: AdminArea | None, level: AccessLevel) -> None:
+        self.area = area
+        self.level = level
+
+    async def __call__(self, request: Request) -> None:
+        admin: AdminRecord | None = getattr(request.state, "admin", None)
+        if admin is None or not admin.is_active:
+            raise Unauthenticated()
+        if self.area is not None and not AccessPolicy.allows(admin, self.area, self.level):
+            raise MissingAccess(self.area.value, self.level.value)
 
 
 class AuthGuard:

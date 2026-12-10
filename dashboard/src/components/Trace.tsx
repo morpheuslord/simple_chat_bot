@@ -92,7 +92,7 @@ export function ImageStrip({ images, imageUrl }: { images: KImage[]; imageUrl: (
   return (
     <div className="row">
       {images.map((img) => (
-        <figure key={img.id} style={{ margin: 0 }}>
+        <figure key={img.id} className="thumb-figure">
           <img className="thumb" src={imageUrl(img.id)} alt={img.caption ?? "Knowledge image"} loading="lazy" />
           {img.caption && <figcaption className="hint">{Format.truncate(img.caption, 40)}</figcaption>}
         </figure>
@@ -114,16 +114,16 @@ export function TraceView({ result, imageUrl }: { result: RunResult; imageUrl: (
       </div>
       <div>
         <h3>Reply</h3>
-        <div style={{ whiteSpace: "pre-wrap" }}>{result.reply}</div>
+        <div className="pre-wrap reply-text">{result.reply}</div>
       </div>
       <ImageStrip images={result.images} imageUrl={imageUrl} />
       <div>
         <h3>Searches ({result.searches.length})</h3>
         {result.searches.length === 0 && <div className="muted">The agent made no searches.</div>}
         {result.searches.map((s, i) => (
-          <div key={i} className="trace-stage" style={{ marginBottom: 6 }}>
-            <div>
-              Query: <strong>{s.query}</strong>
+          <div key={i} className="trace-stage">
+            <div className="trace-query">
+              <span className="muted">Query</span> <strong>{s.query}</strong>
             </div>
             {s.passages.length === 0 && <div className="muted">No passages returned.</div>}
             {s.passages.map((p) => (

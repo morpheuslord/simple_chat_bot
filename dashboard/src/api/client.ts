@@ -42,6 +42,8 @@ export interface ApiClientOptions {
   baseUrl?: string;
   fetchImpl?: typeof fetch;
   onUnauthorized?: () => void;
+  /** Called when the server says this account lacks access (403 forbidden), e.g. after a role change. */
+  onForbidden?: (error: ApiError) => void;
   /** Reads the CSRF cookie when no token was set explicitly. */
   cookieSource?: () => string;
 }
@@ -53,12 +55,13 @@ const CSRF_COOKIES = ["__Host-scb_csrf", "scb_csrf"];
 /**
  * Small typed fetch wrapper for the admin API. It sends the session cookie,
  * adds the CSRF header on unsafe methods, turns the error envelope into an
- * ApiError and reports expired sessions.
+ * ApiError and reports expired sessions and missing access.
  */
 export class ApiClient {
   readonly baseUrl: string;
   private readonly fetchImpl: typeof fetch;
   private readonly onUnauthorized: () => void;
+  private readonly onForbidden: (error: ApiError) => void;
   private readonly cookieSource: () => string;
   private csrfToken: string | null = null;
 
@@ -66,6 +69,7 @@ export class ApiClient {
     this.baseUrl = (options.baseUrl ?? "/api/v1").replace(/\/+$/, "");
     this.fetchImpl = options.fetchImpl ?? ((...args) => fetch(...args));
     this.onUnauthorized = options.onUnauthorized ?? (() => undefined);
+    this.onForbidden = options.onForbidden ?? (() => undefined);
     this.cookieSource = options.cookieSource ?? (() => (typeof document === "undefined" ? "" : document.cookie));
   }
 
@@ -125,7 +129,12 @@ export class ApiClient {
       this.csrfToken = null;
       this.onUnauthorized();
     }
-    if (!response.ok) throw await this.toError(response);
+    if (!response.ok) {
+      const error = await this.toError(response);
+      // A failed CSRF check is also a 403, but it says nothing about the account's access.
+      if (error.status === 403 && error.code === "forbidden") this.onForbidden(error);
+      throw error;
+    }
     if (response.status === 204) return undefined as T;
     const text = await response.text();
     if (!text) return undefined as T;

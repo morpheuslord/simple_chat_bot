@@ -6,17 +6,22 @@ import logging
 from dataclasses import dataclass
 from uuid import UUID
 
+from scb_core.db.enums import AdminRole
+
 from .config import AdminConfig
 from .errors import (
     BadRequest,
     Conflict,
+    Forbidden,
     InvalidCode,
     InvalidCredentials,
     NotFound,
     Unauthenticated,
+    ValidationFailed,
 )
 from .ports import AdminDirectory, AdminRecord
-from .schemas.auth import AdminOut, AdminUpdate, TotpSetupOut
+from .schemas.auth import AdminCreate, AdminOut, AdminUpdate, TotpSetupOut
+from .security.access import AccessPolicy
 from .security.passwords import PasswordHasher
 from .security.sessions import PendingLogin, SessionManager
 from .security.throttle import LoginThrottle
@@ -30,6 +35,8 @@ def admin_out(record: AdminRecord) -> AdminOut:
         id=record.id,
         email=record.email,
         is_active=record.is_active,
+        role=record.role,
+        permissions=AccessPolicy.of(record),
         totp_enrolled=record.totp_secret_sealed is not None,
         created_at=record.created_at,
     )
@@ -131,7 +138,13 @@ class AuthService:
 
 
 class AdminAccountService:
-    """Create, disable, reset and delete admin accounts."""
+    """Create, change, reset and delete dashboard users.
+
+    Rules on top of the route's `users` access: nobody changes their own role
+    or access, only owners touch owners, and nobody hands out more access than
+    they have. The directory itself refuses to lose the last active owner.
+    Any change to someone's access ends their sessions.
+    """
 
     def __init__(
         self, directory: AdminDirectory, hasher: PasswordHasher, sessions: SessionManager
@@ -143,47 +156,82 @@ class AdminAccountService:
     async def list(self) -> list[AdminOut]:
         return [admin_out(a) for a in await self._directory.list()]
 
-    async def create(self, email: str, password: str) -> AdminOut:
-        email = email.strip().lower()
+    async def create(self, actor: AdminRecord, body: AdminCreate) -> AdminOut:
+        email = body.email.strip().lower()
+        stored = AccessPolicy.to_store(body.role, body.permissions or {})
+        self._check_grant(actor, body.role, stored)
         if await self._directory.find_by_email(email):
             raise Conflict("An admin with this email already exists.")
-        return admin_out(await self._directory.create(email, self._hasher.hash(password)))
+        record = await self._directory.create(
+            email, self._hasher.hash(body.password), body.role, stored
+        )
+        return admin_out(record)
 
     async def update(self, actor: AdminRecord, admin_id: UUID, body: AdminUpdate) -> AdminOut:
-        target = await self._get(admin_id)
+        target = await self._get(actor, admin_id)
+        ends_sessions = False
+        if body.role is not None or body.permissions is not None:
+            if actor.id == target.id:
+                raise Conflict("You cannot change your own role or access.")
+            role = body.role or target.role
+            if body.permissions is None:
+                # Turning a preset into custom starts from what the user has today.
+                access = AccessPolicy.of(target)
+            elif role == AdminRole.CUSTOM:
+                access = body.permissions
+            else:
+                raise ValidationFailed(
+                    "Permissions can only be set for the custom role.",
+                    fields=[{"path": "body.permissions", "message": "only for role custom"}],
+                )
+            stored = AccessPolicy.to_store(role, access)
+            self._check_grant(actor, role, stored)
+            await self._directory.set_access(admin_id, role, stored)
+            ends_sessions = True
         if body.is_active is False and target.is_active:
-            await self._guard_removal(actor, target, "deactivate")
+            self._check_not_self(actor, target, "deactivate")
             await self._directory.set_active(admin_id, False)
-            await self._sessions.revoke_all(admin_id)
+            ends_sessions = True
         elif body.is_active is True and not target.is_active:
             await self._directory.set_active(admin_id, True)
         if body.password is not None:
             await self._directory.set_password_hash(admin_id, self._hasher.hash(body.password))
+            ends_sessions = True
+        if ends_sessions:
             await self._sessions.revoke_all(admin_id)
-        return admin_out(await self._get(admin_id))
+        return admin_out(await self._get(actor, admin_id))
 
-    async def reset_totp(self, admin_id: UUID) -> None:
-        await self._get(admin_id)
+    async def reset_totp(self, actor: AdminRecord, admin_id: UUID) -> None:
+        await self._get(actor, admin_id)
         await self._directory.set_totp_secret(admin_id, None)
         await self._sessions.revoke_all(admin_id)
 
     async def delete(self, actor: AdminRecord, admin_id: UUID) -> None:
-        target = await self._get(admin_id)
-        await self._guard_removal(actor, target, "delete")
-        await self._sessions.revoke_all(admin_id)
+        target = await self._get(actor, admin_id)
+        self._check_not_self(actor, target, "delete")
         await self._directory.delete(admin_id)
+        await self._sessions.revoke_all(admin_id)
 
-    async def _get(self, admin_id: UUID) -> AdminRecord:
+    async def _get(self, actor: AdminRecord, admin_id: UUID) -> AdminRecord:
+        """The target user, if it exists and the actor may manage them."""
         admin = await self._directory.get(admin_id)
         if admin is None:
             raise NotFound("Admin not found.")
+        if not AccessPolicy.reaches(actor, admin.role, admin.permissions):
+            raise Forbidden("You cannot manage a user with more access than you.")
         return admin
 
-    async def _guard_removal(self, actor: AdminRecord, target: AdminRecord, verb: str) -> None:
+    @staticmethod
+    def _check_grant(actor: AdminRecord, role: AdminRole, stored: dict[str, str]) -> None:
+        if not AccessPolicy.reaches(actor, role, stored):
+            if role == AdminRole.OWNER:
+                raise Forbidden("Only an owner can make someone an owner.")
+            raise Forbidden("You cannot give more access than you have.")
+
+    @staticmethod
+    def _check_not_self(actor: AdminRecord, target: AdminRecord, verb: str) -> None:
         if actor.id == target.id:
             raise Conflict(f"You cannot {verb} your own account.")
-        if target.is_active and await self._directory.count_active() <= 1:
-            raise Conflict(f"You cannot {verb} the last active admin.")
 
 
 class AdminBootstrapper:
@@ -201,7 +249,10 @@ class AdminBootstrapper:
         if not email or password is None or await self._directory.count() > 0:
             return False
         await self._directory.create(
-            email.strip().lower(), self._hasher.hash(password.get_secret_value())
+            email.strip().lower(),
+            self._hasher.hash(password.get_secret_value()),
+            AdminRole.OWNER,
+            {},
         )
         log.info("created the first admin from the environment")
         return True

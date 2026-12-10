@@ -13,8 +13,8 @@ flowchart TD
 ## Quick triage
 
 ```bash
-docker compose -p scb ps
-docker compose -p scb logs --tail 100 migrate api-public api-admin worker
+docker compose -p <project> ps        # Komodo: the stack name; plain compose: scb
+docker compose -p <project> logs --tail 100 api-admin api-public worker
 ```
 
 ## The bubble does not appear
@@ -105,8 +105,13 @@ If login keeps sending you back to the sign-in page, a proxy in front is probabl
 | Symptom | Fix |
 |---|---|
 | Compose error `set X` | A required variable is empty. Fill it. |
-| `migrate` exits non-zero | Read `docker compose logs migrate`. Usually a wrong `POSTGRES_PASSWORD` against an existing volume. |
-| `api-public` unhealthy | Check `DATABASE_URL` credentials and that migrations finished. |
+| `api-admin` restarts or never turns healthy, `api-public`/`worker`/`dashboard` stay in `created` | `api-admin` runs the migrations before it serves. Read `docker compose logs api-admin`. Usually a wrong `POSTGRES_PASSWORD` against an existing database, or a failed migration. |
+| `api-admin` log: `... is not writable by app (10001:10001)` | The media folder could not be handed to the app user (for example an NFS share that squashes root). On the host run `chown -R 10001:10001 "$SCB_DATA_DIR/media"` and redeploy. |
+| `api-admin` log: `cannot switch to user 'app'` | The container lost the `SETUID`/`SETGID` capabilities. Keep `cap_add: [CHOWN, SETUID, SETGID]` on `api-admin` in `compose.yaml`. |
+| `Permission denied` on `postgres/`, `redis/` or `media/` on an SELinux host | Keep the `:z` suffix on the bind mounts in `compose.yaml`; it relabels the folders for container use. |
+| Stack starts with no bots after upgrading from 0.1.0 | The data is still in the old named volumes. Follow [Upgrading from 0.1.0 to 0.1.1](upgrades.md#upgrading-from-010-to-011-move-named-volumes-to-bind-mounts). |
+| Komodo shows `UNHEALTHY  EXITED(1)` | An old one-shot `migrate` container is still around from 0.1.0. Destroy and redeploy the stack, or run `docker compose -p <project> up -d --remove-orphans`. |
+| `api-public` unhealthy | Check `DATABASE_URL` credentials and that `api-admin` is healthy (it runs the migrations). |
 | Chat works locally, not publicly | Tunnel hostname must point to `http://api-public:8080` and `CHAT_DOMAIN` must match. |
 | Everything 404 on the chat hostname | The tunnel reaches the app, and the app 404s unknown paths by design. Use `/loader.js` to test. |
 | Images fail to pull | Check `SCB_VERSION` exists on GHCR, and that the host can reach `ghcr.io`. |

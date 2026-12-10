@@ -22,7 +22,10 @@ body {
   -moz-osx-font-smoothing: grayscale;
 }
 
-/* Every colour below is set by Palette.ts; these are the light defaults. */
+/*
+ * Every colour below is set by Palette.ts and every size by Look.ts; these
+ * are the defaults, which are also what a bot with no look options gets.
+ */
 .scb-root {
   --scb-accent: #2563eb;
   --scb-on-accent: #fff;
@@ -33,13 +36,78 @@ body {
   --scb-bot: #f1f2f3;
   --scb-shadow: 16 24 40;
   --scb-ease: cubic-bezier(0.16, 1, 0.3, 1);
+  --scb-font: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", Roboto,
+    "Helvetica Neue", Arial, sans-serif;
+  --scb-font-size: 15px;
+  --scb-panel-radius: 20px;
+  --scb-bubble-radius: 18px;
+  --scb-launcher-size: 56px;
+  /* Where the launcher sits inside the frame, and the shadow room around it. */
+  --scb-edge-x: 12px;
+  --scb-edge-y: 12px;
+  --scb-room: 12px;
+  --scb-teaser-width: 260px;
+  --scb-teaser-max: 81px;
+  /* Spacing, tightened by the compact density. */
+  --scb-msg-gap: 14px;
+  --scb-bubble-pad: 9px 14px;
+  --scb-head-pad: 14px 10px 14px 16px;
+  --scb-log-pad: 16px 14px 10px;
+  --scb-composer-pad: 8px 12px 12px;
+  --scb-panel-shadow: 0 2px 6px -2px rgb(var(--scb-shadow) / 0.12), 0 12px 24px -12px rgb(var(--scb-shadow) / 0.36);
+  --scb-launcher-shadow: 0 1px 2px rgb(var(--scb-shadow) / 0.16), 0 6px 14px -4px rgb(var(--scb-shadow) / 0.34);
+  --scb-launcher-lift: 0 2px 4px rgb(var(--scb-shadow) / 0.16), 0 8px 14px -4px rgb(var(--scb-shadow) / 0.4);
   position: fixed;
   inset: 0;
   color: var(--scb-text);
+  font-family: var(--scb-font);
+  font-size: var(--scb-font-size);
 }
 
 .scb-root[data-scheme="dark"] {
   --scb-shadow: 0 0 0;
+}
+
+/* Font presets: installed system fonts only, nothing is downloaded. */
+.scb-root[data-font="humanist"] {
+  --scb-font: Seravek, "Gill Sans Nova", Ubuntu, Calibri, "DejaVu Sans", source-sans-pro, sans-serif;
+}
+
+.scb-root[data-font="geometric"] {
+  --scb-font: Avenir, "Avenir Next LT Pro", Montserrat, Corbel, "URW Gothic", source-sans-pro, sans-serif;
+}
+
+.scb-root[data-font="serif"] {
+  --scb-font: Charter, "Bitstream Charter", "Sitka Text", Cambria, Georgia, serif;
+}
+
+.scb-root[data-font="mono"] {
+  --scb-font: ui-monospace, "Cascadia Code", "Source Code Pro", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+}
+
+.scb-root[data-font="rounded"] {
+  --scb-font: ui-rounded, "Hiragino Maru Gothic ProN", Quicksand, Comfortaa, Manjari, "Arial Rounded MT",
+    "Arial Rounded MT Bold", Calibri, source-sans-pro, sans-serif;
+}
+
+.scb-root[data-density="compact"] {
+  --scb-msg-gap: 8px;
+  --scb-bubble-pad: 6px 11px;
+  --scb-head-pad: 10px 8px 10px 12px;
+  --scb-log-pad: 10px 10px 6px;
+  --scb-composer-pad: 6px 10px 10px;
+}
+
+.scb-root[data-shadow="none"] {
+  --scb-panel-shadow: none;
+  --scb-launcher-shadow: none;
+  --scb-launcher-lift: none;
+}
+
+.scb-root[data-shadow="strong"] {
+  --scb-panel-shadow: 0 4px 10px -2px rgb(var(--scb-shadow) / 0.2), 0 18px 36px -14px rgb(var(--scb-shadow) / 0.55);
+  --scb-launcher-shadow: 0 2px 4px rgb(var(--scb-shadow) / 0.22), 0 10px 20px -6px rgb(var(--scb-shadow) / 0.5);
+  --scb-launcher-lift: 0 3px 6px rgb(var(--scb-shadow) / 0.22), 0 14px 22px -6px rgb(var(--scb-shadow) / 0.56);
 }
 
 .scb-i-fill {
@@ -61,10 +129,10 @@ body {
 
 .scb-launcher {
   position: absolute;
-  right: 12px;
-  bottom: 12px;
-  width: 56px;
-  height: 56px;
+  right: var(--scb-edge-x);
+  bottom: var(--scb-edge-y);
+  width: var(--scb-launcher-size);
+  height: var(--scb-launcher-size);
   padding: 0;
   border: 0;
   border-radius: 50%;
@@ -73,10 +141,9 @@ body {
   overflow: hidden;
   background: var(--scb-accent);
   color: var(--scb-on-accent);
+  font: inherit;
   cursor: pointer;
-  box-shadow:
-    0 1px 2px rgb(var(--scb-shadow) / 0.16),
-    0 6px 14px -4px rgb(var(--scb-shadow) / 0.34);
+  box-shadow: var(--scb-launcher-shadow);
   transition:
     transform 0.2s var(--scb-ease),
     box-shadow 0.2s ease;
@@ -84,14 +151,43 @@ body {
 
 .scb-root[data-side="left"] .scb-launcher {
   right: auto;
-  left: 12px;
+  left: var(--scb-edge-x);
+}
+
+.scb-root[data-launcher="rounded-square"] .scb-launcher {
+  border-radius: calc(var(--scb-launcher-size) * 0.3);
+}
+
+.scb-root[data-launcher="pill"] .scb-launcher {
+  border-radius: 999px;
+}
+
+/* A labelled pill shows icon and label side by side while the chat is closed. */
+.scb-root[data-open="false"] .scb-launcher[data-labelled] {
+  width: auto;
+  max-width: 240px;
+  grid-template-columns: auto minmax(0, auto);
+  column-gap: 8px;
+  padding: 0 20px 0 calc(var(--scb-launcher-size) * 0.25);
+}
+
+/* Beats the stacking rule for the launcher's icons below. */
+.scb-launcher > .scb-launcher-label {
+  grid-area: 1 / 2;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.scb-root[data-open="true"] .scb-launcher-label {
+  display: none;
 }
 
 .scb-launcher:hover {
   transform: translateY(-2px);
-  box-shadow:
-    0 2px 4px rgb(var(--scb-shadow) / 0.16),
-    0 8px 14px -4px rgb(var(--scb-shadow) / 0.4);
+  box-shadow: var(--scb-launcher-lift);
 }
 
 .scb-launcher:active {
@@ -113,8 +209,13 @@ body {
 }
 
 .scb-launcher svg.scb-launcher-open {
-  width: 30px;
-  height: 30px;
+  width: calc(var(--scb-launcher-size) * 15 / 28);
+  height: calc(var(--scb-launcher-size) * 15 / 28);
+}
+
+.scb-launcher[data-labelled] svg.scb-launcher-open {
+  width: calc(var(--scb-launcher-size) * 0.43);
+  height: calc(var(--scb-launcher-size) * 0.43);
 }
 
 .scb-launcher img.scb-launcher-open {
@@ -124,8 +225,8 @@ body {
 }
 
 .scb-launcher-close {
-  width: 24px;
-  height: 24px;
+  width: calc(var(--scb-launcher-size) * 3 / 7);
+  height: calc(var(--scb-launcher-size) * 3 / 7);
   opacity: 0;
   transform: rotate(-90deg) scale(0.5);
 }
@@ -142,20 +243,19 @@ body {
 
 /* Panel. In bubble mode it floats above the launcher and grows out of it. */
 
+/* It sits above the launcher with 12px between them, and grows out of it. */
 .scb-panel {
   position: absolute;
-  inset: 12px 12px 80px;
+  inset: var(--scb-room) var(--scb-edge-x) calc(var(--scb-edge-y) + var(--scb-launcher-size) + 12px) var(--scb-room);
   display: flex;
   flex-direction: column;
   overflow: hidden;
   background: var(--scb-bg);
   border: 1px solid var(--scb-line);
-  border-radius: 20px;
-  box-shadow:
-    0 2px 6px -2px rgb(var(--scb-shadow) / 0.12),
-    0 12px 24px -12px rgb(var(--scb-shadow) / 0.36);
+  border-radius: var(--scb-panel-radius);
+  box-shadow: var(--scb-panel-shadow);
   color-scheme: light;
-  transform-origin: calc(100% - 28px) calc(100% + 40px);
+  transform-origin: calc(100% - var(--scb-launcher-size) / 2) calc(100% + 12px + var(--scb-launcher-size) / 2);
   animation: scb-in 0.26s var(--scb-ease);
 }
 
@@ -164,7 +264,9 @@ body {
 }
 
 .scb-root[data-side="left"] .scb-panel {
-  transform-origin: 28px calc(100% + 40px);
+  right: var(--scb-room);
+  left: var(--scb-edge-x);
+  transform-origin: calc(var(--scb-launcher-size) / 2) calc(100% + 12px + var(--scb-launcher-size) / 2);
 }
 
 .scb-panel.scb-leaving {
@@ -191,7 +293,8 @@ body {
 }
 
 .scb-root[data-mode="panel"] .scb-panel,
-.scb-root[data-compact] .scb-panel {
+.scb-root[data-compact] .scb-panel,
+.scb-root[data-side="left"][data-compact] .scb-panel {
   inset: 0;
   border: 0;
   border-radius: 0;
@@ -212,10 +315,21 @@ body {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 14px 10px 14px 16px;
+  padding: var(--scb-head-pad);
   background: linear-gradient(180deg, var(--scb-tint), var(--scb-tint-soft));
   border-bottom: 1px solid var(--scb-line);
   color: var(--scb-head-text);
+}
+
+.scb-root[data-header="solid"] .scb-header {
+  background: var(--scb-tint);
+}
+
+/* Minimal: the panel's own surface, so its text colours apply. */
+.scb-root[data-header="minimal"] .scb-header {
+  --scb-head-text: var(--scb-text);
+  --scb-head-muted: var(--scb-muted);
+  background: var(--scb-bg);
 }
 
 .scb-avatar {
@@ -259,7 +373,7 @@ body {
 
 .scb-title {
   margin: 0;
-  font-size: 15.5px;
+  font-size: calc(var(--scb-font-size) + 0.5px);
   font-weight: 650;
   line-height: 1.3;
   letter-spacing: -0.01em;
@@ -331,7 +445,7 @@ body {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  padding: 16px 14px 10px;
+  padding: var(--scb-log-pad);
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
@@ -343,7 +457,7 @@ body {
   align-items: flex-end;
   gap: 8px;
   max-width: 86%;
-  margin-top: 14px;
+  margin-top: var(--scb-msg-gap);
 }
 
 .scb-log > .scb-msg:first-child {
@@ -385,31 +499,53 @@ body {
 }
 
 .scb-bubble {
-  padding: 9px 14px;
-  border-radius: 18px;
+  padding: var(--scb-bubble-pad);
+  border-radius: var(--scb-bubble-radius);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   line-height: 1.5;
 }
 
+/* The corner nearest the speaker is tucked in, never rounder than the rest. */
 .scb-bot .scb-bubble {
   background: var(--scb-bot);
   color: var(--scb-bot-text);
-  border-bottom-left-radius: 6px;
+  border-bottom-left-radius: min(6px, var(--scb-bubble-radius));
 }
 
 .scb-bot + .scb-bot .scb-bubble {
-  border-top-left-radius: 6px;
+  border-top-left-radius: min(6px, var(--scb-bubble-radius));
 }
 
 .scb-user .scb-bubble {
-  background: var(--scb-accent);
-  color: var(--scb-on-accent);
-  border-bottom-right-radius: 6px;
+  background: var(--scb-user);
+  color: var(--scb-user-text);
+  border-bottom-right-radius: min(6px, var(--scb-bubble-radius));
 }
 
 .scb-user + .scb-user .scb-bubble {
-  border-top-right-radius: 6px;
+  border-top-right-radius: min(6px, var(--scb-bubble-radius));
+}
+
+/* Flat: the bot's replies read as plain text on the panel; only the
+   visitor's messages keep a filled block, with even corners. */
+.scb-root[data-messages="flat"] .scb-bot .scb-bubble {
+  padding-inline: 0;
+  background: none;
+  color: var(--scb-text);
+  border-radius: 0;
+}
+
+.scb-root[data-messages="flat"] .scb-bot .scb-bubble a {
+  color: var(--scb-link-surface);
+}
+
+.scb-root[data-messages="flat"] .scb-user .scb-bubble {
+  border-radius: var(--scb-bubble-radius);
+}
+
+.scb-root[data-messages="flat"] .scb-typing .scb-bubble {
+  padding-inline: 2px;
 }
 
 .scb-system .scb-bubble {
@@ -449,7 +585,7 @@ body {
   margin: 0;
   overflow: hidden;
   border: 1px solid var(--scb-line);
-  border-radius: 14px;
+  border-radius: max(0px, calc(var(--scb-bubble-radius) - 4px));
   background: var(--scb-bg);
 }
 
@@ -525,6 +661,115 @@ body {
   }
 }
 
+/* Starter questions under the greeting */
+
+.scb-starters {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: var(--scb-msg-gap);
+}
+
+.scb-starter {
+  max-width: 100%;
+  padding: 6px 12px;
+  border: 1px solid var(--scb-line);
+  border-radius: var(--scb-bubble-radius);
+  background: var(--scb-bg);
+  color: var(--scb-link-surface);
+  font: inherit;
+  font-size: calc(var(--scb-font-size) - 1.5px);
+  line-height: 1.35;
+  text-align: start;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  transition: border-color 0.15s ease;
+}
+
+.scb-starter:hover:not(:disabled) {
+  border-color: var(--scb-focus);
+}
+
+.scb-starter:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+/* Teaser: a short note above the closed launcher. */
+
+.scb-teaser {
+  position: absolute;
+  right: var(--scb-edge-x);
+  bottom: calc(var(--scb-edge-y) + var(--scb-launcher-size) + 12px);
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(var(--scb-teaser-width), calc(100% - var(--scb-edge-x) - var(--scb-room)));
+  max-height: var(--scb-teaser-max);
+  overflow: hidden;
+  border: 1px solid var(--scb-line);
+  border-radius: var(--scb-bubble-radius);
+  background: var(--scb-bg);
+  color: var(--scb-text);
+  box-shadow: var(--scb-launcher-shadow);
+  transform-origin: calc(100% - var(--scb-launcher-size) / 2) 100%;
+  animation: scb-in 0.26s var(--scb-ease);
+}
+
+.scb-root[data-side="left"] .scb-teaser {
+  right: auto;
+  left: var(--scb-edge-x);
+  transform-origin: calc(var(--scb-launcher-size) / 2) 100%;
+}
+
+.scb-root[data-open="true"] .scb-teaser {
+  display: none;
+}
+
+.scb-teaser-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
+  width: 100%;
+  padding: 10px 34px 10px 14px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: calc(var(--scb-font-size) - 1px);
+  line-height: 1.45;
+  text-align: start;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.scb-teaser-close {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--scb-muted);
+  cursor: pointer;
+}
+
+.scb-teaser-close .scb-close-icon {
+  width: 14px;
+  height: 14px;
+}
+
+.scb-teaser-close:hover {
+  color: var(--scb-text);
+}
+
 /* Status lines between the conversation and the composer */
 
 .scb-status {
@@ -559,7 +804,7 @@ body {
 /* Composer */
 
 .scb-composer {
-  padding: 8px 12px 12px;
+  padding: var(--scb-composer-pad);
 }
 
 .scb-form {
@@ -568,7 +813,7 @@ body {
   gap: 6px;
   padding: 4px 4px 4px 16px;
   border: 1px solid var(--scb-line);
-  border-radius: 24px;
+  border-radius: calc(var(--scb-bubble-radius) + 6px);
   background: var(--scb-field);
   transition:
     border-color 0.15s ease,
@@ -675,6 +920,9 @@ body {
 
 .scb-close:focus-visible,
 .scb-send:focus-visible,
+.scb-starter:focus-visible,
+.scb-teaser-text:focus-visible,
+.scb-teaser-close:focus-visible,
 .scb-thumb:focus-visible,
 .scb-lightbox-close:focus-visible,
 .scb-bubble a:focus-visible {
@@ -742,7 +990,7 @@ body {
 /* Phones zoom into inputs set below 16px. */
 @media (pointer: coarse) {
   .scb-input {
-    font-size: 16px;
+    font-size: max(16px, var(--scb-font-size));
   }
 }
 

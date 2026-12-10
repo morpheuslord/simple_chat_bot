@@ -105,7 +105,8 @@ for r in rows:
     ]))
 PY
 
-  EXPECTED="postgres redis migrate api-public api-admin worker dashboard cloudflared"
+  # Migrations run inside api-admin, so every service is long-running.
+  EXPECTED="postgres redis api-public api-admin worker dashboard cloudflared"
   for svc in $EXPECTED; do
     line="$(grep "^$svc|" "$WORK/services.txt" || true)"
     if [[ -z "$line" ]]; then
@@ -113,23 +114,21 @@ PY
       continue
     fi
     IFS='|' read -r _ state health code _ <<<"$line"
-    if [[ "$svc" == "migrate" ]]; then
-      if [[ "$state" == "exited" && "$code" == "0" ]]; then
-        pass "migrate exited 0"
-      else
-        fail "migrate: state=$state exit=$code (read: docker compose -p $COMPOSE_PROJECT logs migrate)"
-      fi
-    elif [[ "$svc" == "cloudflared" ]]; then
+    if [[ "$svc" == "cloudflared" ]]; then
       # The cloudflared image has no healthcheck, so running is the best signal.
       if [[ "$state" == "running" ]]; then pass "cloudflared running"; else fail "cloudflared: state=$state"; fi
     else
       if [[ "$state" == "running" && "$health" == "healthy" ]]; then
         pass "$svc healthy"
       else
-        fail "$svc: state=$state health=${health:-none}"
+        fail "$svc: state=$state health=${health:-none} exit=$code"
       fi
     fi
   done
+
+  # A leftover one-shot container (like the old migrate service) makes Komodo report UNHEALTHY.
+  exited="$(awk -F'|' '$2 == "exited" {print $1}' "$WORK/services.txt" | tr '\n' ' ')"
+  if [[ -z "$exited" ]]; then pass "no exited containers in the stack"; else fail "exited containers: $exited"; fi
 
   # Nothing but the dashboard may publish a host port.
   for svc in postgres redis; do
@@ -145,6 +144,9 @@ fi
 check "scb-worker healthcheck inside worker" "${COMPOSE[@]}" exec -T worker scb-worker healthcheck
 check "scb-api healthcheck inside api-public (8080)" "${COMPOSE[@]}" exec -T api-public scb-api healthcheck --port 8080
 check "scb-api healthcheck inside api-admin (8081)" "${COMPOSE[@]}" exec -T api-admin scb-api healthcheck --port 8081
+check "api-admin ran the migrations" bash -c "$(printf '%q ' "${COMPOSE[@]}") logs api-admin | grep -q 'database is up to date'"
+check "api-admin dropped root (serving process is uid 10001)" "${COMPOSE[@]}" exec -T api-admin sh -c 'grep -Eq "^Uid:[[:space:]]+10001[[:space:]]" /proc/1/status'
+check "media folder is owned by 10001 inside api-public" "${COMPOSE[@]}" exec -T api-public sh -c 'test "$(stat -c %u:%g /data/media)" = 10001:10001'
 
 # Belt and braces: nothing listens on the database or cache ports on a non-loopback address.
 if command -v ss >/dev/null; then
