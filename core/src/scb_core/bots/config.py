@@ -14,6 +14,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    StrictBool,
     StringConstraints,
     field_validator,
 )
@@ -22,6 +23,8 @@ ShortText = Annotated[str, StringConstraints(max_length=200)]
 MessageText = Annotated[str, StringConstraints(max_length=1000)]
 HexColour = Annotated[str, StringConstraints(pattern=r"^#[0-9a-fA-F]{6}$")]
 Count = Annotated[int, Field(strict=True)]
+# One line of visitor-facing text: trimmed, with no newlines or control characters.
+OneLine = StringConstraints(strip_whitespace=True, pattern=r"^[^\x00-\x1f\x7f]*$")
 
 
 class ConfigModel(BaseModel):
@@ -65,9 +68,62 @@ class CtaLink(ConfigModel):
 
 
 class BotColors(ConfigModel):
+    """Brand colours. The optional ones are derived by the widget when left as None."""
+
     accent: HexColour = "#2563EB"
     background: HexColour = "#FFFFFF"
     text: HexColour = "#111827"
+    user_bubble: HexColour | None = None
+    bot_bubble: HexColour | None = None
+    header_background: HexColour | None = None
+
+
+class LookTypography(ConfigModel):
+    """Installed system font stacks only; the embed CSP loads no web fonts."""
+
+    font: Literal["system", "humanist", "geometric", "serif", "mono", "rounded"] = "system"
+    size: Annotated[Count, Field(ge=13, le=17)] = 15
+
+
+class LookShape(ConfigModel):
+    panel_radius: Annotated[Count, Field(ge=0, le=28)] = 20
+    bubble_radius: Annotated[Count, Field(ge=0, le=28)] = 18
+    message_style: Literal["bubbles", "flat"] = "bubbles"
+    density: Literal["compact", "comfortable"] = "comfortable"
+    shadow: Literal["none", "soft", "strong"] = "soft"
+
+
+class LookPanel(ConfigModel):
+    """Size of the open chat, and how far the widget sits from the screen corner."""
+
+    width: Annotated[Count, Field(ge=320, le=480)] = 380
+    height: Annotated[Count, Field(ge=420, le=720)] = 588
+    offset_x: Annotated[Count, Field(ge=8, le=64)] = 24
+    offset_y: Annotated[Count, Field(ge=8, le=64)] = 24
+
+
+class LookHeader(ConfigModel):
+    style: Literal["solid", "gradient", "minimal"] = "gradient"
+    # The line under the title; empty hides it.
+    subtitle: Annotated[str, OneLine, StringConstraints(max_length=80)] = (
+        "Usually replies instantly"
+    )
+    show_avatar: StrictBool = True
+
+
+class LookLauncher(ConfigModel):
+    shape: Literal["circle", "rounded-square", "pill"] = "circle"
+    size: Annotated[Count, Field(ge=44, le=72)] = 56
+    # Shown next to the icon on the pill shape only.
+    label: Annotated[str, OneLine, StringConstraints(max_length=24)] = ""
+    # Used when no bubble icon image is uploaded.
+    icon: Literal["chat", "sparkle", "help", "headset"] = "chat"
+    # A short note that pops up beside the closed launcher; off when empty or delay 0.
+    teaser: Annotated[str, OneLine, StringConstraints(max_length=140)] = ""
+    teaser_delay_s: Annotated[Count, Field(ge=0, le=120)] = 0
+
+
+StarterQuestion = Annotated[str, OneLine, StringConstraints(min_length=1, max_length=80)]
 
 
 class BotLook(ConfigModel):
@@ -83,6 +139,15 @@ class BotLook(ConfigModel):
         "Messages and your IP address are logged to run and protect this chat."
     )
     theme: Literal["light", "dark", "auto"] = "auto"
+    typography: LookTypography = Field(default_factory=LookTypography)
+    shape: LookShape = Field(default_factory=LookShape)
+    panel: LookPanel = Field(default_factory=LookPanel)
+    header: LookHeader = Field(default_factory=LookHeader)
+    launcher: LookLauncher = Field(default_factory=LookLauncher)
+    # Suggested first questions, sent as the visitor's own message when clicked.
+    starter_questions: Annotated[list[StarterQuestion], Field(max_length=4)] = Field(
+        default_factory=list
+    )
 
 
 class BotLimits(ConfigModel):

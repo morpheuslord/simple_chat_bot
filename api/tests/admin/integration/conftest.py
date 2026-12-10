@@ -25,7 +25,7 @@ from scb_core.bots import BotView
 from scb_core.clock import FrozenClock
 from scb_core.crypto import KeyDerivation, SecretBox
 from scb_core.db import Database
-from scb_core.db.enums import ProviderKind
+from scb_core.db.enums import AdminRole, ProviderKind
 from scb_core.knowledge.embedding import KnowledgeEmbedder
 from scb_core.knowledge.jobs import IngestionQueue
 from scb_core.llm import ModelPriceEntry, ProviderStore, TokenPrice
@@ -144,8 +144,12 @@ class RealHarness(Harness):
         password: str = "correct horse battery staple",
         *,
         totp: bool = True,
+        role: AdminRole = AdminRole.OWNER,
+        permissions: dict[str, str] | None = None,
     ) -> Any:
-        rec = await self.directory.create(email, self.hasher.hash(password))
+        rec = await self.directory.create(
+            email, self.hasher.hash(password), role, permissions or {}
+        )
         if totp:
             sealed = self.sealer.seal(
                 self.totp_secret.encode(), b"admins.totp:" + str(rec.id).encode()

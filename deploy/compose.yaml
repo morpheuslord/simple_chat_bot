@@ -9,6 +9,21 @@
 #     (or keep the file named `.env` beside this one).
 # Required values stop the deploy with a clear "set X" message if missing.
 #
+# Data: everything that must survive a redeploy lives in host folders under
+# SCB_DATA_DIR (default /root/simple_bot_data):
+#   postgres/  database files      redis/  cache and queue (append-only file)
+#   media/     uploads and extracted images, shared by api-public, api-admin
+#              and worker
+# Docker creates missing folders as root. Postgres and redis fix their own
+# folders; api-admin starts as root only to hand media/ to the app user
+# (uid 10001), then drops root for good before doing anything else.
+# On SELinux hosts the ":z" suffix lets the containers use these folders.
+#
+# Start-up order: postgres and redis become healthy, then api-admin runs the
+# database migrations and starts serving. Everything else waits until
+# api-admin is healthy, so only one container ever migrates and no one-shot
+# container is left behind in an "exited" state.
+#
 # Network layout
 #   edge      cloudflared + api-public. Nothing else is on it, so the tunnel
 #             can reach the public API and nothing more.
@@ -45,7 +60,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
       POSTGRES_DB: scb
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      - ${SCB_DATA_DIR:-/root/simple_bot_data}/postgres:/var/lib/postgresql/data:z
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U scb -d scb"]
       interval: 5s
@@ -60,7 +75,7 @@ services:
     restart: unless-stopped
     command: ["redis-server", "--appendonly", "yes", "--save", "60", "1"]
     volumes:
-      - redisdata:/data
+      - ${SCB_DATA_DIR:-/root/simple_bot_data}/redis:/data:z
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -68,20 +83,8 @@ services:
       retries: 20
     read_only: true
     <<: *hardening
+    # The image starts as root, chowns /data to its redis user, then drops root.
     cap_add: [SETUID, SETGID, CHOWN]
-    networks: [backend]
-
-  migrate:
-    image: ghcr.io/morpheuslord/simple-chat-bot-api:${SCB_VERSION:-latest}
-    command: ["migrate"]
-    restart: "no"
-    environment: *app-env
-    depends_on:
-      postgres:
-        condition: service_healthy
-    read_only: true
-    tmpfs: [/tmp]
-    <<: *hardening
     networks: [backend]
 
   api-public:
@@ -90,12 +93,12 @@ services:
     restart: unless-stopped
     environment: *app-env
     depends_on:
-      migrate:
-        condition: service_completed_successfully
+      api-admin:
+        condition: service_healthy
       redis:
         condition: service_healthy
     volumes:
-      - media:/data/media
+      - ${SCB_DATA_DIR:-/root/simple_bot_data}/media:/data/media:z
     read_only: true
     tmpfs: [/tmp]
     <<: *hardening
@@ -105,8 +108,12 @@ services:
 
   api-admin:
     image: ghcr.io/morpheuslord/simple-chat-bot-api:${SCB_VERSION:-latest}
-    command: ["serve", "admin", "--host", "0.0.0.0", "--port", "8081"]
+    # Migrates the database to head, then serves. The only container that migrates.
+    command: ["serve", "admin", "--migrate", "--host", "0.0.0.0", "--port", "8081"]
     restart: unless-stopped
+    # Starts as root only to chown the media folder to uid 10001, then switches
+    # to that user before migrating or serving (see PrivilegeDrop in cli.py).
+    user: "0:0"
     environment:
       <<: *app-env
       ADMIN_BOOTSTRAP_EMAIL:
@@ -114,21 +121,27 @@ services:
       CF_ACCESS_TEAM_DOMAIN:
       CF_ACCESS_AUD:
     depends_on:
-      migrate:
-        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
       redis:
         condition: service_healthy
     volumes:
-      - media:/data/media
+      - ${SCB_DATA_DIR:-/root/simple_bot_data}/media:/data/media:z
     healthcheck:
       test: ["CMD", "scb-api", "healthcheck", "--port", "8081"]
       interval: 30s
       timeout: 5s
-      start_period: 40s
+      # Migrations run before the app listens, so give the first start room.
+      # Checks run every 5s during this window, so dependents start promptly.
+      start_period: 180s
+      start_interval: 5s
       retries: 3
     read_only: true
     tmpfs: [/tmp]
     <<: *hardening
+    # CHOWN for the media folder, SETUID/SETGID to drop to the app user.
+    # Gone after the switch: a non-root process keeps no capabilities.
+    cap_add: [CHOWN, SETUID, SETGID]
     expose: ["8081"]
     networks: [frontend, backend, egress]
 
@@ -140,12 +153,12 @@ services:
       <<: *app-env
       OMP_NUM_THREADS: ${WORKER_THREADS:-2}
     depends_on:
-      migrate:
-        condition: service_completed_successfully
+      api-admin:
+        condition: service_healthy
       redis:
         condition: service_healthy
     volumes:
-      - media:/data/media
+      - ${SCB_DATA_DIR:-/root/simple_bot_data}/media:/data/media:z
     read_only: true
     tmpfs:
       - /tmp:size=2g
@@ -161,7 +174,8 @@ services:
     image: ghcr.io/morpheuslord/simple-chat-bot-dashboard:${SCB_VERSION:-latest}
     restart: unless-stopped
     depends_on:
-      - api-admin
+      api-admin:
+        condition: service_healthy
     ports:
       - "${DASHBOARD_BIND:-127.0.0.1}:${DASHBOARD_PORT:-8090}:8080"
     read_only: true
@@ -188,8 +202,3 @@ networks:
   backend:
     internal: true
   egress: {}
-
-volumes:
-  pgdata: {}
-  redisdata: {}
-  media: {}

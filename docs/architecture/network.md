@@ -50,7 +50,6 @@ Note that `api-public`, `api-admin` and `worker` each appear on several networks
 | `worker` | | | yes | yes |
 | `postgres` | | | yes | |
 | `redis` | | | yes | |
-| `migrate` | | | yes | |
 
 ## What each network is for
 
@@ -84,9 +83,9 @@ Note that `api-public`, `api-admin` and `worker` each appear on several networks
 |---|---|
 | `read_only: true` root filesystem | everything except Postgres (Redis, the API containers, the worker, the dashboard and `cloudflared`) |
 | `tmpfs: /tmp` | API containers, worker (2 GB), dashboard |
-| `cap_drop: ALL` | every service except Postgres (Redis adds back SETUID, SETGID, CHOWN) |
+| `cap_drop: ALL` | every service except Postgres (Redis and `api-admin` add back SETUID, SETGID, CHOWN) |
 | `no-new-privileges` | all |
-| Non-root user | API image runs as `app` (uid 10001), the worker as uid 10001, the dashboard as the unprivileged nginx user |
+| Non-root user | API and worker images run as `app` (uid/gid 10001), the dashboard as the unprivileged nginx user. `api-admin` alone starts as root (`user: "0:0"`) so it can chown the media folder, then drops to `app` for good before migrating or serving; a non-root process keeps none of the added capabilities |
 | Worker `cpus` and `memory` limits | `WORKER_CPUS`, `WORKER_MEMORY` |
 
 ## Exposing the dashboard

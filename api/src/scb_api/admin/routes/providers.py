@@ -6,6 +6,7 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import Depends, Query, Request
+from scb_core.db.enums import AdminArea
 
 from ..errors import ValidationFailed
 from ..ports import PriceService, ProviderService
@@ -26,6 +27,8 @@ Paging = Annotated[PageParams, Depends(page_params)]
 
 
 class ProviderRoutes(RouteGroup):
+    area = AdminArea.PROVIDERS
+
     def __init__(self, audit: AuditRecorder, providers: ProviderService, prices: PriceService):
         super().__init__(audit)
         self._providers = providers

@@ -5,13 +5,96 @@ from __future__ import annotations
 import argparse
 import asyncio
 import importlib
+import os
+import pwd
 import sys
 from collections.abc import Callable, Sequence
+from pathlib import Path
 from typing import TextIO
 
 import httpx
 from pydantic import ValidationError
 from scb_core.settings import AppSettings, get_settings
+
+
+class PrivilegeError(RuntimeError):
+    """The container cannot safely become the app user. The message says why."""
+
+
+class PrivilegeDrop:
+    """Lets a container started as root hand MEDIA_DIR to the app user, then become it.
+
+    Host bind mounts arrive owned by root, so the app could not write uploads.
+    Started as root, we chown only what the app user does not already own (the
+    way the official redis image does), then give up root for good. Started as
+    anyone else, this does nothing.
+    """
+
+    USER = "app"
+
+    def __init__(self, media_dir: Path, err: TextIO, user: str = USER) -> None:
+        self._media_dir = media_dir
+        self._err = err
+        self._user = user
+
+    def apply(self) -> None:
+        if os.geteuid() != 0:
+            return
+        try:
+            account = pwd.getpwnam(self._user)
+        except KeyError:
+            raise PrivilegeError(
+                f"started as root but user {self._user!r} does not exist in this image; "
+                "refusing to serve as root"
+            ) from None
+        uid, gid = account.pw_uid, account.pw_gid
+        self._claim_media(uid, gid)
+        try:
+            os.setgroups([])
+            os.setgid(gid)
+            os.setuid(uid)
+        except OSError as exc:
+            raise PrivilegeError(
+                f"cannot switch to user {self._user!r} ({exc.strerror}); "
+                "the container needs the SETUID and SETGID capabilities"
+            ) from None
+        if os.geteuid() == 0 or os.getegid() == 0:
+            raise PrivilegeError("still running as root after the switch; refusing to serve")
+        os.environ["HOME"] = account.pw_dir
+        if not (self._media_dir.is_dir() and os.access(self._media_dir, os.W_OK | os.X_OK)):
+            raise PrivilegeError(
+                f"{self._media_dir} is not writable by {self._user} ({uid}:{gid}). "
+                f"On the host run: chown -R {uid}:{gid} "
+                '"${SCB_DATA_DIR:-/root/simple_bot_data}/media"'
+            )
+
+    def _claim_media(self, uid: int, gid: int) -> None:
+        """Chown every entry not already owned by uid:gid. Symlinks are never followed.
+
+        Children go before their folder: our capabilities do not include reading
+        a 0700 folder once it belongs to someone else.
+        """
+        try:
+            self._media_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise PrivilegeError(f"cannot create {self._media_dir}: {exc.strerror}") from None
+        failed = 0
+        entries: list[str] = []
+        for parent, dirs, files in os.walk(self._media_dir, topdown=False, followlinks=False):
+            entries.extend(os.path.join(parent, name) for name in (*dirs, *files))
+        entries.append(str(self._media_dir))
+        for entry in entries:
+            try:
+                status = os.lstat(entry)
+                if (status.st_uid, status.st_gid) != (uid, gid):
+                    os.lchown(entry, uid, gid)
+            except OSError:
+                failed += 1
+        if failed:
+            self._err.write(
+                f"warning: could not hand {failed} entr{'y' if failed == 1 else 'ies'} "
+                f"under {self._media_dir} to {self._user}\n"
+            )
 
 
 class ScbApiCli:
@@ -37,6 +120,9 @@ class ScbApiCli:
         serve.add_argument("role", choices=self.ROLES)
         serve.add_argument("--host", default="127.0.0.1")
         serve.add_argument("--port", type=int, default=8080)
+        serve.add_argument(
+            "--migrate", action="store_true", help="upgrade the database before serving"
+        )
 
         commands.add_parser("migrate", help="upgrade the database to the latest schema")
 
@@ -55,7 +141,7 @@ class ScbApiCli:
         args = self.parser().parse_args(list(argv))
         try:
             if args.command == "serve":
-                return self._serve(args.role, args.host, args.port)
+                return self._serve(args.role, args.host, args.port, args.migrate)
             if args.command == "migrate":
                 return asyncio.run(self._migrate())
             if args.command == "healthcheck":
@@ -69,10 +155,20 @@ class ScbApiCli:
                 self._err.write(f"  {where}: {error['msg']}\n")
             return 2
 
-    def _serve(self, role: str, host: str, port: int) -> int:
+    def _serve(self, role: str, host: str, port: int, migrate: bool = False) -> int:
         import uvicorn
 
         settings = self._settings()
+        # Root is only for fixing media ownership; it is gone before any DB or network work.
+        try:
+            PrivilegeDrop(settings.media_dir, self._err).apply()
+        except PrivilegeError as exc:
+            self._err.write(f"{exc}\n")
+            return 2
+        if migrate:
+            code = asyncio.run(self._migrate())
+            if code != 0:
+                return code
         if role == "public":
             from scb_api.public.app import create_public_app
 

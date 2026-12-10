@@ -141,7 +141,7 @@ nav:
       - Cost analysis: dashboard/cost-analysis.md
       - Providers and pricing: dashboard/providers.md
       - Settings: dashboard/settings.md
-      - Admins: dashboard/admins.md
+      - Users and access: dashboard/admins.md
   - Knowledge guide:
       - knowledge/index.md
       - Supported formats: knowledge/formats.md

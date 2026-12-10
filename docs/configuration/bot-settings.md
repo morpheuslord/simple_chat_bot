@@ -33,17 +33,42 @@ flowchart TD
 
 ## Look
 
+Every look field has a default, and the defaults draw the widget exactly as it looked before the option existed. A bot saved without the newer keys keeps its look. Unknown keys are rejected.
+
 | Field | Type | Default / notes |
 |---|---|---|
 | `title` | string | Shown in the panel header |
 | `logo_media_id` | UUID or null | Uploaded via the dashboard (PNG, JPEG, WEBP, max 1 MB) |
-| `bubble_icon_media_id` | UUID or null | Optional separate bubble icon |
-| `bubble_position` | `bottom-right` or `bottom-left` | |
-| `colors.accent`, `colors.background`, `colors.text` | `#rrggbb` | |
+| `bubble_icon_media_id` | UUID or null | Optional separate bubble icon. Wins over `launcher.icon`. |
+| `bubble_position` | `bottom-right` or `bottom-left` | `bottom-right`. The loader follows it unless the script tag sets `data-position`. |
+| `colors.accent`, `colors.background`, `colors.text` | `#rrggbb` | `#2563EB`, `#FFFFFF`, `#111827` |
+| `colors.user_bubble`, `colors.bot_bubble`, `colors.header_background` | `#rrggbb` or null | `null` means derived: the visitor's bubbles use the accent, the bot's a light shade of the text colour, the header a wash of the accent. Text on every one of them is kept at 4.5:1 contrast. |
 | `greeting` | string | First message in the widget |
 | `placeholder` | string | Input placeholder |
 | `privacy_notice` | string | Shown under the input |
 | `theme` | `light`, `dark` or `auto` | |
+| `typography.font` | `system`, `humanist`, `geometric`, `serif`, `mono`, `rounded` | `system`. Each is a stack of fonts already installed on the visitor's device; no web font is downloaded. |
+| `typography.size` | integer 13 to 17 | `15` (px), the size of message and input text |
+| `shape.panel_radius` | integer 0 to 28 | `20` (px) |
+| `shape.bubble_radius` | integer 0 to 28 | `18` (px). Also rounds the input, starter questions and image cards. |
+| `shape.message_style` | `bubbles` or `flat` | `bubbles`. `flat` drops the bot's bubble so replies read as plain text; the visitor's messages keep theirs. |
+| `shape.density` | `compact` or `comfortable` | `comfortable` |
+| `shape.shadow` | `none`, `soft` or `strong` | `soft` |
+| `panel.width` | integer 320 to 480 | `380` (px) |
+| `panel.height` | integer 420 to 720 | `588` (px). Shrinks to fit short windows. |
+| `panel.offset_x`, `panel.offset_y` | integer 8 to 64 | `24` (px) from the screen edge to the launcher, which the panel lines up with |
+| `header.style` | `solid`, `gradient` or `minimal` | `gradient`. `minimal` uses the panel background. |
+| `header.subtitle` | one line, max 80 characters | `Usually replies instantly`. Empty hides it. |
+| `header.show_avatar` | bool | `true`. Hides the logo or initials in the header only. |
+| `launcher.shape` | `circle`, `rounded-square` or `pill` | `circle` |
+| `launcher.size` | integer 44 to 72 | `56` (px) |
+| `launcher.label` | one line, max 24 characters | Empty. Shown beside the icon on the `pill` shape only. |
+| `launcher.icon` | `chat`, `sparkle`, `help`, `headset` | `chat`. Used when no bubble icon is uploaded. |
+| `launcher.teaser` | one line, max 140 characters | Empty. A note that pops up beside the closed launcher. |
+| `launcher.teaser_delay_s` | integer 0 to 120 | `0`, which turns the teaser off. Once a visitor dismisses the teaser or opens the chat, it stays away for the rest of the visit. |
+| `starter_questions` | list of up to 4 lines, 1 to 80 characters each | Empty. Shown as buttons under the greeting until the visitor's first message. A click sends the question as the visitor's own message, through every normal check. |
+
+"One line" text is trimmed and may not contain line breaks or control characters.
 
 ## Limits
 

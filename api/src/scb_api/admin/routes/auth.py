@@ -26,6 +26,8 @@ from .base import RouteGroup
 class AuthRoutes(RouteGroup):
     """`public_router` holds the pre-session steps; `router` needs a session."""
 
+    area = None  # the caller's own account: every signed-in user
+
     def __init__(
         self,
         audit: AuditRecorder,

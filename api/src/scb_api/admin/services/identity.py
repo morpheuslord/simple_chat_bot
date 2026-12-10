@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import datetime
 from ipaddress import ip_address
 from typing import Any
@@ -9,10 +10,10 @@ from uuid import UUID, uuid4
 
 from scb_core.abuse import IdentityResolver, InvalidClientAddress
 from scb_core.db import Database
-from scb_core.db.enums import RequestKind
+from scb_core.db.enums import AdminRole, RequestKind
 from scb_core.db.models import Admin, AdminSession, RequestRecord
 from scb_core.redis_store import RedisStore
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import Executable, delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 
 from ..errors import Conflict
@@ -21,6 +22,9 @@ from ..ports import AdminRecord, SessionRecord
 
 class SqlAdminDirectory:
     """Admin accounts in the `admins` table."""
+
+    NO_OWNER_LEFT = "There must always be at least one active owner."
+    _ACTIVE_OWNER = (Admin.role == AdminRole.OWNER) & Admin.is_active.is_(True)
 
     def __init__(self, database: Database) -> None:
         self._db = database
@@ -34,6 +38,8 @@ class SqlAdminDirectory:
             totp_secret_sealed=row.totp_secret,
             is_active=row.is_active,
             created_at=row.created_at,
+            role=row.role,
+            permissions=row.permissions if isinstance(row.permissions, dict) else {},
         )
 
     async def find_by_email(self, email: str) -> AdminRecord | None:
@@ -60,9 +66,17 @@ class SqlAdminDirectory:
             query = select(func.count()).select_from(Admin).where(Admin.is_active.is_(True))
             return int(await s.scalar(query) or 0)
 
-    async def create(self, email: str, password_hash: str) -> AdminRecord:
+    async def create(
+        self, email: str, password_hash: str, role: AdminRole, permissions: Mapping[str, str]
+    ) -> AdminRecord:
         # The id is chosen here so a TOTP seed can be sealed against it later.
-        row = Admin(id=uuid4(), email=email, password_hash=password_hash)
+        row = Admin(
+            id=uuid4(),
+            email=email,
+            password_hash=password_hash,
+            role=role,
+            permissions=dict(permissions),
+        )
         async with self._db.session() as s:
             s.add(row)
             try:
@@ -73,8 +87,22 @@ class SqlAdminDirectory:
         return self._record(row)
 
     async def _set(self, admin_id: UUID, **values: Any) -> None:
+        await self._change(update(Admin).where(Admin.id == admin_id).values(**values))
+
+    async def _change(self, statement: Executable) -> None:
+        """Run one change, refusing it if it would leave no active owner.
+
+        The active owners are locked first, so two people demoting each other
+        at the same moment cannot both succeed.
+        """
+        owners = select(Admin.id).where(self._ACTIVE_OWNER)
         async with self._db.session() as s:
-            await s.execute(update(Admin).where(Admin.id == admin_id).values(**values))
+            before = len((await s.scalars(owners.with_for_update())).all())
+            await s.execute(statement)
+            after = len((await s.scalars(owners)).all())
+            if before and not after:
+                await s.rollback()
+                raise Conflict(self.NO_OWNER_LEFT)
             await s.commit()
 
     async def set_password_hash(self, admin_id: UUID, password_hash: str) -> None:
@@ -86,10 +114,13 @@ class SqlAdminDirectory:
     async def set_active(self, admin_id: UUID, active: bool) -> None:
         await self._set(admin_id, is_active=active)
 
+    async def set_access(
+        self, admin_id: UUID, role: AdminRole, permissions: Mapping[str, str]
+    ) -> None:
+        await self._set(admin_id, role=role, permissions=dict(permissions))
+
     async def delete(self, admin_id: UUID) -> None:
-        async with self._db.session() as s:
-            await s.execute(delete(Admin).where(Admin.id == admin_id))
-            await s.commit()
+        await self._change(delete(Admin).where(Admin.id == admin_id))
 
 
 class SqlSessionStore:

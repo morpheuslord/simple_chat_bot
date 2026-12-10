@@ -1,6 +1,7 @@
+import { Look } from "./Look";
 import { MessageRenderer } from "./MessageRenderer";
 import { Color, Palette, type Scheme } from "./Palette";
-import type { ReplyImage, Role, ScbConfig, Theme } from "./types";
+import type { FrameLayout, LauncherIcon, ReplyImage, Role, ScbConfig, Theme } from "./types";
 
 const COLOR_PATTERN = /^(#[0-9a-f]{3,8}|(?:rgb|hsl)a?\([0-9.,%\s/]+\)|[a-z]{3,20})$/i;
 const THEMES: readonly Theme[] = ["light", "dark", "auto"];
@@ -17,7 +18,7 @@ const COMPACT_SCREEN_PX = 520;
 // Small 24x24 icons. "cut" parts take the accent colour so they read as holes.
 type IconPart = { d: string; kind: "fill" | "stroke" | "cut" };
 const dot = (cx: number): IconPart => ({ d: `M${cx - 1.2} 11a1.2 1.2 0 1 0 2.4 0a1.2 1.2 0 1 0-2.4 0Z`, kind: "cut" });
-const ICONS: Record<"chat" | "close" | "send", IconPart[]> = {
+const ICONS: Record<LauncherIcon | "close" | "send", IconPart[]> = {
   chat: [
     {
       d: "M12 3.5c4.97 0 9 3.36 9 7.5s-4.03 7.5-9 7.5c-.98 0-1.93-.13-2.82-.37L4.5 20.5l1.13-3.73C4 15.42 3 13.3 3 11c0-4.14 4.03-7.5 9-7.5Z",
@@ -27,6 +28,24 @@ const ICONS: Record<"chat" | "close" | "send", IconPart[]> = {
     dot(12),
     dot(16),
   ],
+  sparkle: [
+    {
+      d: "M10.5 4l1.6 4.6a3 3 0 0 0 1.8 1.8l4.6 1.6-4.6 1.6a3 3 0 0 0-1.8 1.8L10.5 20l-1.6-4.6a3 3 0 0 0-1.8-1.8L2.5 12l4.6-1.6a3 3 0 0 0 1.8-1.8Z",
+      kind: "fill",
+    },
+    { d: "M18.5 2.5l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7Z", kind: "fill" },
+  ],
+  help: [
+    { d: "M12 3.25a8.75 8.75 0 1 1 0 17.5a8.75 8.75 0 1 1 0-17.5Z", kind: "stroke" },
+    { d: "M9.6 9.6a2.45 2.45 0 0 1 4.8.7c0 1.6-2.4 2-2.4 3.5", kind: "stroke" },
+    { d: "M10.85 17a1.15 1.15 0 1 0 2.3 0a1.15 1.15 0 1 0-2.3 0Z", kind: "fill" },
+  ],
+  headset: [
+    { d: "M4.75 14v-2a7.25 7.25 0 0 1 14.5 0v2", kind: "stroke" },
+    { d: "M3.5 14.5A2 2 0 0 1 5.5 12.5h1.5v6H5.5a2 2 0 0 1-2-2Z", kind: "fill" },
+    { d: "M20.5 14.5a2 2 0 0 0-2-2H17v6h1.5a2 2 0 0 0 2-2Z", kind: "fill" },
+    { d: "M18.5 18.5c0 1.3-1.6 2.25-4.25 2.25", kind: "stroke" },
+  ],
   close: [{ d: "M6.5 6.5l11 11M17.5 6.5l-11 11", kind: "stroke" }],
   send: [{ d: "M4.4 19.3 20.3 12 4.4 4.7l1.8 6.1 7.3 1.2-7.3 1.2z", kind: "fill" }],
 };
@@ -35,6 +54,9 @@ export interface PanelEvents {
   onSend(text: string): void;
   onOpen(): void;
   onClose(): void;
+  // The bubble frame on the host page needs to change size.
+  onLayout(frame: FrameLayout): void;
+  onTeaserDismiss(): void;
 }
 
 export type PanelMode = "bubble" | "panel";
@@ -54,7 +76,13 @@ export class ChatPanel {
   private readonly typing: HTMLElement;
   private readonly renderer: MessageRenderer;
   private readonly schemeQuery: MediaQueryList | null;
+  private readonly look: Look;
   private lightbox: HTMLElement | null = null;
+  private starters: HTMLElement | null = null;
+  private teaser: HTMLElement | null = null;
+  private teaserTimer: ReturnType<typeof setTimeout> | null = null;
+  // The last frame sent to the host page, so unchanged sizes are not resent.
+  private lastFrame = "";
   private opened: boolean;
   private blocked = false;
   private busy = false;
@@ -75,6 +103,7 @@ export class ChatPanel {
       () => this.avatar(false),
     );
     this.opened = mode === "panel";
+    this.look = new Look(config.look);
     this.root = this.el("div", "scb-root");
     this.root.dataset.mode = mode;
     this.schemeQuery = this.media("(prefers-color-scheme: dark)");
@@ -133,22 +162,31 @@ export class ChatPanel {
     return this.mode === "bubble" && width > 0 && width <= COMPACT_SCREEN_PX;
   }
 
-  // Look values are validated before they reach CSS or the DOM. The bot's
+  // Look values are validated before they reach CSS or the DOM. Sizes and
+  // variants come from Look as whole pixels and fixed keywords. The bot's
   // colours feed a Palette that derives every other shade and picks text
   // colours that keep 4.5:1 contrast, whatever the owner chose.
   private applyLook(): void {
     const look = this.config.look ?? {};
     const theme = THEMES.includes(look.theme as Theme) ? (look.theme as Theme) : "auto";
     this.root.dataset.theme = theme;
-    this.root.dataset.side = look.bubble_position === "left" ? "left" : "right";
+    Object.assign(this.root.dataset, this.look.attributes());
     const scheme: Scheme = theme === "auto" ? (this.schemeQuery?.matches ? "dark" : "light") : theme;
     this.root.dataset.scheme = scheme;
     const colors = look.colors ?? {};
     const palette = new Palette(
-      { accent: this.color(colors.accent), background: this.color(colors.background), text: this.color(colors.text) },
+      {
+        accent: this.color(colors.accent),
+        background: this.color(colors.background),
+        text: this.color(colors.text),
+        userBubble: this.color(colors.user_bubble),
+        botBubble: this.color(colors.bot_bubble),
+        headerBackground: this.color(colors.header_background),
+      },
       scheme,
     );
-    for (const [name, value] of Object.entries(palette.tokens())) this.root.style.setProperty(name, value);
+    const values = { ...this.look.vars(), ...palette.tokens() };
+    for (const [name, value] of Object.entries(values)) this.root.style.setProperty(name, value);
   }
 
   private readonly onSchemeChange = (): void => this.applyLook();
@@ -231,8 +269,9 @@ export class ChatPanel {
     return box;
   }
 
-  // A round button that opens the chat and turns into a close button while
-  // the chat is open. It shows the bot's bubble icon when one is set.
+  // A button that opens the chat and turns into a close button while the
+  // chat is open. It shows the bot's bubble icon when one is set, else the
+  // chosen icon; a pill also carries a short label while the chat is closed.
   private buildLauncher(): HTMLButtonElement {
     const button = this.el("button", "scb-launcher");
     button.type = "button";
@@ -243,9 +282,13 @@ export class ChatPanel {
       img.alt = "";
       button.appendChild(img);
     } else {
-      button.appendChild(this.icon("chat", "scb-launcher-open"));
+      button.appendChild(this.icon(this.look.icon, "scb-launcher-open"));
     }
     button.appendChild(this.icon("close", "scb-launcher-close"));
+    if (this.look.labelled) {
+      button.dataset.labelled = "";
+      button.appendChild(this.el("span", "scb-launcher-label", this.look.label));
+    }
     button.addEventListener("click", () => (this.opened ? this.close() : this.open()));
     return button;
   }
@@ -257,10 +300,14 @@ export class ChatPanel {
 
     const header = this.el("header", "scb-header");
     const heading = this.el("div", "scb-heading");
-    const presence = this.el("p", "scb-presence");
-    presence.append(this.el("span", "scb-presence-dot"), "Usually replies instantly");
-    heading.append(this.el("h1", "scb-title", this.title()), presence);
-    header.append(this.avatar(true), heading);
+    heading.appendChild(this.el("h1", "scb-title", this.title()));
+    if (this.look.subtitle) {
+      const presence = this.el("p", "scb-presence");
+      presence.append(this.el("span", "scb-presence-dot"), this.look.subtitle);
+      heading.appendChild(presence);
+    }
+    if (this.look.showAvatar) header.appendChild(this.avatar(true));
+    header.appendChild(heading);
     if (this.mode === "bubble") {
       const close = this.el("button", "scb-close");
       close.type = "button";
@@ -336,9 +383,10 @@ export class ChatPanel {
     return row;
   }
 
-  private submit(): void {
+  // Sends what is typed, or a starter question; either way through the
+  // controller, so every check a typed message gets still applies.
+  private submit(text: string = this.input.value): void {
     if (this.blocked || this.busy) return;
-    const text = this.input.value;
     if (text.trim() === "") return;
     this.events.onSend(text);
   }
@@ -349,6 +397,82 @@ export class ChatPanel {
     else if (this.mode === "bubble" && this.opened) this.close();
   };
 
+  // Suggested questions under the greeting, until the visitor asks something.
+  offerStarters(): void {
+    if (this.starters || this.blocked || this.look.starters.length === 0) return;
+    const group = this.el("div", "scb-starters");
+    group.setAttribute("role", "group");
+    group.setAttribute("aria-label", "Suggested questions");
+    for (const question of this.look.starters) {
+      const chip = this.el("button", "scb-starter", question);
+      chip.type = "button";
+      chip.addEventListener("click", () => this.submit(question));
+      group.appendChild(chip);
+    }
+    this.starters = group;
+    this.log.appendChild(group);
+    this.applyInputState();
+  }
+
+  private dropStarters(): void {
+    this.starters?.remove();
+    this.starters = null;
+  }
+
+  // The teaser pops up beside the closed launcher after the bot's delay.
+  scheduleTeaser(): void {
+    if (this.mode !== "bubble" || !this.look.hasTeaser || this.opened || this.teaser || this.teaserTimer) return;
+    this.teaserTimer = setTimeout(() => {
+      this.teaserTimer = null;
+      if (!this.opened) this.showTeaser();
+    }, this.look.teaserDelayMs);
+  }
+
+  private showTeaser(): void {
+    const box = this.el("div", "scb-teaser");
+    box.setAttribute("role", "status");
+    const text = this.el("button", "scb-teaser-text", this.look.teaser);
+    text.type = "button";
+    text.addEventListener("click", () => this.open());
+    const close = this.el("button", "scb-teaser-close");
+    close.type = "button";
+    close.setAttribute("aria-label", "Dismiss");
+    close.appendChild(this.icon("close", "scb-close-icon"));
+    close.addEventListener("click", () => this.hideTeaser(true));
+    box.append(text, close);
+    this.teaser = box;
+    this.root.appendChild(box);
+    this.syncVisibility();
+  }
+
+  private hideTeaser(dismissed: boolean): void {
+    if (this.teaserTimer) clearTimeout(this.teaserTimer);
+    this.teaserTimer = null;
+    if (!this.teaser) return;
+    this.teaser.remove();
+    this.teaser = null;
+    this.syncVisibility();
+    if (dismissed) {
+      this.events.onTeaserDismiss();
+      this.launcher?.focus();
+    }
+  }
+
+  // The frame the host page should give us right now.
+  frame(): FrameLayout {
+    const width = this.launcher?.getBoundingClientRect().width ?? 0;
+    return this.look.frame(width, this.teaser !== null);
+  }
+
+  private reportLayout(): void {
+    if (this.mode !== "bubble") return;
+    const frame = this.frame();
+    const key = JSON.stringify(frame);
+    if (key === this.lastFrame) return;
+    this.lastFrame = key;
+    this.events.onLayout(frame);
+  }
+
   // View controls used by the controller
 
   isOpen(): boolean {
@@ -358,6 +482,7 @@ export class ChatPanel {
   open(): void {
     if (this.opened) return;
     this.opened = true;
+    this.hideTeaser(false);
     this.stopLeaving();
     this.syncVisibility();
     this.events.onOpen();
@@ -396,6 +521,7 @@ export class ChatPanel {
       this.launcher.setAttribute("aria-expanded", String(this.opened));
       this.launcher.setAttribute("aria-label", this.opened ? "Close chat" : `Open chat: ${this.title()}`);
     }
+    this.reportLayout();
   }
 
   focusInput(): void {
@@ -411,9 +537,12 @@ export class ChatPanel {
     this.applyInputState();
   }
 
+  // The starter questions stay last until the visitor's first message.
   addMessage(role: Role, text: string, images: readonly ReplyImage[] = []): void {
     this.typing.remove();
+    if (role === "user") this.dropStarters();
     this.log.appendChild(this.renderer.renderMessage(role, text, images));
+    if (this.starters) this.log.appendChild(this.starters);
     this.log.scrollTop = this.log.scrollHeight;
   }
 
@@ -436,6 +565,7 @@ export class ChatPanel {
   // A blocked visitor can no longer type. Pass true to lock for good.
   setBlocked(blocked: boolean): void {
     this.blocked = blocked;
+    if (blocked) this.dropStarters();
     this.applyInputState();
   }
 
@@ -451,6 +581,7 @@ export class ChatPanel {
     this.counter.hidden = length < max * COUNTER_FROM;
     this.counter.textContent = `${length} / ${max}`;
     this.counter.classList.toggle("scb-over", over);
+    for (const chip of this.starters?.querySelectorAll("button") ?? []) chip.disabled = this.blocked || this.busy;
     this.fitInput();
   }
 
@@ -507,6 +638,7 @@ export class ChatPanel {
 
   destroy(): void {
     this.stopLeaving();
+    this.hideTeaser(false);
     this.doc.removeEventListener("keydown", this.onKeydown);
     this.schemeQuery?.removeEventListener("change", this.onSchemeChange);
     this.host.replaceChildren();

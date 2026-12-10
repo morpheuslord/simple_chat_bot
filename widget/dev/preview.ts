@@ -12,11 +12,15 @@ import { ChatPanel, type PanelMode } from "../src/widget/ChatPanel";
 import { HostBridge } from "../src/widget/HostBridge";
 import { SessionManager } from "../src/widget/SessionManager";
 import { TurnstileGate } from "../src/widget/TurnstileGate";
-import type { ReplyImage, ScbConfig, Theme } from "../src/widget/types";
+import type { BotLook, FontPreset, ReplyImage, ScbConfig, Theme } from "../src/widget/types";
 
 // The loader only trusts messages from this origin; the preview fakes them.
 const CHAT_ORIGIN = "https://chat.preview.invalid";
 const ACCENTS = ["#2563eb", "#0f766e", "#7c3aed", "#e11d48", "#f59e0b", "#111827"];
+
+type Shape = NonNullable<BotLook["shape"]>;
+type LauncherShape = NonNullable<NonNullable<BotLook["launcher"]>["shape"]>;
+type HeaderStyle = NonNullable<NonNullable<BotLook["header"]>["style"]>;
 
 interface Settings {
   theme: Theme;
@@ -24,7 +28,29 @@ interface Settings {
   accent: string;
   host: "light" | "dark";
   side: "left" | "right";
+  font: FontPreset;
+  launcher: LauncherShape;
+  header: HeaderStyle;
+  messages: NonNullable<Shape["message_style"]>;
+  density: NonNullable<Shape["density"]>;
+  shadow: NonNullable<Shape["shadow"]>;
+  // "empty" starts closed with no history, to show the teaser and starter questions.
+  chat: "sample" | "empty";
 }
+
+const CHOICES = {
+  theme: ["light", "dark", "auto"],
+  mode: ["bubble", "panel"],
+  side: ["right", "left"],
+  host: ["light", "dark"],
+  font: ["system", "humanist", "geometric", "serif", "mono", "rounded"],
+  launcher: ["circle", "rounded-square", "pill"],
+  header: ["gradient", "solid", "minimal"],
+  messages: ["bubbles", "flat"],
+  density: ["comfortable", "compact"],
+  shadow: ["soft", "none", "strong"],
+  chat: ["sample", "empty"],
+} as const satisfies Record<Exclude<keyof Settings, "accent">, readonly string[]>;
 
 const PORT_DIAGRAM = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300">
 <rect width="400" height="300" fill="#eef2f7"/>
@@ -99,11 +125,18 @@ class PreviewStage {
     const pick = <T extends string>(key: string, allowed: readonly T[], fallback: T): T =>
       allowed.find((v) => v === params.get(key)) ?? fallback;
     this.settings = {
-      theme: pick("theme", ["light", "dark", "auto"] as const, "light"),
-      mode: pick("mode", ["bubble", "panel"] as const, "bubble"),
+      theme: pick("theme", CHOICES.theme, "light"),
+      mode: pick("mode", CHOICES.mode, "bubble"),
       accent: pick("accent", ACCENTS, ACCENTS[0] ?? "#2563eb"),
-      host: pick("host", ["light", "dark"] as const, "light"),
-      side: pick("side", ["right", "left"] as const, "right"),
+      host: pick("host", CHOICES.host, "light"),
+      side: pick("side", CHOICES.side, "right"),
+      font: pick("font", CHOICES.font, "system"),
+      launcher: pick("launcher", CHOICES.launcher, "circle"),
+      header: pick("header", CHOICES.header, "gradient"),
+      messages: pick("messages", CHOICES.messages, "bubbles"),
+      density: pick("density", CHOICES.density, "comfortable"),
+      shadow: pick("shadow", CHOICES.shadow, "soft"),
+      chat: pick("chat", CHOICES.chat, "sample"),
     };
     const blob = new Blob([PORT_DIAGRAM], { type: "image/svg+xml" });
     this.image = { url: URL.createObjectURL(blob), caption: "FL-400 front panel and port layout" };
@@ -153,11 +186,18 @@ class PreviewStage {
       return box;
     };
     this.controls.replaceChildren(
-      group("Theme", "theme", ["light", "dark", "auto"]),
-      group("Mode", "mode", ["bubble", "panel"]),
-      group("Side", "side", ["right", "left"]),
-      group("Host page", "host", ["light", "dark"]),
+      group("Theme", "theme", CHOICES.theme),
+      group("Mode", "mode", CHOICES.mode),
+      group("Side", "side", CHOICES.side),
+      group("Host page", "host", CHOICES.host),
       group("Accent", "accent", ACCENTS, true),
+      group("Font", "font", CHOICES.font),
+      group("Launcher", "launcher", CHOICES.launcher),
+      group("Header", "header", CHOICES.header),
+      group("Messages", "messages", CHOICES.messages),
+      group("Density", "density", CHOICES.density),
+      group("Shadow", "shadow", CHOICES.shadow),
+      group("Conversation", "chat", CHOICES.chat),
     );
   }
 
@@ -186,7 +226,8 @@ class PreviewStage {
 
   // The real loader builds and sizes the bubble frame.
   private startLoader(): HTMLIFrameElement {
-    this.loader = new Loader({ botId: "preview", chatOrigin: CHAT_ORIGIN, position: this.settings.side });
+    // No fixed position: the loader follows the side the widget reports.
+    this.loader = new Loader({ botId: "preview", chatOrigin: CHAT_ORIGIN, position: null });
     const frame = this.loader.start();
     if (!frame) throw new Error("loader did not start");
     frame.removeAttribute("loading");
@@ -205,6 +246,16 @@ class PreviewStage {
         bubble_position: this.settings.side,
         placeholder: "Ask about gateways, protocols or deployment",
         colors: { accent: this.settings.accent, background: "#FFFFFF", text: "#111827" },
+        typography: { font: this.settings.font },
+        shape: { message_style: this.settings.messages, density: this.settings.density, shadow: this.settings.shadow },
+        header: { style: this.settings.header, subtitle: "Usually replies in seconds" },
+        launcher: {
+          shape: this.settings.launcher,
+          label: "Ask Fieldline",
+          teaser: "Sizing a gateway? I can help you pick one.",
+          teaser_delay_s: 2,
+        },
+        starter_questions: ["Which protocols are supported?", "Show me the FL-400 ports", "How long is the buffer?"],
       },
       messages: {
         greeting: "Hi! I can answer questions about Fieldline gateways, protocols and deployment.",
@@ -229,13 +280,10 @@ class PreviewStage {
       this.bridge(frame),
     );
     const host = doc.body.appendChild(doc.createElement("div"));
-    this.panel = new ChatPanel(host, config, this.settings.mode, {
-      onSend: (text) => void controller.handleSend(text),
-      onOpen: () => controller.handleOpen(),
-      onClose: () => controller.handleClose(),
-    });
+    this.panel = new ChatPanel(host, config, this.settings.mode, controller.panelEvents());
     controller.bind(this.panel);
     controller.start();
+    if (this.settings.chat === "empty") return;
     this.panel.addMessage("user", "Which industrial protocols does the FL-400 support?");
     this.panel.addMessage(
       "bot",
@@ -274,7 +322,7 @@ const PAGE_CSS = `
 body { margin: 0; min-height: 100vh; background: var(--pv-bg); color: var(--pv-text); font: 15px/1.5 system-ui, sans-serif; }
 .pv-main { max-width: 960px; margin: 0 auto; padding: 24px 20px 140px; }
 .pv-controls { display: flex; flex-wrap: wrap; gap: 10px 22px; padding: 12px 14px; border: 1px solid var(--pv-line); border-radius: 12px; background: var(--pv-card); }
-.pv-group { display: flex; align-items: center; gap: 6px; }
+.pv-group { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .pv-label { font-size: 12px; color: var(--pv-muted); margin-right: 2px; }
 .pv-chip { font: inherit; font-size: 13px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--pv-line); background: transparent; color: inherit; cursor: pointer; }
 .pv-chip[aria-pressed="true"] { background: var(--pv-text); color: var(--pv-bg); border-color: var(--pv-text); }

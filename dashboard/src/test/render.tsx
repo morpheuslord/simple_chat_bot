@@ -5,7 +5,7 @@ import { MemoryRouter } from "react-router-dom";
 import { vi } from "vitest";
 import { AdminApi } from "../api/admin";
 import { ApiClient } from "../api/client";
-import { AppProviders, type Services } from "../app/context";
+import { AppProviders, SessionSignal, type Services } from "../app/context";
 
 export type Route = (method: string, path: string, body: unknown) => Response | undefined;
 
@@ -23,9 +23,9 @@ export function renderWithApi(ui: ReactElement, route: Route, path = "/") {
     calls.push({ method, path: url, body, headers: (init?.headers ?? {}) as Record<string, string> });
     return route(method, url.split("?")[0]!, body) ?? json(404, { error: { code: "not_found", message: "no" }, request_id: "t" });
   });
-  let fire: () => void = () => undefined;
-  const client = new ApiClient({ fetchImpl: fetchImpl as unknown as typeof fetch, onUnauthorized: () => fire(), cookieSource: () => "" });
-  const services = { api: new AdminApi(client), signal: { fire: () => fire(), listen: (fn: (() => void) | null) => { fire = fn ?? (() => undefined); } } } as unknown as Services;
+  const signal = new SessionSignal();
+  const client = new ApiClient({ fetchImpl: fetchImpl as unknown as typeof fetch, onUnauthorized: () => signal.fire("ended"), onForbidden: (e) => signal.fire("forbidden", e), cookieSource: () => "" });
+  const services: Services = { api: new AdminApi(client), signal };
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const result = render(
     <QueryClientProvider client={queryClient}>

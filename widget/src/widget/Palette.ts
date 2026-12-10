@@ -92,6 +92,18 @@ export interface LookColors {
   accent?: Color | null;
   background?: Color | null;
   text?: Color | null;
+  // Optional overrides; derived from the three above when missing.
+  userBubble?: Color | null;
+  botBubble?: Color | null;
+  headerBackground?: Color | null;
+}
+
+// The header's two gradient stops and the text drawn over them.
+interface HeaderShades {
+  top: Color;
+  bottom: Color;
+  text: Color;
+  muted: Color;
 }
 
 // Turns the bot's accent/background/text into the full set of CSS custom
@@ -137,10 +149,11 @@ export class Palette {
     const surface = picked && this.fits(picked) ? picked : dark ? base.surface.mix(accent, 0.05) : base.surface;
     const owned = this.colors.text;
     const text = Palette.ensure(owned && owned.contrast(surface) >= AA_TEXT ? owned : base.text, surface);
-    const bot = surface.mix(text, dark ? 0.09 : 0.055);
-    const tint = surface.mix(accent, dark ? 0.16 : 0.085);
+    const bot = this.colors.botBubble ?? surface.mix(text, dark ? 0.09 : 0.055);
+    const user = this.colors.userBubble ?? accent;
     const field = dark ? surface.mix(WHITE, 0.045) : surface;
     const muted = Palette.ensure(text.mix(surface, 0.4), surface);
+    const head = this.header(surface, accent, text, muted);
     const warnBg = surface.mix(base.warn, dark ? 0.14 : 0.08);
     return {
       "--scb-accent": accent.hex,
@@ -152,15 +165,40 @@ export class Palette {
       "--scb-bot": bot.hex,
       "--scb-bot-text": Palette.ensure(text, bot).hex,
       "--scb-link": Palette.ensure(accent, bot).hex,
+      "--scb-link-surface": Palette.ensure(accent, surface).hex,
+      "--scb-user": user.hex,
+      "--scb-user-text": Palette.readableOn(user).hex,
       "--scb-focus": Palette.ensure(accent, surface, AA_UI).hex,
-      "--scb-tint": tint.hex,
-      "--scb-tint-soft": surface.mix(accent, dark ? 0.05 : 0.025).hex,
-      "--scb-head-text": Palette.ensure(text, tint).hex,
-      "--scb-head-muted": Palette.ensure(muted, tint).hex,
+      "--scb-tint": head.top.hex,
+      "--scb-tint-soft": head.bottom.hex,
+      "--scb-head-text": head.text.hex,
+      "--scb-head-muted": head.muted.hex,
       "--scb-field": field.hex,
       "--scb-placeholder": Palette.ensure(muted, field).hex,
       "--scb-warn": Palette.ensure(base.warn, warnBg).hex,
       "--scb-warn-bg": warnBg.hex,
     };
+  }
+
+  // Without an owner's header colour the header is a light wash of the accent.
+  // With one, the second gradient stop moves away from the text colour, so
+  // text that reads on the first stop reads on the whole gradient too.
+  private header(surface: Color, accent: Color, text: Color, muted: Color): HeaderShades {
+    const dark = this.scheme === "dark";
+    const custom = this.colors.headerBackground;
+    if (!custom) {
+      const tint = surface.mix(accent, dark ? 0.16 : 0.085);
+      return {
+        top: tint,
+        bottom: surface.mix(accent, dark ? 0.05 : 0.025),
+        text: Palette.ensure(text, tint),
+        muted: Palette.ensure(muted, tint),
+      };
+    }
+    const ink = Palette.ensure(text, custom);
+    const bottom = custom.mix(ink.luminance > custom.luminance ? BLACK : WHITE, 0.12);
+    const soft = Palette.ensure(ink.mix(custom, 0.3), custom);
+    const fits = soft.contrast(custom) >= AA_TEXT && soft.contrast(bottom) >= AA_TEXT;
+    return { top: custom, bottom, text: ink, muted: fits ? soft : ink };
   }
 }

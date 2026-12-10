@@ -35,6 +35,7 @@ from sqlalchemy.dialects.postgresql import ARRAY, CIDR, INET, JSONB, TSVECTOR, U
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from scb_core.db.enums import (
+    AdminRole,
     BanKind,
     BanScope,
     ItemState,
@@ -122,6 +123,12 @@ class Admin(UuidKey, Base):
     password_hash: Mapped[str] = mapped_column(Text)
     totp_secret: Mapped[bytes | None] = mapped_column(LargeBinary)
     is_active: Mapped[bool] = mapped_column(Boolean, server_default=text("true"), default=True)
+    # New rows default to the smallest preset; the app always sets the role it means.
+    role: Mapped[AdminRole] = mapped_column(
+        Columns.choice(AdminRole), server_default=text("'viewer'"), default=AdminRole.VIEWER
+    )
+    # {area: level}, only read for the `custom` role.
+    permissions: Mapped[dict[str, Any]] = Columns.json_object()
 
 
 class AdminSession(UuidKey, Base):

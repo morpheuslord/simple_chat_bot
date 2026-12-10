@@ -1,9 +1,16 @@
 import type { ChatApi } from "./ChatApi";
-import type { ChatPanel } from "./ChatPanel";
+import type { ChatPanel, PanelEvents } from "./ChatPanel";
 import type { HostBridge } from "./HostBridge";
 import type { SessionManager } from "./SessionManager";
 import type { TurnstileGate } from "./TurnstileGate";
-import { ApiError, type ChatResponse, type ReplyImage, type ScbConfig, type TranscriptEntry } from "./types";
+import {
+  ApiError,
+  type ChatResponse,
+  type FrameLayout,
+  type ReplyImage,
+  type ScbConfig,
+  type TranscriptEntry,
+} from "./types";
 
 const DEFAULT_WAIT_S = 30;
 const MAX_WAIT_S = 300;
@@ -59,6 +66,17 @@ export class ChatController {
     this.panel = panel;
   }
 
+  // The panel's callbacks, wired to this controller.
+  panelEvents(): PanelEvents {
+    return {
+      onSend: (text) => void this.handleSend(text),
+      onOpen: () => this.handleOpen(),
+      onClose: () => this.handleClose(),
+      onLayout: (frame) => this.handleLayout(frame),
+      onTeaserDismiss: () => this.handleTeaserDismiss(),
+    };
+  }
+
   private get view(): ChatPanel {
     if (!this.panel) throw new Error("panel not bound");
     return this.panel;
@@ -66,7 +84,8 @@ export class ChatController {
 
   // Shows the greeting and earlier messages; verifies at once if already open.
   // After a self-reload it reopens the chat and sends the message that was
-  // waiting when the old page went away.
+  // waiting when the old page went away. A visitor who has not asked
+  // anything yet gets the starter questions, and the teaser if it is due.
   start(): void {
     const greeting = this.config.messages.greeting;
     if (greeting) this.view.addMessage("bot", greeting);
@@ -74,18 +93,31 @@ export class ChatController {
     this.resumed = note !== null;
     this.transcript = this.session.current() || this.resumed ? this.session.loadTranscript() : [];
     for (const entry of this.transcript) this.view.addMessage(entry.role, entry.text, entry.images);
+    const fresh = !this.transcript.some((entry) => entry.role === "user");
+    if (fresh) this.view.offerStarters();
     if (this.resumed) this.view.open();
+    if (fresh && !this.session.teaserSeen()) this.view.scheduleTeaser();
     if (note?.pending) void this.handleSend(note.pending);
     else if (this.view.isOpen()) void this.verifyQuietly();
   }
 
   handleOpen(): void {
+    this.session.markTeaserSeen();
     this.bridge.post("scb:open");
     void this.verifyQuietly();
   }
 
   handleClose(): void {
     this.bridge.post("scb:close");
+  }
+
+  // The bubble frame needs a new size on the host page.
+  handleLayout(frame: FrameLayout): void {
+    this.bridge.post("scb:layout", frame);
+  }
+
+  handleTeaserDismiss(): void {
+    this.session.markTeaserSeen();
   }
 
   toggle(): void {

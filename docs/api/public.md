@@ -52,7 +52,7 @@ Static script, cached for 5 minutes and loadable cross-origin. The host page inc
 <script src="https://CHAT_DOMAIN/loader.js" data-bot="<public_id>" async></script>
 ```
 
-Optional attribute: `data-position="left"` puts the bubble at the bottom left instead of the bottom right. The loader only creates the iframe. The bubble button itself is drawn by the widget inside the iframe.
+Optional attribute: `data-position="left"` or `data-position="right"` pins the chat to that bottom corner. Without it, the frame follows the bot's own `look.bubble_position`, which the widget reports in its `scb:layout` message (see below). Any other value is ignored. The loader only creates and sizes the iframe. The launcher itself is drawn by the widget inside the iframe.
 
 ## `GET /embed/{public_id}[?mode=bubble|panel]`
 
@@ -164,12 +164,29 @@ Returns image bytes when the signature is valid, unexpired, for this image, and 
 
 ## postMessage between loader and iframe
 
-Exact origins only.
+Exact origins only: the loader accepts messages only from the chat origin and only from its own iframe, and the widget posts only to the parent origin it was embedded by.
 
 | From | To | Message |
 |---|---|---|
-| iframe | parent | `{"type":"scb:open"}`, `{"type":"scb:close"}`, `{"type":"scb:resize","height":<int>}` |
-| parent | iframe | `{"type":"scb:toggle"}` (the widget accepts it, the 0.1.0 loader does not send it) |
+| iframe | parent | `{"type":"scb:open"}`, `{"type":"scb:close"}` |
+| iframe | parent | `{"type":"scb:layout","side":"left"\|"right","margin_x":<int>,"margin_y":<int>,"closed_width":<int>,"closed_height":<int>,"open_width":<int>,"open_height":<int>}` |
+| iframe | parent | `{"type":"scb:resize","height":<int>}` (still accepted by the loader; the 0.1.1 widget sends `scb:layout` instead) |
+| parent | iframe | `{"type":"scb:toggle"}` (the widget accepts it, the loader does not send it) |
+
+### `scb:layout`
+
+New in 0.1.1. The widget works out the frame it needs from the bot's look (launcher size and shape, teaser, panel size, distance from the corner, shadow) and sends it whenever that changes, for example when the teaser appears or the pill label is measured. All sizes are CSS pixels, rounded to whole numbers.
+
+| Field | Meaning |
+|---|---|
+| `side` | `left` or `right`, from `look.bubble_position` |
+| `margin_x`, `margin_y` | Distance from the viewport edge to the frame (the look's offset minus the room the widget keeps inside the frame) |
+| `closed_width`, `closed_height` | Frame size while the chat is closed, including the teaser when it shows |
+| `open_width`, `open_height` | Frame size while the chat is open |
+
+The loader ignores a message unless `side` is valid and every number is finite. It then clamps margins to 0..64 and sizes to 40..1200, never makes the frame larger than the viewport minus the margins, and still goes full screen when the chat is open on a viewport 520 px wide or less. A bot with the default look reports 80 x 80 closed and 404 x 680 open with a 12 px margin, the 0.1.0 frame. Until the first `scb:layout` arrives the loader uses those defaults.
+
+The script tag's `data-position` wins over `side`. Without it, the frame follows `side`, so the bot's position set in the dashboard applies without changing the snippet.
 
 ## A complete client in curl
 

@@ -26,7 +26,7 @@ flowchart LR
 ```bash
 docker compose -p scb logs -f api-public
 docker compose -p scb logs --since 1h worker
-docker compose -p scb logs migrate
+docker compose -p scb logs api-admin    # migrations run here before it serves
 ```
 
 Application logs never contain visitor messages, tokens, keys or full request bodies. Messages live only in the `requests` table. Each error response includes a `request_id` you can search for in the [Requests](../dashboard/requests.md) page and in the logs.
@@ -41,7 +41,7 @@ Application logs never contain visitor messages, tokens, keys or full request bo
 | Failed sources, held items | Overview pending | Ingestion problems or review backlog |
 | Worker unhealthy | `docker compose ps` | Heartbeat missing: the worker is down, stuck on a very long job, or cannot reach Redis |
 | Worker memory near the limit | `docker stats` | Large scan. Raise `WORKER_MEMORY` or process fewer files at once |
-| Disk usage growth | host | Request logs, media, Postgres volume |
+| Disk usage growth | host | Request logs, media, the Postgres folder (all under `SCB_DATA_DIR`) |
 
 ## Tracing
 

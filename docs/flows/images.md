@@ -9,7 +9,7 @@ sequenceDiagram
     participant G as Gateway
     participant P as Pipeline
     participant C as SignedTokenCodec
-    participant M as Media volume
+    participant M as Media folder
     W->>G: POST /v1/chat
     G->>P: ChatTurn
     P-->>G: reply with image_ids (linked to cited passages, approved only)

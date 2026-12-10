@@ -6,18 +6,23 @@ from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import Field
+from pydantic import Field, model_validator
+from scb_core.db.enums import AccessLevel, AdminArea, AdminRole
 
 from .common import ApiModel
 
 Email = Annotated[str, Field(min_length=3, max_length=254, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")]
 NewPassword = Annotated[str, Field(min_length=12, max_length=256)]
+# Areas left out of a map mean `none`. Unknown areas or levels are a 422.
+AccessMapIn = dict[AdminArea, AccessLevel]
 
 
 class AdminOut(ApiModel):
     id: UUID
     email: str
     is_active: bool
+    role: AdminRole
+    permissions: dict[AdminArea, AccessLevel]  # effective access, every area listed
     totp_enrolled: bool
     created_at: datetime
 
@@ -56,8 +61,24 @@ class PasswordChange(ApiModel):
 class AdminCreate(ApiModel):
     email: Email
     password: NewPassword
+    role: AdminRole
+    permissions: AccessMapIn | None = None
+
+    @model_validator(mode="after")
+    def _map_only_for_custom(self) -> AdminCreate:
+        if (self.role == AdminRole.CUSTOM) != (self.permissions is not None):
+            raise ValueError("permissions are required for the custom role and only allowed there")
+        return self
 
 
 class AdminUpdate(ApiModel):
     is_active: bool | None = None
     password: NewPassword | None = None
+    role: AdminRole | None = None
+    permissions: AccessMapIn | None = None
+
+    @model_validator(mode="after")
+    def _map_only_for_custom(self) -> AdminUpdate:
+        if self.permissions is not None and self.role not in (None, AdminRole.CUSTOM):
+            raise ValueError("permissions are only allowed with the custom role")
+        return self

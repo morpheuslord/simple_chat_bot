@@ -136,11 +136,7 @@ export function buildHarness(
     { set: (fn) => timers.push(fn) },
     reload,
   );
-  const panel = new ChatPanel(host, config, opts.mode ?? "panel", {
-    onSend: (text) => void controller.handleSend(text),
-    onOpen: () => controller.handleOpen(),
-    onClose: () => controller.handleClose(),
-  });
+  const panel = new ChatPanel(host, config, opts.mode ?? "panel", controller.panelEvents());
   controller.bind(panel);
   controller.start();
   return {
