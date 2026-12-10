@@ -1,4 +1,5 @@
 import { Look } from "./Look";
+import { DiagramRenderer, type DiagramTheme } from "./DiagramRenderer";
 import { MessageRenderer } from "./MessageRenderer";
 import { Color, Palette, type Scheme } from "./Palette";
 import type { FrameLayout, LauncherIcon, ReplyImage, Role, ScbConfig, Theme } from "./types";
@@ -77,6 +78,8 @@ export class ChatPanel {
   private readonly renderer: MessageRenderer;
   private readonly schemeQuery: MediaQueryList | null;
   private readonly look: Look;
+  // The palette's current custom properties, which diagrams are drawn with.
+  private tokens: Record<string, string> = {};
   private lightbox: HTMLElement | null = null;
   private starters: HTMLElement | null = null;
   private teaser: HTMLElement | null = null;
@@ -101,6 +104,7 @@ export class ChatPanel {
       doc.location?.origin ?? "",
       (img) => this.enlarge(img),
       () => this.avatar(false),
+      config.diagrams === false ? null : new DiagramRenderer(doc, () => this.diagramTheme(), (f) => this.diagramDrawn(f)),
     );
     this.opened = mode === "panel";
     this.look = new Look(config.look);
@@ -185,11 +189,36 @@ export class ChatPanel {
       },
       scheme,
     );
-    const values = { ...this.look.vars(), ...palette.tokens() };
+    this.tokens = palette.tokens();
+    const values = { ...this.look.vars(), ...this.tokens };
     for (const [name, value] of Object.entries(values)) this.root.style.setProperty(name, value);
   }
 
   private readonly onSchemeChange = (): void => this.applyLook();
+
+  // Diagrams sit in the bot bubble, so they take its colours. A drawing keeps
+  // the colours it was made with; they all pass contrast on that bubble.
+  private diagramTheme(): DiagramTheme {
+    const t = this.tokens;
+    const flat = this.root.dataset.messages === "flat";
+    const background = (flat ? t["--scb-bg"] : t["--scb-bot"]) ?? "#f1f2f3";
+    const font = this.doc.defaultView?.getComputedStyle(this.root).fontFamily ?? "";
+    return {
+      dark: this.root.dataset.scheme === "dark",
+      background,
+      node: (flat ? t["--scb-bot"] : t["--scb-bg"]) ?? "#ffffff",
+      text: t["--scb-bot-text"] ?? "#111827",
+      border: t["--scb-focus"] ?? "#2563eb",
+      line: t["--scb-muted"] ?? "#5b6170",
+      fontFamily: font || "ui-sans-serif, system-ui, sans-serif",
+    };
+  }
+
+  // A drawing is taller than its text, so keep the newest message in view.
+  private diagramDrawn(figure: HTMLElement): void {
+    const row = figure.closest(".scb-msg");
+    if (row && row === this.log.lastElementChild) this.log.scrollTop = this.log.scrollHeight;
+  }
 
   // Accepts only plain colour values; named colours are resolved by the browser.
   private color(value: unknown): Color | null {

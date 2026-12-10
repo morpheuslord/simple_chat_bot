@@ -120,9 +120,11 @@ class SourceConverter:
             raise UnsupportedFormatError(f"Files of type '{suffix or filename}' are not supported.")
         if not data:
             raise EmptySourceError("The file is empty.")
-        if len(data) > self._limits.max_file_bytes:
-            mb = self._limits.max_file_bytes // (1024 * 1024)
-            raise SourceTooLargeError(f"The file is over the {mb} MB limit.")
+        cap = self._limits.max_file_bytes
+        if len(data) > cap:
+            gb, mb = 1024**3, 1024**2
+            label = f"{cap // gb} GB" if cap >= gb and cap % gb == 0 else f"{cap // mb} MB"
+            raise SourceTooLargeError(f"The file is over the {label} limit.")
         self._check_content(fmt, data)
         return fmt
 

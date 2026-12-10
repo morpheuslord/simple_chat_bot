@@ -18,7 +18,7 @@ Anything that runs in a visitor's browser is public. The visitor can read it, co
 | Site copier | Embed the bot on their own site | `frame-ancestors` CSP, `Sec-Fetch-Dest`, referer check, embed ticket tied to parent origin |
 | Scraper | Download all knowledge, including images | Answers are short, per-session message budget, signed media URLs that expire with the session |
 | Cost attacker | Burn the provider budget | Verification before any model call, per-bot daily cap, per-IP limits, score bans |
-| Admin-surface attacker | Reach the dashboard or admin API from the internet | Admin routes are not mounted in the public process, no tunnel route, private bind, optional Cloudflare Access, TOTP |
+| Admin-surface attacker | Reach the dashboard or admin API from the internet | Admin routes are not mounted in the public process, no tunnel route, private bind, optional Cloudflare Access, TOTP (optional per user unless required; see below) |
 
 ## What we deliberately did not build
 
@@ -79,6 +79,18 @@ flowchart TD
 
 No single layer is trusted. A request that gets through one still meets the next.
 
+## Diagrams in the chat iframe
+
+Answers may carry Mermaid diagrams, and answers are model output that a poisoned document or a clever visitor can steer. So the widget treats a diagram as hostile input:
+
+- **Only when allowed.** The bot's `diagrams` setting reaches the widget in `scb-config`; when off, blocks are shown as text and mermaid is never loaded.
+- **Source checks first.** Before mermaid sees anything, the widget refuses `%%` comments and `%%{init}%%` directives, YAML front matter, `click`/`call`/`link`/`style`/`classDef`/`linkStyle`/`class` statements, HTML tags, URLs of any scheme, `javascript:`/`data:`/`vbscript:`, `href`/`src`, `url(`, `@{...}` shape options (which can name images), icon prefixes, KaTeX `$$` and control characters. Only `flowchart`/`graph`, `sequenceDiagram` and `stateDiagram(-v2)` are drawn, with caps of 2000 characters, 40 lines and 40 edges, and at most three diagrams per message.
+- **Strict mermaid.** `securityLevel: "strict"`, `htmlLabels: false` (labels are SVG text, never HTML), `suppressErrorRendering`, `maxTextSize`/`maxEdges` limits, and every config key locked through `secure`. Each drawing has a 6 second timeout.
+- **The SVG is rebuilt, not inserted.** Mermaid's markup is parsed as inert XML (`DOMParser`, no DTDs) and copied node by node into the page: only plain drawing elements (`svg`, `g`, `path`, `rect`, `text`, `marker` and similar) and presentation attributes survive. Scripts, `foreignObject`, `a`, `image`, `use`, animation elements, event handlers, `href`s and any `url()` that is not a local `#id` are dropped. `innerHTML` is never used.
+- **No CSP loosening.** The embed page CSP is unchanged: no `'unsafe-inline'`, no `'unsafe-eval'`. Mermaid's `<style>` is not inserted; its rules go through a constructed stylesheet (CSSOM, which CSP does not govern), keeping only rules scoped to that drawing's own `#id` and free of external `url()`. Inline `style` attributes are applied through the CSSOM after the same checks. While mermaid measures labels off-screen, the browser blocks the inline styles it adds there and logs CSP notices in the console; that is expected and harmless.
+- **Same-origin code only.** Mermaid ships inside the widget build as hash-named chunks served from `/static/widget/`, loaded on the first diagram, so `script-src 'self'` already covers it. No CDN.
+- **Fallback is text.** Any refusal, parse error, timeout, load failure or odd SVG leaves the source on screen as an escaped code block. Each drawing also has a "View as text" disclosure and an `aria-label` listing its labels.
+
 ## Anti-goals
 
 These would count as a failure even if everything else worked:
@@ -98,3 +110,15 @@ These would count as a failure even if everything else worked:
     - Shared addresses (office NAT, mobile carrier NAT) share one score. Automatic bans therefore never become permanent without an admin confirming.
     - The bot is only as safe as the knowledge you give it. Review held items. Do not upload documents you would not publish.
     - Screening catches patterns, not meaning. A human review of images and flagged chunks is the real control.
+
+## Optional two-factor on the dashboard
+
+Two-factor sign-in is optional by default: a user without it can skip enrolling at login. That is a real trade-off. Without two-factor, a leaked, reused or guessed password is enough to get into the dashboard with all of that user's access. The login throttle slows guessing but does not help against a password that is already known.
+
+What limits the damage:
+
+- Anyone who has enrolled is always asked for the code; skipping is checked on the server at the moment of the skip and is never possible once enrolled.
+- Managers can require two-factor per user, and **Require two-factor for every user** under Settings requires it for everyone and signs out everyone who has not enrolled.
+- Turning two-factor off yourself needs a current code and is refused while it is required for you.
+
+Recommendation: keep the dashboard on the LAN or behind Cloudflare Access, and switch on **Require two-factor for every user** whenever the dashboard is reachable from beyond the LAN.

@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from scb_core.bots import BotView
 from scb_core.knowledge.embedding import KnowledgeEmbedder
+from scb_core.pipeline.diagrams import AnswerPart, DiagramText
 from scb_core.pipeline.models import GroundingReport, Passage, SentenceCheck
 from scb_core.screening import SensitivityScanner
 
@@ -28,12 +29,47 @@ class GroundingPolicy(BaseModel):
 
 
 class SentenceSplitter:
-    """Splits answer text into sentences, keeping list items separate."""
+    """Splits answer text into sentences, keeping list items separate.
+
+    A ```mermaid block is one unit: it is checked by its labels, and kept or
+    dropped whole, with its source untouched.
+    """
 
     _BOUNDARY = re.compile(r"(?<=[.!?\u3002\uff01\uff1f])\s+|\n+")
 
+    def __init__(self, diagrams: DiagramText | None = None) -> None:
+        self._diagrams = diagrams or DiagramText()
+
     def split(self, text: str) -> list[str]:
-        return [s.strip() for s in self._BOUNDARY.split(text) if s and s.strip()]
+        """The text each unit is checked by (a diagram's labels, for a diagram)."""
+        return [
+            self._diagrams.labels(part.text) if part.diagram else part.text
+            for part in self.parts(text)
+        ]
+
+    def parts(self, text: str) -> list[AnswerPart]:
+        """Sentences and whole diagram blocks, in answer order."""
+        parts: list[AnswerPart] = []
+        for part in self._diagrams.parts(text):
+            if part.diagram:
+                parts.append(part)
+            else:
+                parts += [
+                    AnswerPart(s.strip())
+                    for s in self._BOUNDARY.split(part.text)
+                    if s and s.strip()
+                ]
+        return parts
+
+    def join(self, parts: list[AnswerPart]) -> str:
+        """Puts kept parts back together; diagrams keep their own lines."""
+        out = ""
+        for part in parts:
+            if part.diagram:
+                out = f"{out}\n{part.text}\n" if out else f"{part.text}\n"
+            else:
+                out = f"{out} {part.text}" if out and not out.endswith("\n") else out + part.text
+        return out.strip()
 
 
 class FactExtractor:
@@ -126,10 +162,16 @@ class GroundingCheck:
     def sentences(self, answer: str) -> list[str]:
         return self._splitter.split(answer)
 
+    def without(self, answer: str, dropped: set[int]) -> str:
+        """The answer minus the numbered sentences (or whole diagrams) in `dropped`."""
+        parts = self._splitter.parts(answer)
+        return self._splitter.join([p for i, p in enumerate(parts) if i not in dropped])
+
     async def check(
         self, answer: str, language: str, cited: list[Passage], bot: BotView
     ) -> GroundingReport:
         sentences = self.sentences(answer)
+        diagrams = {i for i, part in enumerate(self._splitter.parts(answer)) if part.diagram}
         screen = self._scanner.scan(answer, bot.config.restricted_patterns)
         non_english = self._non_english(answer, language)
         haystack = self._facts.canonical(
@@ -159,6 +201,7 @@ class GroundingCheck:
                     skipped=skipped,
                     missing_facts=missing,
                     supported=not missing,
+                    diagram=index in diagrams,
                 )
             )
             if not skipped and not non_english:

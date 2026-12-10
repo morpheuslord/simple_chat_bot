@@ -137,6 +137,7 @@ describe("SettingsForm", () => {
     gateway_policy: { score_half_life_minutes: 60, warn_at: 10, throttle_at: 20, ban_at: 35, throttle_seconds: 30, ban_escalation_hours: [1, 24, 168], permanent_flag_after: 3, permanent_flag_window_days: 30 },
     answer_mode: "single_pass" as const,
     test_spend_cap_usd: "1.00",
+    require_totp: false,
     defaults: { limits: { max_message_chars: 500, messages_per_session: 10, bot_messages_per_minute: 60, daily_spend_cap_usd: "2.00", history_turns: 4, max_output_tokens: 400, answer_timeout_s: 15 } },
     environment: { chat_domain: "c", retention_days: 30, turnstile_site_key: "k", turnstile_secret_set: true, master_key_set: true, cloudflare_access_enabled: false },
   };
@@ -144,6 +145,12 @@ describe("SettingsForm", () => {
     const d = SettingsForm.fromSettings(settings);
     expect(SettingsForm.validate(d)).toEqual({});
     expect(SettingsForm.toPatch(d, settings).gateway_policy.ban_escalation_hours).toEqual([1, 24, 168]);
+  });
+  it("carries the two-factor switch both ways", () => {
+    const d = SettingsForm.fromSettings(settings);
+    expect(d.requireTotp).toBe(false);
+    expect(SettingsForm.toPatch({ ...d, requireTotp: true }, settings).require_totp).toBe(true);
+    expect(SettingsForm.fromSettings({ ...settings, require_totp: true }).requireTotp).toBe(true);
   });
   it("rejects absurd thresholds, escalation lists and caps", () => {
     const d = SettingsForm.fromSettings(settings);

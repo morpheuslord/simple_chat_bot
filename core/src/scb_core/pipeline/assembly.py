@@ -9,9 +9,11 @@ from scb_core.knowledge.embedding import KnowledgeEmbedder
 from scb_core.knowledge.images import KnowledgeImageStore
 from scb_core.knowledge.retrieval import KnowledgeRetriever
 from scb_core.llm.factory import ModelFactory
+from scb_core.llm.price_updates import PriceCatalogStore
 from scb_core.llm.prices import PriceBook, PriceTable
 from scb_core.llm.providers import ProviderCredentialSealer, ProviderStore
 from scb_core.llm.usage import StageUsageWriter, UsageRecorder
+from scb_core.pipeline.cache import AnswerCache
 from scb_core.pipeline.grounding import GroundingCheck
 from scb_core.pipeline.guard import InputGuard
 from scb_core.pipeline.judge import JudgeAgent
@@ -48,6 +50,7 @@ class AnswerPipelineAssembly:
         scanner: SensitivityScanner | None = None,
         factory: ModelFactory | None = None,
         pipeline_settings: PipelineSettings | None = None,
+        price_catalogs: PriceCatalogStore | None = None,
     ) -> None:
         self._settings = settings
         self._database = database
@@ -58,8 +61,10 @@ class AnswerPipelineAssembly:
         self.scanner = scanner or SensitivityScanner()
         self.factory = factory or ModelFactory(ProviderStore(database, self.sealer))
         self.retriever = KnowledgeRetriever(database, self.embedder)
-        self.prices = PriceTable(database, clock)
+        self.price_catalogs = price_catalogs or PriceCatalogStore(database)
+        self.prices = PriceTable(database, clock, catalogs=self.price_catalogs)
         self.spend = DailySpendLedger(store, database, clock)
+        self.cache = AnswerCache(store, clock, settings.retention_days)
 
     def pipeline(self) -> AnswerPipeline:
         recorder = UsageRecorder(PriceBook())
@@ -75,6 +80,7 @@ class AnswerPipelineAssembly:
             spend=self.spend,
             settings=self._pipeline_settings,
             prices=self.prices,
+            cache=self.cache,
         )
 
     def images(self) -> KnowledgeImageStore:

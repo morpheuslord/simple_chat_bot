@@ -31,15 +31,32 @@ Each stage row is built from the messages the run captured, not only from the fi
 
 For every response the recorder looks for a price in this order:
 
-1. A row in `model_prices` for the provider kind and exact model name.
-2. The built-in catalog, `genai-prices`, which is the same data Pydantic AI uses for `RunUsage.cost`. Local and custom kinds (`ollama`, `openai_compatible`) have no catalog entry. Tiered catalog prices use their base tier.
-3. The cost Pydantic AI reports for the response, if it has one.
+1. A `manual` row in `model_prices` for the provider kind and exact model name (an override someone typed in).
+2. The price catalog, `genai-prices`, which is the same data Pydantic AI uses for `RunUsage.cost`. It uses genai-prices' own model matching, so dated names such as `gpt-4o-2024-08-06` find their price. Local and custom kinds (`ollama`, `openai_compatible`) have no catalog entry. Tiered catalog prices use their base tier.
+3. A `default` row for a model the catalog no longer lists (the last price it had).
+4. The cost Pydantic AI reports for the response, if it has one.
+
+The spend caps, the cost pages, the *unpriced models* list and the calculator all use this same lookup.
+
+## Automatic updates
+
+The catalog keeps itself current, so a new model has a price without anyone typing it in:
+
+- The worker downloads the latest genai-prices list from `https://genai-prices.pydantic.dev/v1/prices` (the address the genai-prices package itself updates from) shortly after it starts and then once a day. "Refresh now" on the dashboard does the same from `api-admin`.
+- The download is untrusted input. It must arrive over https with HTTP 200 (no redirects) within 30 seconds and at most 8 MB. It is parsed as plain JSON (never executed) and checked with genai-prices' own schema. It is refused if any price is negative, not a number or above 10,000 USD per million tokens, if a model-name pattern could hang the matcher, if it lost a provider kind we price, or if it has fewer than half the models of the current list.
+- A refused or failed download never replaces anything: the last good list stays in use and the reason is shown on the dashboard.
+- A good list is stored in the `settings` table (keys `price_catalog` and `price_catalog_status`), so every process (`api-public`, `api-admin`, the worker) prices with it within a minute. Until the first download succeeds, the data bundled with the installed genai-prices package is used.
+- After a new list is stored, existing `default` rows are refreshed in place. `manual` rows are never changed.
+
+Turn this off with **Update prices automatically every day** on the pricing tab, or `PATCH /settings {"auto_price_updates": false}`, for an install without internet. The bundled (or last downloaded) list then stays in use.
 
 If none of these knows the model, the stage costs **0** and its row is marked as unpriced.
 
 ## Defaults and overrides
 
-**Import defaults** copies every catalog price (`genai-prices`, for each supported provider kind) into the table as `default` rows. It adds new models, refreshes existing `default` rows and **never touches `manual` rows**. The result says how many rows were added, updated and kept. A catalog entry with no cache price is stored with 0, which means "not set". Catalog-priced models are costed correctly at run time even without a row. Prices move, so compare numbers with the provider's price page.
+**Revert to auto** turns a `manual` row back into the catalog price (a `default` row). It is refused when the catalog does not know the model, since the model would then have no price.
+
+**Import all catalog prices** copies every catalog price (`genai-prices`, for each supported provider kind) into the table as `default` rows. It adds new models, refreshes existing `default` rows and **never touches `manual` rows**. The result says how many rows were added, updated and kept. A catalog entry with no cache price is stored with 0, which means "not set". Catalog-priced models are costed correctly at run time even without a row. Prices move, so compare numbers with the provider's price page.
 
 ## Unpriced models
 

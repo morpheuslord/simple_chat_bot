@@ -14,7 +14,7 @@ flowchart LR
 
 Add:
 
-- **Files**: drag and drop up to 10 files at once (each up to 25 MB). Each upload is kept as a `source_file` media row of the bot and handed to the worker.
+- **Files**: drag and drop up to 10 files at once, each up to 1 GB. The dashboard sends them one at a time and shows which file is uploading; if one is refused, the files before it are already queued. Each upload is kept as a `source_file` media row of the bot and handed to the worker.
 - **URL**: a single page.
 - **Crawl**: from a start URL.
 

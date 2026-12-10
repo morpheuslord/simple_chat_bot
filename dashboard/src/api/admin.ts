@@ -16,6 +16,15 @@ export class AdminApi {
     return res;
   };
   totpSetup = () => this.client.post<T.TotpSetup>("/auth/totp/setup", undefined, { skipAuthRedirect: true });
+  skipTotp = async () => {
+    const res = await this.client.post<T.SessionResponse>("/auth/totp/skip", undefined, { skipAuthRedirect: true });
+    this.client.setCsrfToken(res.csrf_token);
+    return res;
+  };
+  // Two-factor for the signed-in user. A wrong code is a 401 that does not end the session.
+  startEnrolment = () => this.client.post<T.TotpSetup>("/auth/totp/enrol");
+  confirmEnrolment = (code: string) => this.client.post<T.SessionResponse>("/auth/totp/enrol/confirm", { code }, { skipAuthRedirect: true });
+  disableTotp = (code: string) => this.client.post<T.SessionResponse>("/auth/totp/disable", { code }, { skipAuthRedirect: true });
   me = async () => {
     const res = await this.client.get<T.SessionResponse>("/auth/me", { skipAuthRedirect: true });
     this.client.setCsrfToken(res.csrf_token);
@@ -32,6 +41,8 @@ export class AdminApi {
   updateBot = (id: string, body: { name?: string; enabled?: boolean; allowed_origins?: string[]; config?: Partial<T.BotConfig> }) =>
     this.client.patch<T.Bot>(`/bots/${id}`, body);
   botEmbed = (id: string) => this.client.get<T.BotEmbed>(`/bots/${id}/embed`);
+  botCache = (id: string) => this.client.get<T.BotCacheStats>(`/bots/${id}/cache`);
+  clearBotCache = (id: string) => this.client.post<T.BotCacheStats>(`/bots/${id}/cache/clear`);
   uploadBotMedia = (id: string, kind: "logo" | "bubble_icon", file: File) => {
     const form = new FormData();
     form.set("kind", kind);
@@ -42,10 +53,19 @@ export class AdminApi {
 
   // Knowledge
   sources = (botId: string, query: Query = {}) => this.client.get<T.Page<T.Source>>(`/bots/${botId}/sources`, { query });
-  uploadFiles = (botId: string, files: File[]) => {
-    const form = new FormData();
-    files.forEach((f) => form.append("files", f));
-    return this.client.post<{ items: T.Source[] }>(`/bots/${botId}/sources/files`, undefined, { form });
+  /** One request per file, in order: each request may carry up to 1 GB, so a
+   *  batch of big files would not fit in one. Stops at the first refusal; files
+   *  sent before it are already queued. */
+  uploadFiles = async (botId: string, files: File[], onFile?: (index: number, file: File) => void) => {
+    const items: T.Source[] = [];
+    for (const [index, file] of files.entries()) {
+      onFile?.(index, file);
+      const form = new FormData();
+      form.append("files", file);
+      const sent = await this.client.post<{ items: T.Source[] }>(`/bots/${botId}/sources/files`, undefined, { form });
+      items.push(...sent.items);
+    }
+    return { items };
   };
   addUrl = (botId: string, body: { url: string; crawl?: { max_depth: number; max_pages: number; use_sitemap: boolean; recrawl_every_hours: number | null } }) =>
     this.client.post<T.Source>(`/bots/${botId}/sources/urls`, body);
@@ -91,10 +111,15 @@ export class AdminApi {
   savePrice = (body: Omit<T.Price, "id" | "source">) => this.client.put<T.Price>("/prices", body);
   deletePrice = (id: string) => this.client.delete<void>(`/prices/${id}`);
   importPrices = () => this.client.post<{ added: number; updated: number; kept_manual: number }>("/prices/import-defaults");
+  revertPrice = (id: string) => this.client.post<T.Price>(`/prices/${id}/revert`);
+  priceCatalog = () => this.client.get<T.PriceCatalog>("/prices/catalog");
+  refreshPriceCatalog = () => this.client.post<T.PriceCatalog>("/prices/catalog/refresh");
+  catalogModels = (query: Query = {}) => this.client.get<T.Page<T.CatalogModel>>("/prices/catalog/models", { query });
+  modelsInUse = () => this.client.get<T.Page<T.ModelInUse>>("/prices/in-use");
 
   // Settings and admins
   settings = () => this.client.get<T.Settings>("/settings");
-  updateSettings = (body: Partial<Pick<T.Settings, "gateway_policy" | "answer_mode" | "test_spend_cap_usd" | "defaults">>) =>
+  updateSettings = (body: Partial<Pick<T.Settings, "gateway_policy" | "answer_mode" | "test_spend_cap_usd" | "defaults" | "auto_price_updates" | "require_totp">>) =>
     this.client.patch<T.Settings>("/settings", body);
   rotateKeys = () => this.client.post<{ rotated_at: string }>("/settings/signing-keys/rotate");
   admins = () => this.client.get<T.Page<T.Admin>>("/admins");

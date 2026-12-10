@@ -49,6 +49,10 @@ flowchart LR
 | `ingest:processing` | sorted set | none | worker | Claimed ids, scored by when the claim expires (visibility timeout 300 s, extended every 60 s while a job runs). |
 | `ingest:attempts` | hash | none | worker | How many times each job was tried and lost or retried. |
 | `ingest:dead` | list | none | worker | Ids given up on after 3 attempts. Their source is marked `failed`. |
+| `cache:{bot_id}:gen` | counter | none | admin API, worker | The bot's answer-cache generation. One `INCR` (knowledge change, bot saved, Clear cache) hides every older entry; they expire on their own. |
+| `cache:{bot_id}:stats` | hash | 400 days | answer pipeline | `hits`, `misses`, `cleared_at` for the dashboard. No message text. |
+| `cache:{bot_id}:{gen}:{fp}:e:{sha256}` | string (JSON) | `ttl_hours`, never past `RETENTION_DAYS` | answer pipeline | One cached answer: the reply as sent, the question text (300 characters at most, shown to admins), its creation time. `fp` fingerprints the bot's name and config. |
+| `cache:{bot_id}:{gen}:{fp}:idx`, `:vec`, `:hits`, `:ver` | sorted set, hash, hash, counter | same | answer pipeline | Entries by creation time (the oldest are evicted past `max_entries`), question vectors, per-entry hits, and a version that tells processes to reload the vectors. |
 | `worker:heartbeat` | string (time) | 60 s | worker | Refreshed every 15 s. `scb-worker healthcheck` looks for it. |
 | `worker:lock:recrawl`, `worker:lock:retention` | string | 90 percent of the task interval | worker | Keeps several workers from running the same scheduled task at once. |
 | `admin:pending:{hash}`, `admin:pending-attempts:{hash}` | string, counter | 5 min | admin API | Password passed, TOTP not yet. |

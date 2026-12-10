@@ -27,6 +27,7 @@ flowchart TD
 | `persona` | string | Who the bot is. Max 2000 characters. |
 | `purpose` | string | What it is for. Max 4000 characters. |
 | `instructions` | string | Extra guidance. Max 8000 characters. |
+| `diagrams` | bool | Default `true`. Answers may include one small Mermaid diagram (flowchart, sequence or state diagram) built only from the knowledge passages, which the chat widget draws. `false` drops the diagram rules from the answer prompt and makes the widget show any ```` ```mermaid ```` block as plain text. Strictly boolean. In the dashboard: Persona & behaviour, "Diagrams in answers". See [Diagrams in answers](../concepts/single-pass-answering.md#diagrams-in-answers). |
 | `restricted_topics` | list of strings | Plain-language topics to deflect. Max 100 items. |
 | `restricted_patterns` | list of strings | Regular expressions (max 200 characters each) to deflect. Screening and the reply check use them. |
 | `extra_injection_patterns` | list of strings | Added to the built-in manipulation rules |
@@ -83,6 +84,19 @@ Every look field has a default, and the defaults draw the widget exactly as it l
 | `answer_timeout_s` | 15 | Per model call (1 to 120 seconds) |
 
 New bots take their limits from the install-wide defaults in **Settings** (`defaults.limits`).
+
+## Answer cache
+
+`cache` lets a repeated first question be answered without calling the model. See [Answer cache](../flows/answer-pipeline.md#answer-cache). In the dashboard: Models & limits, "Answer cache".
+
+| Field | Default | Meaning |
+|---|---|---|
+| `enabled` | `true` | Strictly boolean. Off: the cache is never read or written. |
+| `similarity_threshold` | 0.95 | Cosine similarity a reworded question needs to reuse an answer (0.85 to 0.99). Exact matches after normalising always count. |
+| `ttl_hours` | 168 | How long an entry lives (1 to 720). Never longer than `RETENTION_DAYS`, because entries keep the question text. |
+| `max_entries` | 500 | Entries kept per bot (10 to 1000); the oldest go first. |
+
+Saving the bot, or any knowledge change (ingestion finished, source deleted, review decision), starts a fresh cache. Changing only the `cache` section keeps the entries.
 
 ## Sales
 

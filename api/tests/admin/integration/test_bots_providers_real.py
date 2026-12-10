@@ -384,11 +384,23 @@ class TestPrices:
         assert prices["gpt-y"]["source"] == "default"
 
     async def test_import_from_the_real_price_catalog(self, real: RealHarness) -> None:
-        """Without a stand-in, import-defaults reads genai-prices through PriceBook."""
+        """Without a stand-in, import-defaults reads the bundled genai-prices data
+        (nothing has been downloaded into the catalog store yet)."""
         from scb_api.admin import AdminAppFactory
         from scb_api.admin.runtime import AdminRuntime, Integrations
+        from scb_core.pipeline.assembly import AnswerPipelineAssembly
 
-        integrations = Integrations(assembly=real.integrations.assembly, ingestion_queue=real.queue)
+        shared = real.integrations.assembly
+        assert shared is not None
+        assembly = AnswerPipelineAssembly(
+            real.settings,
+            real.database,
+            real.runtime._redis,
+            real.clock,
+            embedder=shared.embedder,
+            factory=shared.factory,
+        )
+        integrations = Integrations(assembly=assembly, ingestion_queue=real.queue)
         runtime = AdminRuntime(
             real.settings, real.database, real.runtime._redis, real.clock, integrations
         )
@@ -408,6 +420,57 @@ class TestPrices:
         assert kept["source"] == "manual" and kept["input_per_mtok"] == "0.150000"
         claude = (await real.get("/prices?provider_kind=anthropic")).json()["items"]
         assert claude and all(p["source"] == "default" for p in claude)
+
+
+class TestPriceCatalog:
+    """Automatic prices: source labels, revert, suggestions, refresh, models in use."""
+
+    async def test_status_and_offline_refresh_keep_the_catalog(self, admin: RealHarness) -> None:
+        status = (await admin.get("/prices/catalog")).json()
+        assert status["auto_update"] is True and status["models"] == 2
+        assert status["origin"] == "bundled" and status["last_error"] is None
+        refreshed = await admin.post("/prices/catalog/refresh")
+        assert refreshed.status_code == 200
+        out = refreshed.json()
+        assert "ConnectError" in out["last_error"] and out["models"] == 2
+
+    async def test_revert_to_auto(self, admin: RealHarness) -> None:
+        manual = await admin.put("/prices", json={**TestPrices.BODY, "input_per_mtok": "9"})
+        reverted = await admin.post(f"/prices/{manual.json()['id']}/revert")
+        assert reverted.json()["source"] == "default"
+        assert reverted.json()["input_per_mtok"] == "1.000000"
+        unknown = await admin.put("/prices", json={**TestPrices.BODY, "model_name": "zz-local"})
+        assert (await admin.post(f"/prices/{unknown.json()['id']}/revert")).status_code == 409
+        assert (await admin.post(f"/prices/{uuid4()}/revert")).status_code == 404
+
+    async def test_suggestions_come_from_the_catalog(self, admin: RealHarness) -> None:
+        names = (await admin.get("/prices/catalog/models?q=GPT-Y")).json()["items"]
+        assert [n["model_name"] for n in names] == ["gpt-y"]
+        none = (await admin.get("/prices/catalog/models?provider_kind=anthropic")).json()
+        assert none["items"] == []
+
+    async def test_models_in_use_show_auto_manual_and_missing(self, admin: RealHarness) -> None:
+        provider = await make_provider(admin)
+        refs = {
+            "answer": {"provider_id": provider["id"], "model_name": "gpt-x"},
+            "judge": {"provider_id": provider["id"], "model_name": "gpt-mystery"},
+            "fallback": {"provider_id": provider["id"], "model_name": "gpt-y"},
+        }
+        bot = (await admin.post("/bots", json={"name": "Sales"})).json()
+        await admin.patch(f"/bots/{bot['id']}", json={"config": {"models": refs}})
+        await admin.put("/prices", json={**TestPrices.BODY, "model_name": "gpt-y"})
+        rows = {r["model_name"]: r for r in (await admin.get("/prices/in-use")).json()["items"]}
+        assert rows["gpt-x"]["state"] == "auto" and rows["gpt-x"]["input_per_mtok"] == "1"
+        assert rows["gpt-y"]["state"] == "manual" and rows["gpt-y"]["price_id"]
+        assert rows["gpt-mystery"]["state"] == "missing"
+        assert rows["gpt-mystery"]["input_per_mtok"] is None
+        assert rows["gpt-x"]["bots"] == ["Sales"]
+
+    async def test_auto_update_setting_round_trips(self, admin: RealHarness) -> None:
+        assert (await admin.get("/settings")).json()["auto_price_updates"] is True
+        off = await admin.patch("/settings", json={"auto_price_updates": False})
+        assert off.json()["auto_price_updates"] is False
+        assert (await admin.get("/prices/catalog")).json()["auto_update"] is False
 
 
 class TestSettings:

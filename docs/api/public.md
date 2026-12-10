@@ -9,6 +9,7 @@ Served by `api-public` on port 8080, reachable only through the Cloudflare Tunne
 | GET | `/loader.js` | Static loader: creates the chat iframe and resizes it |
 | GET | `/embed/{public_id}` | Embed page (HTML) |
 | GET | `/static/widget/widget.js` and `/static/widget/widget.css` | Widget assets, versioned, immutable cache |
+| GET | `/static/widget/chunk-<hash>.js` | Diagram renderer (mermaid) chunks, loaded by `widget.js` only when a reply holds a diagram; immutable cache |
 | GET | `/media/{public_id}/logo` | Bot logo (public, cached 5 minutes) |
 | GET | `/media/{public_id}/bubble-icon` | Image on the closed chat bubble (public, cached 5 minutes) |
 | GET | `/v1/media/{image_id}?sig=...` | Knowledge image, only with a valid short-lived signature |
@@ -85,9 +86,12 @@ The page carries data for the widget:
     "theme": "auto"
   },
   "messages": { "greeting": "...", "privacy_notice": "..." },
-  "max_message_chars": 500
+  "max_message_chars": 500,
+  "diagrams": true
 }
 ```
+
+The page loads `widget.js` as an ES module (`<script type="module">`), so it can import its diagram chunks from the same folder. The CSP is unchanged by this: `script-src 'self'` covers the chunks and `style-src` stays `'self'` (see [Diagrams in the chat iframe](../concepts/threat-model.md#diagrams-in-the-chat-iframe)).
 
 ## `POST /v1/session/challenge`
 

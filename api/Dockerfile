@@ -26,8 +26,9 @@ COPY worker/pyproject.toml worker/pyproject.toml
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --package scb-api --no-dev --no-editable
 
-# Widget bundle, placed where the next stage copies it into the package.
-COPY --from=widget /build/widget/dist/widget.js /build/widget/dist/widget.css /opt/static/widget/
+# Widget bundle (widget.js, widget.css and the lazily loaded diagram chunks),
+# placed where the next stage copies it into the package.
+COPY --from=widget /build/widget/dist/widget/ /opt/static/widget/
 COPY --from=widget /build/widget/dist/loader.js /opt/static/loader.js
 
 # Embedding model baked in so the runtime stays offline.

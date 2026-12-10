@@ -20,9 +20,11 @@ from scb_api.admin.schemas.providers import (
     ProviderPatch,
     ProviderTestOut,
 )
+from scb_api.admin.security.uploads import ValidatedUpload
 from scb_core.bots import BotConfig
 from scb_core.clock import Clock
 from scb_core.db.enums import AdminRole
+from scb_core.pipeline.cache import CacheStats
 
 
 class FakeClock(Clock):
@@ -113,10 +115,23 @@ class MemoryDirectory:
         return sum(a.is_active for a in self.rows.values())
 
     async def create(
-        self, email: str, password_hash: str, role: AdminRole, permissions: Mapping[str, str]
+        self,
+        email: str,
+        password_hash: str,
+        role: AdminRole,
+        permissions: Mapping[str, str],
+        totp_required: bool = False,
     ) -> AdminRecord:
         rec = AdminRecord(
-            uuid4(), email, password_hash, None, True, self._clock.now(), role, dict(permissions)
+            uuid4(),
+            email,
+            password_hash,
+            None,
+            True,
+            self._clock.now(),
+            role,
+            dict(permissions),
+            totp_required,
         )
         self.rows[rec.id] = rec
         return rec
@@ -138,6 +153,9 @@ class MemoryDirectory:
 
     async def set_totp_secret(self, admin_id: UUID, sealed: bytes | None) -> None:
         self.rows[admin_id].totp_secret_sealed = sealed
+
+    async def set_totp_required(self, admin_id: UUID, required: bool) -> None:
+        self.rows[admin_id].totp_required = required
 
     async def set_active(self, admin_id: UUID, active: bool) -> None:
         row = self.rows[admin_id]
@@ -199,6 +217,17 @@ class FakeBots:
         self.rows: dict[UUID, BotOut] = {}
         self.media: list[tuple[UUID, str, str, bytes]] = []
         self.last_update: dict[str, Any] = {}
+        self.cleared: list[UUID] = []
+        self.cache = CacheStats(
+            enabled=True,
+            entries=3,
+            hits=7,
+            misses=3,
+            hit_rate=0.7,
+            last_cleared_at=None,
+            ttl_hours=168,
+            max_entries=500,
+        )
 
     async def list_bots(self, page: PageParams) -> Page[BotOut]:
         return Page[BotOut](items=list(self.rows.values())[: page.limit])
@@ -240,6 +269,16 @@ class FakeBots:
 
     async def read_media(self, media_id: UUID) -> tuple[bytes, str]:
         raise NotFound()
+
+    async def cache_stats(self, bot_id: UUID) -> CacheStats:
+        await self.get(bot_id)
+        return self.cache
+
+    async def clear_cache(self, bot_id: UUID) -> CacheStats:
+        await self.get(bot_id)
+        self.cleared.append(bot_id)
+        self.cache = self.cache.model_copy(update={"entries": 0, "hits": 0, "misses": 0})
+        return self.cache
 
 
 class FakeProviders:
@@ -305,6 +344,7 @@ class FakeKnowledge:
     def __init__(self, clock: FakeClock) -> None:
         self._clock = clock
         self.files: list[tuple[UUID, str, str, bytes]] = []
+        self.staged: list[ValidatedUpload] = []
 
     def _source(self, bot_id: UUID, kind: str, origin: str, filename: str | None) -> SourceOut:
         from scb_api.admin.schemas.knowledge import SourceCounts
@@ -323,11 +363,13 @@ class FakeKnowledge:
             created_at=self._clock.now(),
         )
 
-    async def add_files(self, bot_id: UUID, files: list[tuple[str, str, bytes]]) -> list[SourceOut]:
+    async def add_files(self, bot_id: UUID, files: list[ValidatedUpload]) -> list[SourceOut]:
         out = []
-        for name, mime, data in files:
-            self.files.append((bot_id, name, mime, data))
-            out.append(self._source(bot_id, "file", f"file:{name}", name))
+        for upload in files:
+            # Read now: the staged file is removed once the request ends.
+            self.files.append((bot_id, upload.filename, upload.mime, await upload.read()))
+            self.staged.append(upload)
+            out.append(self._source(bot_id, "file", f"file:{upload.filename}", upload.filename))
         return out
 
     async def add_url(self, bot_id: UUID, body: UrlSourceCreate) -> SourceOut:

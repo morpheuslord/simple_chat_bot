@@ -40,6 +40,7 @@ class SqlAdminDirectory:
             created_at=row.created_at,
             role=row.role,
             permissions=row.permissions if isinstance(row.permissions, dict) else {},
+            totp_required=bool(row.totp_required),
         )
 
     async def find_by_email(self, email: str) -> AdminRecord | None:
@@ -67,7 +68,12 @@ class SqlAdminDirectory:
             return int(await s.scalar(query) or 0)
 
     async def create(
-        self, email: str, password_hash: str, role: AdminRole, permissions: Mapping[str, str]
+        self,
+        email: str,
+        password_hash: str,
+        role: AdminRole,
+        permissions: Mapping[str, str],
+        totp_required: bool = False,
     ) -> AdminRecord:
         # The id is chosen here so a TOTP seed can be sealed against it later.
         row = Admin(
@@ -76,6 +82,7 @@ class SqlAdminDirectory:
             password_hash=password_hash,
             role=role,
             permissions=dict(permissions),
+            totp_required=totp_required,
         )
         async with self._db.session() as s:
             s.add(row)
@@ -110,6 +117,9 @@ class SqlAdminDirectory:
 
     async def set_totp_secret(self, admin_id: UUID, sealed: bytes | None) -> None:
         await self._set(admin_id, totp_secret=sealed)
+
+    async def set_totp_required(self, admin_id: UUID, required: bool) -> None:
+        await self._set(admin_id, totp_required=required)
 
     async def set_active(self, admin_id: UUID, active: bool) -> None:
         await self._set(admin_id, is_active=active)

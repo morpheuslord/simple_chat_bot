@@ -29,6 +29,31 @@ flowchart TD
     TR --> U
 ```
 
+## Answer cache
+
+A session's **first** message can be answered from Redis instead of the model. The cache sits after every gate: the gateway checks (session, Turnstile, rate limits, bans), the input guard and the spend cap all run first, so a banned, throttled or capped visitor never gets a cached answer. A hit skips only the answer call and the judge; abuse scoring, the request log and usage recording still run.
+
+```mermaid
+flowchart TD
+    G["Gates, input guard, spend cap"] --> F{"First message,<br/>cache on, not a test run?"}
+    F -->|no| RE["Retrieve"]
+    F -->|yes| EX{"Exact match<br/>(normalised question)"}
+    EX -->|hit| HIT["Cached reply, $0 usage row<br/>logged with cache_hit"]
+    EX -->|miss| RE
+    RE --> SEM{"Near-duplicate?<br/>cosine >= threshold,<br/>retrieval's own vector"}
+    SEM -->|hit| HIT
+    SEM -->|miss| CALL["Answer call, grounding, judge"]
+    CALL --> ST{"answered and grounding<br/>passed without the judge?"}
+    ST -->|yes| SAVE["Store for next time"]
+```
+
+- **Exact match** normalises the question (Unicode NFKC, casefold, collapsed whitespace, punctuation trimmed at both ends) and looks it up by SHA-256 before retrieval, so a hit costs no database query.
+- **Near-duplicate** compares the question vector retrieval already computed against at most `max_entries` stored vectors (brute force). Each process keeps a copy of a bot's vectors and reloads it only when that bot's cache changes, so a miss adds about a millisecond.
+- **Stored:** only `answered` replies the grounding check passed by itself, for a first message, exactly as sent (text and images). Never fixed replies, refusals, deflections, `not_in_knowledge`, errors, or anything the judge looked at. Follow-ups are never looked up or stored, because they depend on the conversation.
+- **Invalidation:** every key includes a per-bot generation, bumped when knowledge changes, when the bot is saved and on **Clear cache**, plus a fingerprint of the bot's config, so changes take effect at once. Entries also expire after `ttl_hours` (capped by `RETENTION_DAYS`).
+- **Failures:** a Redis problem is logged and treated as a miss; the model answers as usual.
+- A hit records an `answer` usage row with no model and $0, and the request's `details` get `cache_hit`, `cache_match` (`exact` or `semantic`) and `cache_similarity`. The Requests page shows a "cached" badge. Test runs and the playground never use the cache.
+
 ## Detailed sequence
 
 ```mermaid
@@ -100,6 +125,8 @@ See the table in [Single-pass answering](../concepts/single-pass-answering.md#ro
 ### 6 and 7. Grounding check and judge
 
 See [Grounding check](../concepts/grounding-check.md).
+
+A ```` ```mermaid ```` diagram in the answer is checked as one unit by its labels, and dropped whole if the judge rejects it. See [Diagrams in answers](../concepts/single-pass-answering.md#diagrams-in-answers).
 
 ### 8. Usage recording
 

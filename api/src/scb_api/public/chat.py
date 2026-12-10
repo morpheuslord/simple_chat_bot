@@ -133,7 +133,7 @@ class ChatController:
             label=reply.label.value,
             event=reply.events[0] if reply.events else None,
             score_delta=score_delta,
-            details={"request_id": self._gateway.request_id(request), "seq": seq},
+            details=self._details(request, seq, reply),
         )
         if self._usage is not None:
             await self._usage.save(bot.id, reply.usage, request_id=request_id)
@@ -144,6 +144,17 @@ class ChatController:
             messages_left=progress.messages_left,
             notice="warning" if notice_state is not ScoreState.CLEAR else None,
         )
+
+    def _details(self, request: Request, seq: int, reply: ChatReply) -> dict[str, object]:
+        """Safe request-log details; a cached reply says how it matched."""
+        details: dict[str, object] = {"request_id": self._gateway.request_id(request), "seq": seq}
+        if reply.cache is not None:
+            details.update(
+                cache_hit=True,
+                cache_match=reply.cache.match.value,
+                cache_similarity=reply.cache.similarity,
+            )
+        return details
 
     async def _session_claims(self, request: Request, identity: ClientIdentity) -> SessionKeyClaims:
         header = request.headers.get("authorization")

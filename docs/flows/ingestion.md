@@ -88,11 +88,11 @@ The worker runs with CPU thread and memory limits (`WORKER_THREADS`, `WORKER_CPU
 
 | Limit | Value |
 |---|---|
-| File size | 25 MB |
+| File size | 1 GB (needs `WORKER_MEMORY` comfortably above the file size) |
 | Pages per document | 300 |
 | Time converting one document | 600 s |
 | Time for one whole job | 1,800 s (`WORKER_JOB_TIMEOUT_S`), then the source is `failed` |
-| Office files (DOCX, PPTX, XLSX) | at most 5,000 parts, 250 MB unpacked, and no more than 200 times the packed size |
+| Office files (DOCX, PPTX, XLSX) | at most 5,000 parts, 2 GB unpacked, and no more than 200 times the packed size |
 | Images | at most 60 million pixels, 200 figures per source, figures under 48 px on a side are ignored |
 | Tables (CSV, XLSX) | 200,000 rows, 500 columns, 2,000 characters per cell, at most 50 rows per chunk |
 | Chunk size | 512 tokens |

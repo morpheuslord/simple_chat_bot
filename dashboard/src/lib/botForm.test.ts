@@ -351,3 +351,71 @@ describe("BotForm steps and server errors", () => {
     expect(BotForm.label("limits.max_message_chars")).toBe("Max message chars");
   });
 });
+
+describe("BotForm diagrams switch", () => {
+  it("defaults on for new bots and for bots saved before the switch existed", () => {
+    expect(BotForm.blank().diagrams).toBe(true);
+    const old = structuredClone(sampleBot);
+    delete old.config.diagrams;
+    expect(BotForm.fromBot(old).diagrams).toBe(true);
+  });
+
+  it("round-trips off and on through the patch and the create payloads", () => {
+    const d = draft();
+    d.diagrams = false;
+    expect(BotForm.toPatch(d).config.diagrams).toBe(false);
+    expect(BotForm.toCreate(d).config.diagrams).toBe(false);
+    d.diagrams = true;
+    expect(BotForm.toPatch(d).config.diagrams).toBe(true);
+  });
+
+  it("maps a server error on the switch to the behaviour step", () => {
+    expect(BotForm.stepOf("diagrams")).toBe("behaviour");
+    expect(BotForm.fromApiErrors([{ path: "body.config.diagrams", message: "Input should be a valid boolean" }]).diagrams).toBeDefined();
+  });
+});
+
+describe("BotForm answer cache", () => {
+  it("fills the server defaults for bots saved before the cache existed", () => {
+    const bot = structuredClone(sampleBot) as Bot;
+    delete bot.config.cache;
+    expect(BotForm.fromBot(bot).cache).toEqual({ enabled: true, similarity_threshold: "0.95", ttl_hours: "168", max_entries: "500" });
+    expect(BotForm.blank().cache.enabled).toBe(true);
+  });
+
+  it("sends the settings as numbers and keeps them out of a create payload when untouched", () => {
+    const d = draft();
+    d.cache = { enabled: false, similarity_threshold: "0.9", ttl_hours: "24", max_entries: "100" };
+    expect(BotForm.validate(d)).toEqual({});
+    expect(BotForm.toPatch(d).config.cache).toEqual({ enabled: false, similarity_threshold: 0.9, ttl_hours: 24, max_entries: 100 });
+    const fresh = BotForm.blank();
+    fresh.name = "New";
+    expect(BotForm.toCreate(fresh).config.cache).toBeUndefined();
+  });
+
+  it.each([
+    ["similarity_threshold", ["", "0.84", "1", "0.995", "abc", "NaN", "Infinity", "-0.9"], ["0.85", "0.99", " 0.95 "]],
+    ["ttl_hours", ["", "0", "721", "1.5", "1e9", "-1"], ["1", "720"]],
+    ["max_entries", ["", "9", "1001", "10.5", "lots"], ["10", "1000"]],
+  ] as const)("checks %s against the server's bounds", (key, bad, good) => {
+    for (const value of bad) {
+      const d = draft();
+      d.cache[key] = value;
+      expect(BotForm.validate(d)[`cache.${key}`], value).toBeDefined();
+    }
+    for (const value of good) {
+      const d = draft();
+      d.cache[key] = value;
+      expect(BotForm.validate(d)[`cache.${key}`], value).toBeUndefined();
+    }
+  });
+
+  it("maps server errors to the models step and labels the change for review", () => {
+    const e = BotForm.fromApiErrors([{ path: "body.config.cache.ttl_hours", message: "too big" }]);
+    expect(e).toEqual({ "cache.ttl_hours": "too big" });
+    expect(BotForm.stepOf("cache.ttl_hours")).toBe("models");
+    const base = draft();
+    const changed = { ...base, cache: { ...base.cache, enabled: false } };
+    expect(BotForm.changes(base, changed)).toEqual([expect.objectContaining({ key: "cache.enabled", step: "models", label: "Answer cache" })]);
+  });
+});

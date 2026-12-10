@@ -227,7 +227,7 @@ export function BotEditor({ bot }: { bot: Bot | null }) {
     ) : step === "sales" ? (
       <SalesStep {...props} />
     ) : step === "models" ? (
-      <ModelsStep {...props} isNew={isNew} canPickModels={canPickModels} />
+      <ModelsStep {...props} isNew={isNew} canPickModels={canPickModels} botId={bot?.id ?? null} />
     ) : (
       <ReviewStep base={base} draft={draft} errors={errors} onGoTo={goTo} isNew={isNew} />
     );

@@ -98,7 +98,7 @@ export function RequestsPage() {
                   <tr key={r.id} className="clickable" tabIndex={0} onClick={() => setOpenId(r.id)} onKeyDown={(e) => e.key === "Enter" && setOpenId(r.id)}>
                     <td className="nowrap">{Format.dateTime(r.at)}</td>
                     <td className="nowrap">{r.bot_name ?? Format.dash}</td>
-                    <td>{r.kind === "security" ? <Badge tone="bad">{r.event}</Badge> : <LabelBadge label={r.label} />}</td>
+                    <td>{r.kind === "security" ? <Badge tone="bad">{r.event}</Badge> : <LabelBadge label={r.label} details={r.details} />}</td>
                     <td className="cell-text">{Format.truncate(r.message, 90)}</td>
                     <td className="mono">{r.ip ?? Format.shortId(r.ip_hash)}</td>
                     <td>{r.country ?? Format.dash}</td>
@@ -130,7 +130,7 @@ export function RequestDrawer({ id, onClose }: { id: number; onClose: () => void
           <dl className="kv">
             <dt>Time</dt><dd>{Format.dateTime(r.at)}</dd>
             <dt>Bot</dt><dd>{r.bot_name ?? Format.dash}</dd>
-            <dt>Label</dt><dd>{r.kind === "security" ? <Badge tone="bad">{r.event}</Badge> : <LabelBadge label={r.label} />}</dd>
+            <dt>Label</dt><dd>{r.kind === "security" ? <Badge tone="bad">{r.event}</Badge> : <LabelBadge label={r.label} details={r.details} />}</dd>
             <dt>Outcome</dt><dd>{r.outcome}</dd>
             <dt>IP</dt><dd className="mono">{r.ip ?? Format.dash}</dd>
             <dt>IP hash</dt><dd className="mono">{r.ip_hash}</dd>

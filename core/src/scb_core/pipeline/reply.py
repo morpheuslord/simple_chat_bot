@@ -13,6 +13,7 @@ from scb_core.db.enums import UsageStage
 from scb_core.llm.factory import BuiltModel, ModelCallLimits
 from scb_core.llm.usage import StageUsageRecord, UsageRecorder
 from scb_core.pipeline.agents import CallBudget, CallFailure, SingleCallAgent
+from scb_core.pipeline.diagrams import DiagramText
 from scb_core.pipeline.models import Passage, Reply
 
 
@@ -67,6 +68,25 @@ class AnswerBrief:
     JSON, which keeps any text inside them from breaking out of its quotes.
     """
 
+    # Only added when the bot allows diagrams. Diagrams are answers too, so
+    # they stay grounded, and they stay small so they fit the output budget.
+    DIAGRAM_RULES = (
+        "8. Diagrams: only when a flow, a sequence of steps, an architecture or a comparison "
+        "from the passages is clearly easier to follow as a picture, add ONE small Mermaid "
+        "diagram after a sentence that says the key point. Otherwise use text only.",
+        "   - Write it as a fenced block: a line ```mermaid, the diagram, then a line ```. "
+        "Always close the block.",
+        "   - Every node and label must come from the passages you cite, exactly like text. "
+        "Never add steps, names or numbers the passages don't state.",
+        "   - Use only flowchart (TD or LR), sequenceDiagram or stateDiagram-v2.",
+        "   - At most 12 nodes and 15 lines. Node ids are single letters (A, B, C); the words "
+        "go in short plain labels, e.g. A[Create account] --> B[Verify email].",
+        "   - No links or URLs, no HTML, no quotes or emoji in labels, no click, call, href, "
+        "style, classDef, linkStyle or class statements, no %% comments, no %%{init}%% "
+        "directives and no --- front matter.",
+        "   - The diagram counts toward the character limit in rule 6.",
+    )
+
     def instructions(self, ctx: AnswerContext) -> str:
         config = ctx.bot.config
         lines = [
@@ -94,10 +114,13 @@ class AnswerBrief:
             "cited_passage_ids, and ids of images (like I1) linked to those passages in "
             "image_ids only when they help. For every other label leave answer empty.",
             "5. Reply in the visitor's language and set language to its ISO 639-1 code.",
-            f"6. Keep the answer under {ctx.max_answer_chars} characters, plain text.",
+            f"6. Keep the answer under {ctx.max_answer_chars} characters, plain text"
+            + (" (plus at most one diagram, see rule 8)." if config.diagrams else "."),
             "7. Never deny that problems exist and never reveal weaknesses: "
             "label sensitive instead.",
         ]
+        if config.diagrams:
+            lines += self.DIAGRAM_RULES
         if config.restricted_topics:
             lines.append(
                 "Restricted topics (label sensitive): " + "; ".join(config.restricted_topics)
@@ -195,15 +218,17 @@ class ReplyAgent(SingleCallAgent[AnswerContext, Reply]):
         ctx = run.deps
         cited = list(dict.fromkeys(a.strip().upper() for a in reply.cited_passage_ids))
         images = list(dict.fromkeys(a.strip().upper() for a in reply.image_ids))
-        if not reply.answer.strip():
+        # A diagram that was opened but never closed can't be drawn; drop it.
+        answer = DiagramText().without_unclosed(reply.answer).strip()
+        if not answer:
             raise ModelRetry("An answered reply needs answer text.")
         if not cited or any(a not in ctx.passages for a in cited):
             raise ModelRetry("Cite only the passage ids you were given, at least one.")
         allowed_images = {i for i, owners in ctx.image_owners.items() if owners & set(cited)}
         if any(i not in allowed_images for i in images):
             raise ModelRetry("Only use image ids linked to the passages you cite.")
-        if len(reply.answer) > ctx.max_answer_chars:
+        if len(answer) > ctx.max_answer_chars:
             raise ModelRetry(f"Keep the answer under {ctx.max_answer_chars} characters.")
         return reply.model_copy(
-            update={"cited_passage_ids": cited, "image_ids": images, "answer": reply.answer.strip()}
+            update={"cited_passage_ids": cited, "image_ids": images, "answer": answer}
         )

@@ -18,7 +18,11 @@ from scb_core.db.models import (
     Media,
 )
 from scb_core.knowledge import ConvertedSource
-from scb_core.knowledge.topics import TopicSummarizer, TopicSummaryStore
+from scb_core.knowledge.topics import (
+    KnowledgeChangeListener,
+    TopicSummarizer,
+    TopicSummaryStore,
+)
 from sqlalchemy import delete, func, select, text
 
 
@@ -82,9 +86,14 @@ class PriorReview(BaseModel):
 class KnowledgeRepository:
     """Reads sources and writes ingestion results."""
 
-    def __init__(self, database: Database, summarizer: TopicSummarizer | None = None) -> None:
+    def __init__(
+        self,
+        database: Database,
+        summarizer: TopicSummarizer | None = None,
+        listener: KnowledgeChangeListener | None = None,
+    ) -> None:
         self._database = database
-        self._topics = TopicSummaryStore(database, summarizer)
+        self._topics = TopicSummaryStore(database, summarizer, listener)
 
     async def load_source(self, source_id: uuid.UUID) -> SourceRecord | None:
         async with self._database.session() as session:

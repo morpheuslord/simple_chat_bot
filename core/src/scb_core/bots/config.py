@@ -168,6 +168,23 @@ class BotLimits(ConfigModel):
         return value.quantize(Decimal("0.01"))
 
 
+class BotCache(ConfigModel):
+    """The answer cache: repeated first questions are answered without a model call.
+
+    `similarity_threshold` is the cosine similarity a question needs to reuse
+    the answer of a differently worded one. Entries live `ttl_hours` (never
+    longer than the install's request-log retention), and at most
+    `max_entries` are kept, the oldest dropped first.
+    """
+
+    enabled: StrictBool = True
+    similarity_threshold: Annotated[
+        float, Field(strict=True, ge=0.85, le=0.99, allow_inf_nan=False)
+    ] = 0.95
+    ttl_hours: Annotated[Count, Field(ge=1, le=720)] = 168
+    max_entries: Annotated[Count, Field(ge=10, le=1000)] = 500
+
+
 class BotSales(ConfigModel):
     cta_links: Annotated[list[CtaLink], Field(max_length=10)] = Field(default_factory=list)
     contact: ShortText = ""
@@ -234,6 +251,8 @@ class BotConfig(ConfigModel):
     )
     purpose: Annotated[str, StringConstraints(max_length=4000)] = ""
     instructions: Annotated[str, StringConstraints(max_length=8000)] = ""
+    # Let answers include small Mermaid diagrams, drawn by the chat widget.
+    diagrams: StrictBool = True
     restricted_topics: TextList = Field(default_factory=list)
     restricted_patterns: PatternList = Field(default_factory=list)
     look: BotLook = Field(default_factory=BotLook)
@@ -245,3 +264,4 @@ class BotConfig(ConfigModel):
         default_factory=ScoreWeights.defaults
     )
     extra_injection_patterns: PatternList = Field(default_factory=list)
+    cache: BotCache = Field(default_factory=BotCache)

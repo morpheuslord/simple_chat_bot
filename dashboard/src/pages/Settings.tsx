@@ -3,7 +3,7 @@ import { useState } from "react";
 import type { Settings } from "../api/types";
 import { useApi, useAuth } from "../app/context";
 import { ReadOnlyNote } from "../components/access";
-import { Badge, Banner, ConfirmButton, ErrorNote, FormSection, Loading, PageHead, SelectField, TextField } from "../components/ui";
+import { Badge, Banner, ConfirmButton, ErrorNote, FormSection, Loading, PageHead, SelectField, TextField, Toggle } from "../components/ui";
 import { Format } from "../lib/format";
 
 type Policy = Settings["gateway_policy"];
@@ -33,6 +33,7 @@ export interface SettingsDraft {
   answerMode: Settings["answer_mode"];
   testCap: string;
   limits: Record<string, string>;
+  requireTotp: boolean;
 }
 
 /** Settings form logic: validation and conversion kept out of the component. */
@@ -44,6 +45,7 @@ export class SettingsForm {
       answerMode: s.answer_mode,
       testCap: s.test_spend_cap_usd,
       limits: Object.fromEntries(LIMIT_FIELDS.map((k) => [k, String(s.defaults.limits[k])])),
+      requireTotp: s.require_totp,
     };
   }
 
@@ -80,6 +82,7 @@ export class SettingsForm {
         ban_escalation_hours: SettingsForm.parseEscalation(d.escalation) ?? current.gateway_policy.ban_escalation_hours,
       },
       answer_mode: d.answerMode,
+      require_totp: d.requireTotp,
       test_spend_cap_usd: Number(d.testCap).toFixed(2),
       defaults: {
         limits: {
@@ -152,6 +155,15 @@ function SettingsEditor({ settings }: { settings: Settings }) {
             <EnvStatus label="Master key" set={env.master_key_set} />
             <EnvStatus label="Cloudflare Access" set={env.cloudflare_access_enabled} />
           </dl>
+        </FormSection>
+
+        <FormSection title="Dashboard sign-in" description="Two-factor sign-in is optional by default: people without it can skip it when they log in. Requiring it is strongly recommended when the dashboard is reachable from outside your LAN.">
+          <Toggle
+            label="Require two-factor for every user"
+            checked={d.requireTotp}
+            onChange={(requireTotp) => { setSaved(false); setD({ ...d, requireTotp }); }}
+            hint={d.requireTotp && !settings.require_totp ? "On save, everyone without two-factor is signed out and must set it up at their next sign-in. You need it set up yourself first." : "Users can also be required one by one on the Users page."}
+          />
         </FormSection>
 
         <FormSection title="Answer mode and test spend" description="How replies are produced, and how much Playground and test runs may spend per day.">

@@ -21,6 +21,7 @@ OPEN_ROUTES = {
     ("POST", "/api/v1/auth/login"),
     ("POST", "/api/v1/auth/totp/setup"),
     ("POST", "/api/v1/auth/totp/verify"),
+    ("POST", "/api/v1/auth/totp/skip"),
     ("GET", "/healthz"),
 }
 SAFE = {"GET", "HEAD", "OPTIONS"}
@@ -30,6 +31,9 @@ AREA_FREE = {
     ("GET", "/api/v1/auth/me"),
     ("POST", "/api/v1/auth/logout"),
     ("POST", "/api/v1/auth/password"),
+    ("POST", "/api/v1/auth/totp/enrol"),
+    ("POST", "/api/v1/auth/totp/enrol/confirm"),
+    ("POST", "/api/v1/auth/totp/disable"),
 }
 # POSTs that only read or calculate, so `view` is enough.
 READ_ONLY_POSTS = {

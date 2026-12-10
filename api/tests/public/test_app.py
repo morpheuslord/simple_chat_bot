@@ -161,6 +161,15 @@ class TestStatic:
         assert css.headers["content-type"].startswith("text/css")
         assert js.headers["cross-origin-resource-policy"] == "same-origin"
 
+    async def test_lazy_widget_chunks_are_served_from_the_same_folder(
+        self, harness: Harness
+    ) -> None:
+        chunk = await harness.client.get("/static/widget/chunk-AbC_12-x.js")
+        assert chunk.status_code == 200
+        assert chunk.text == "export const m = 1;"
+        assert chunk.headers["content-type"].startswith("text/javascript")
+        assert "immutable" in chunk.headers["cache-control"]
+
     @pytest.mark.parametrize(
         "path",
         [
@@ -172,6 +181,8 @@ class TestStatic:
             "/static/widget/.htaccess",
             "/static/loader.js",
             "/static/widget/widget.JS",
+            "/static/widget/chunks/chunk-AbC_12-x.js",
+            "/static/widget/chunk-AbC_12-x.mjs",
         ],
     )
     async def test_nothing_else_is_served(self, harness: Harness, path: str) -> None:

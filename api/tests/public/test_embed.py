@@ -28,7 +28,7 @@ async def test_embed_page_carries_config_and_csp(harness: Harness) -> None:
     assert "access-control-allow-origin" not in response.headers
     assert response.headers["cache-control"] == "no-store"
     assert '<div id="scb-root"></div>' in response.text
-    assert "/static/widget/widget.js?v=" in response.text
+    assert '<script type="module" src="/static/widget/widget.js?v=' in response.text
     assert "/static/widget/widget.css?v=" in response.text
     config = harness.config_of(response)
     assert set(config) == {
@@ -39,7 +39,9 @@ async def test_embed_page_carries_config_and_csp(harness: Harness) -> None:
         "look",
         "messages",
         "max_message_chars",
+        "diagrams",
     }
+    assert config["diagrams"] is True
     assert config["bot_id"] == harness.bot.public_id
     assert config["allowed_origins"] == ["https://www.example.com"]
     assert config["turnstile_site_key"] == harness.settings.turnstile_site_key
@@ -95,6 +97,18 @@ async def test_look_options_are_passed_through(harness: Harness) -> None:
     assert look["logo_media_id"] == str(logo)
     assert look["bubble_position"] == "left"
     assert look["theme"] == "dark"
+
+
+async def test_diagram_switch_reaches_the_widget(harness: Harness) -> None:
+    def change(config: BotConfig) -> None:
+        config.diagrams = False
+
+    await harness.configure(change)
+    config = harness.config_of(await harness.embed())
+    assert config["diagrams"] is False
+    # Only the switch goes out, never the rest of the behaviour settings.
+    assert "persona" not in config
+    assert "instructions" not in config
 
 
 async def test_branded_look_reaches_the_widget(harness: Harness) -> None:

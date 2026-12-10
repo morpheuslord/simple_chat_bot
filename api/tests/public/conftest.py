@@ -246,6 +246,8 @@ async def harness(
     (static_dir / "loader.js").write_text("console.log('loader')")
     (static_dir / "widget" / "widget.js").write_text("console.log('widget')")
     (static_dir / "widget" / "widget.css").write_text("body{}")
+    # A lazily loaded chunk (the diagram renderer), named the way Vite names them.
+    (static_dir / "widget" / "chunk-AbC_12-x.js").write_text("export const m = 1;")
     (tmp_path / "secret.txt").write_text("top secret")
 
     bot = await bot_factory(allowed_origins=["https://www.example.com"])

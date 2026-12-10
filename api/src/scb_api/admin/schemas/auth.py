@@ -24,6 +24,8 @@ class AdminOut(ApiModel):
     role: AdminRole
     permissions: dict[AdminArea, AccessLevel]  # effective access, every area listed
     totp_enrolled: bool
+    totp_required: bool  # this user's own flag, as set on the Users page
+    totp_enforced: bool  # must use two-factor: their own flag or the install-wide switch
     created_at: datetime
 
 
@@ -33,7 +35,9 @@ class LoginRequest(ApiModel):
 
 
 class LoginResponse(ApiModel):
-    status: Literal["totp_required", "totp_setup_required"]
+    # totp_required: enter your code. totp_setup_required: enrol now, no way round it.
+    # totp_setup_offered: enrol now, or skip it for this sign-in.
+    status: Literal["totp_required", "totp_setup_required", "totp_setup_offered"]
     csrf_token: str
     insecure_transport: bool
 
@@ -63,6 +67,7 @@ class AdminCreate(ApiModel):
     password: NewPassword
     role: AdminRole
     permissions: AccessMapIn | None = None
+    totp_required: bool = False
 
     @model_validator(mode="after")
     def _map_only_for_custom(self) -> AdminCreate:
@@ -76,6 +81,7 @@ class AdminUpdate(ApiModel):
     password: NewPassword | None = None
     role: AdminRole | None = None
     permissions: AccessMapIn | None = None
+    totp_required: bool | None = None
 
     @model_validator(mode="after")
     def _map_only_for_custom(self) -> AdminUpdate:

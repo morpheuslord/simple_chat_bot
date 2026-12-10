@@ -17,8 +17,10 @@ flowchart LR
     A["Open dashboard"] --> B["Email + password"]
     B --> C{"TOTP enrolled?"}
     C -->|no| D["Scan QR<br/>enter 6 digit code"]
+    C -->|no, not required| S["Skip for now"]
     C -->|yes| E["Enter 6 digit code"]
     D --> F["Dashboard"]
+    S --> F
     E --> F
 ```
 
@@ -26,6 +28,8 @@ flowchart LR
 2. Enter the bootstrap email and password.
 3. On first login the dashboard shows a **QR code**. Scan it with an authenticator app (any TOTP app works). The secret is shown **once**.
 4. Enter the 6 digit code.
+
+Two-factor is optional, so step 3 also has **Skip for now**. Skipping is fine for a first look on a LAN, but set it up soon from **Your account** (the dashboard keeps reminding you), and turn on **Require two-factor for every user** under **Settings** before the dashboard is reachable from anywhere else. Without two-factor, a leaked password is all it takes to get in.
 
 ## Clean up
 
@@ -37,7 +41,7 @@ After you can sign in:
 
 ## Add more users
 
-**Users** page, **Add user**: email, an initial password and a role (owner, editor, viewer, or custom with a level per area). A new user enrols TOTP at their first login. You cannot change your own role or access, or switch off or delete yourself, and there is always at least one active owner. See [Users and access](../dashboard/admins.md).
+**Users** page, **Add user**: email, an initial password and a role (owner, editor, viewer, or custom with a level per area). A new user is offered TOTP at their first login and may skip it, unless you switch on **Require two-factor sign-in** for them (or for everyone under Settings). You cannot change your own role or access, or switch off or delete yourself, and there is always at least one active owner. See [Users and access](../dashboard/admins.md).
 
 ## Lost your authenticator
 

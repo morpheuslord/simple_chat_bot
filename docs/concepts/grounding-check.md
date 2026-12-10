@@ -22,6 +22,8 @@ flowchart TD
 1. **Sentence similarity.** Each remaining sentence must be similar enough to at least one cited passage by embedding similarity (local model, cosine of at least 0.55).
 2. **Word overlap.** It must also share enough content words with that same passage (at least 35 percent of its content words).
 3. **Hard facts.** Numbers, percentages, prices, versions, dates, URLs, emails, product and feature names must appear in the cited passages, or in the bot's own config (for example the contact address).
+
+A ```` ```mermaid ```` diagram counts as one "sentence": its labels (node text, edge labels, messages, notes), one per full stop, go through all three checks, and its syntax (diagram kind, arrows, single-letter node ids) is ignored. The whole answer, diagram source included, still goes through the sensitivity scan. See [Diagrams in answers](single-pass-answering.md#diagrams-in-answers).
 4. **Sensitivity scan.** Secret-like patterns (keys, tokens, private IPs, internal hostnames, file paths, stack traces), vulnerability language (CVE, exploit, bypass, misconfiguration and so on) and the bot's restricted keywords.
 
 ## The judge

@@ -86,6 +86,18 @@ class CsrfFailed(Forbidden):
         super().__init__("CSRF check failed.")
 
 
+class TotpRequired(Forbidden):
+    """Two-factor is required for this account, so it cannot be skipped or turned off.
+
+    Its own code keeps the dashboard from reading it as a change of access.
+    """
+
+    code = "totp_required"
+
+    def __init__(self, message: str = "Two-factor sign-in is required for this account.") -> None:
+        super().__init__(message)
+
+
 class AccessDenied(Forbidden):
     code = "access_denied"
 
