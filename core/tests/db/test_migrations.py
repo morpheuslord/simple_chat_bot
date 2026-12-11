@@ -22,6 +22,11 @@ EXPECTED_TABLES = {
     "knowledge_chunks",
     "knowledge_images",
     "chunk_images",
+    "knowledge_pages",
+    "knowledge_page_links",
+    "knowledge_entities",
+    "knowledge_entity_mentions",
+    "knowledge_relations",
     "bot_topic_summaries",
     "requests",
     "stage_usage",
@@ -224,6 +229,139 @@ class TestOptionalTotpMigration:
                 assert await session.scalar(text("SELECT count(*) FROM admins")) == 2
         finally:
             await database.dispose()
+
+
+class TestKnowledgeGraphMigration:
+    """0006 adds the knowledge-graph tables and the pg_trgm extension."""
+
+    GRAPH_TABLES = frozenset(
+        {
+            "knowledge_pages",
+            "knowledge_page_links",
+            "knowledge_entities",
+            "knowledge_entity_mentions",
+            "knowledge_relations",
+        }
+    )
+
+    async def test_upgrade_adds_tables_trigram_index_and_downgrade_removes_them(
+        self, fresh_database: DatabaseProvisioner
+    ) -> None:
+        runner = MigrationRunner()
+        await runner.upgrade_head(fresh_database.url)
+        database = Database(fresh_database.url)
+        try:
+            async with database.session() as session:
+                trgm = await session.scalar(
+                    text("SELECT 1 FROM pg_extension WHERE extname = 'pg_trgm'")
+                )
+                index = await session.scalar(
+                    text(
+                        "SELECT indexdef FROM pg_indexes "
+                        "WHERE indexname = 'ix_knowledge_entities_norm_name_trgm'"
+                    )
+                )
+                similarity = await session.scalar(text("SELECT similarity('word', 'two words')"))
+            assert trgm == 1
+            assert "gin (norm_name gin_trgm_ops)" in str(index)
+            assert abs(float(similarity) - 0.3636) < 1e-3
+            assert self.GRAPH_TABLES <= await table_names(fresh_database.url)
+            await runner.downgrade(fresh_database.url, "0005")
+            assert not self.GRAPH_TABLES & await table_names(fresh_database.url)
+            await runner.upgrade_head(fresh_database.url)
+            assert self.GRAPH_TABLES <= await table_names(fresh_database.url)
+        finally:
+            await database.dispose()
+
+    async def test_graph_rows_go_with_their_source(self, database: Database) -> None:
+        async with database.session() as session:
+            bot = (
+                await session.execute(
+                    text(
+                        "INSERT INTO bots (public_id, name) VALUES ('graph-cascade', 'b') "
+                        "RETURNING id"
+                    )
+                )
+            ).scalar_one()
+            source = (
+                await session.execute(
+                    text(
+                        "INSERT INTO knowledge_sources (bot_id, kind, origin) "
+                        "VALUES (:bot, 'url', 'https://x.test') RETURNING id"
+                    ),
+                    {"bot": bot},
+                )
+            ).scalar_one()
+            chunk = (
+                await session.execute(
+                    text(
+                        "INSERT INTO knowledge_chunks (bot_id, source_id, ordinal, text) "
+                        "VALUES (:bot, :source, 0, 'hello') RETURNING id"
+                    ),
+                    {"bot": bot, "source": source},
+                )
+            ).scalar_one()
+            page = (
+                await session.execute(
+                    text(
+                        "INSERT INTO knowledge_pages (bot_id, source_id, url, url_key) "
+                        "VALUES (:bot, :source, 'https://x.test/', 'https://x.test/') RETURNING id"
+                    ),
+                    {"bot": bot, "source": source},
+                )
+            ).scalar_one()
+            await session.execute(
+                text(
+                    "INSERT INTO knowledge_page_links (bot_id, source_id, page_id, target_key) "
+                    "VALUES (:bot, :source, :page, 'https://x.test/a')"
+                ),
+                {"bot": bot, "source": source, "page": page},
+            )
+            entities = [
+                (
+                    await session.execute(
+                        text(
+                            "INSERT INTO knowledge_entities "
+                            "(bot_id, source_id, name, norm_name, type) "
+                            "VALUES (:bot, :source, :name, :name, 'term') RETURNING id"
+                        ),
+                        {"bot": bot, "source": source, "name": name},
+                    )
+                ).scalar_one()
+                for name in ("alpha", "bravo")
+            ]
+            await session.execute(
+                text(
+                    "INSERT INTO knowledge_entity_mentions (entity_id, chunk_id, bot_id) "
+                    "VALUES (:entity, :chunk, :bot)"
+                ),
+                {"entity": entities[0], "chunk": chunk, "bot": bot},
+            )
+            await session.execute(
+                text(
+                    "INSERT INTO knowledge_relations "
+                    "(bot_id, source_id, subject_id, predicate, object_id, chunk_id, method) "
+                    "VALUES (:bot, :source, :a, 'related_to', :b, :chunk, 'json_ld')"
+                ),
+                {"bot": bot, "source": source, "a": entities[0], "b": entities[1], "chunk": chunk},
+            )
+            with pytest.raises(IntegrityError):
+                async with session.begin_nested():
+                    await session.execute(
+                        text(
+                            "INSERT INTO knowledge_relations "
+                            "(bot_id, source_id, subject_id, predicate, object_id, method) "
+                            "VALUES (:bot, :source, :a, 'x', :b, 'guess')"
+                        ),
+                        {"bot": bot, "source": source, "a": entities[0], "b": entities[1]},
+                    )
+            await session.execute(
+                text("DELETE FROM knowledge_sources WHERE id = :s"), {"s": source}
+            )
+            for table in self.GRAPH_TABLES:
+                count = await session.scalar(text(f"SELECT count(*) FROM {table}"))  # noqa: S608
+                assert count == 0, table
+            await session.rollback()
 
 
 class TestSchemaMatchesModels:

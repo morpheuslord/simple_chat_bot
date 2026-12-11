@@ -82,10 +82,13 @@ class EmbedController:
         origins = OriginPolicy(bot.allowed_origins, self._allow_http_localhost)
         parent = self._gateway.parent_origin(referer)
         if parent is None or not origins.allows(parent):
+            # The owner listed it themselves (e.g. localhost on a production server), so
+            # it is a setup slip, not abuse: refuse the same way but do not score.
+            inactive = origins.listed(parent)
             raise GatewayRejection(
                 ErrorCode.UNAVAILABLE,
-                "referer-mismatch",
-                ScoringEvent.HEADER_MISMATCH,
+                "origin-inactive" if inactive else "referer-mismatch",
+                None if inactive else ScoringEvent.HEADER_MISMATCH,
                 bot=bot,
                 details={"referer_origin": (parent or "")[:200]},
             )

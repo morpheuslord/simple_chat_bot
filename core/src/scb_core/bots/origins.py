@@ -105,6 +105,19 @@ class OriginPolicy:
             return False
         return any(entry.matches(parsed) for entry in self._active())
 
+    def listed(self, origin: str | None) -> bool:
+        """True when any entry covers the origin, active or not.
+
+        Tells an owner's own localhost entry, switched off outside development,
+        from an origin nobody listed.
+        """
+        if origin is None:
+            return False
+        parsed = Origin.parse(origin, allow_wildcard=False)
+        if parsed is None:
+            return False
+        return any(entry.matches(parsed) for entry in self._entries)
+
     def frame_ancestors(self) -> str:
         """The source list for a CSP ``frame-ancestors`` directive."""
         sources = [str(entry) for entry in self._active()]

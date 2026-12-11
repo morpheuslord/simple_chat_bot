@@ -35,11 +35,19 @@ ModelLabel = Literal[
 # ---------------------------------------------------------------- retrieval
 
 
+# Why a passage is in the list: found by search, found by search and widened to its
+# heading section, or added by the knowledge graph (a named entity, or a page linked
+# from a top hit).
+PassageVia = Literal["search", "section", "entity", "link"]
+
+
 class Passage(BaseModel):
     """One approved knowledge chunk found for a question.
 
     `rank_vector` and `rank_text` are its places (from 1) in the similarity
     and full-text lists before they were fused; None when it was not in one.
+    Passages added by the knowledge graph have neither, and `matched` says
+    which entity names or link words brought them in.
     """
 
     id: UUID
@@ -51,6 +59,22 @@ class Passage(BaseModel):
     rank_text: int | None = None
     image_ids: list[UUID] = Field(default_factory=list)
     embedding: list[float] | None = Field(default=None, exclude=True, repr=False)
+    # Text of the chunks just before and after this one in the same source, so the
+    # answer model sees the whole section. Empty when none fit the budget.
+    context_before: str = ""
+    context_after: str = ""
+    # The whole heading section the chunk sits in (the chunk included), shown instead of
+    # the neighbours when it fits the budget.
+    section: str = ""
+    via: PassageVia = "search"
+    matched: list[str] = Field(default_factory=list)
+
+    @property
+    def full_text(self) -> str:
+        """The chunk with its section or its neighbours, in reading order."""
+        if self.section:
+            return self.section
+        return "\n\n".join(t for t in (self.context_before, self.text, self.context_after) if t)
 
 
 class RetrievalResult(BaseModel):
@@ -66,7 +90,7 @@ class RetrievalResult(BaseModel):
 class Retriever(Protocol):
     """Finds approved passages for a bot (no model call besides embedding)."""
 
-    async def retrieve(self, bot_id: UUID, query: str, k: int = 6) -> RetrievalResult: ...
+    async def retrieve(self, bot_id: UUID, query: str, k: int = 10) -> RetrievalResult: ...
 
     async def topic_summary(self, bot_id: UUID) -> str: ...
 
@@ -159,6 +183,8 @@ class PassageTrace(BaseModel):
     headings: list[str]
     excerpt: str
     image_ids: list[UUID]
+    via: PassageVia = "search"
+    matched: list[str] = Field(default_factory=list)
 
 
 class RetrievalTrace(BaseModel):

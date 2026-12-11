@@ -181,8 +181,21 @@ export type KImage = {
   screen_reasons: string[];
 };
 export type ReviewItem = { type: "chunk"; item: Chunk } | { type: "image"; item: KImage };
+/** Why a passage is there: search, search widened to its section, or the knowledge graph. */
+export type PassageVia = "search" | "section" | "entity" | "link";
+export type PreviewPassage = {
+  chunk: Chunk;
+  score: number;
+  rank_vector: number | null;
+  rank_text: number | null;
+  via: PassageVia;
+  matched: string[];
+  section: string;
+  context_before: string;
+  context_after: string;
+};
 export type RetrievalPreview = {
-  passages: { chunk: Chunk; score: number; rank_vector: number | null; rank_text: number | null }[];
+  passages: PreviewPassage[];
   images: KImage[];
 };
 
@@ -326,7 +339,7 @@ export type RunResult = {
   label: ReplyLabel;
   language: string | null;
   images: KImage[];
-  searches: { query: string; passages: { chunk_id: UUID; score: number; text: string }[] }[];
+  searches: { query: string; passages: { chunk_id: UUID; score: number; text: string; via?: PassageVia; matched?: string[] }[] }[];
   cited_chunk_ids: UUID[];
   checks: { grounding: "passed" | "failed" | "skipped"; judge_verdict: string | null };
   stages: StageUsage[];

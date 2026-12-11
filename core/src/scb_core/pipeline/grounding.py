@@ -24,6 +24,9 @@ class GroundingPolicy(BaseModel):
 
     min_similarity: float = Field(default=0.55, ge=-1, le=1)
     min_overlap: float = Field(default=0.35, ge=0, le=1)
+    # Share of a sentence's words found anywhere in the cited passages; it only
+    # counts for a sentence that is also similar enough to one passage.
+    min_pooled_overlap: float = Field(default=0.6, ge=0, le=1)
     min_content_words: int = Field(default=3, ge=1)
     min_ascii_letter_share: float = Field(default=0.7, ge=0, le=1)
 
@@ -35,17 +38,32 @@ class SentenceSplitter:
     dropped whole, with its source untouched.
     """
 
-    _BOUNDARY = re.compile(r"(?<=[.!?\u3002\uff01\uff1f])\s+|\n+")
+    _BOUNDARY = re.compile(r"(?<=[.!?\u3002\uff01\uff1f])\s+")
+    # "- ", "* ", "1. " and "2) " at the start of a line. Without this the "1." of a
+    # numbered list splits off and its digit is later flagged as a missing fact.
+    _LIST_MARKER = re.compile(r"^\s*(?:[-*+\u2022]|\d{1,3}[.)])\s+")
+    _LINK = re.compile(r"\[([^\]]*)\]\(([^)\s]*)\)")
+    _EMPHASIS = re.compile(r"\*\*|__|\*|`")
 
     def __init__(self, diagrams: DiagramText | None = None) -> None:
         self._diagrams = diagrams or DiagramText()
 
     def split(self, text: str) -> list[str]:
-        """The text each unit is checked by (a diagram's labels, for a diagram)."""
+        """The text each unit is checked by (a diagram's labels, for a diagram).
+
+        Markdown is reduced to its words: a link keeps its label and URL (the URL
+        is still a fact to verify), markers and emphasis are dropped.
+        """
         return [
-            self._diagrams.labels(part.text) if part.diagram else part.text
+            self._diagrams.labels(part.text) if part.diagram else self.plain(part.text)
             for part in self.parts(text)
         ]
+
+    @classmethod
+    def plain(cls, sentence: str) -> str:
+        text = cls._LIST_MARKER.sub("", sentence)
+        text = cls._LINK.sub(lambda m: f"{m.group(1)} {m.group(2)}".strip(), text)
+        return cls._EMPHASIS.sub("", text).strip()
 
     def parts(self, text: str) -> list[AnswerPart]:
         """Sentences and whole diagram blocks, in answer order."""
@@ -54,12 +72,19 @@ class SentenceSplitter:
             if part.diagram:
                 parts.append(part)
             else:
-                parts += [
-                    AnswerPart(s.strip())
-                    for s in self._BOUNDARY.split(part.text)
-                    if s and s.strip()
-                ]
+                parts += self._sentences(part.text)
         return parts
+
+    def _sentences(self, text: str) -> list[AnswerPart]:
+        found: list[AnswerPart] = []
+        for line in text.splitlines():
+            marker = self._LIST_MARKER.match(line)
+            body = line[marker.end() :] if marker else line
+            pieces = [s.strip() for s in self._BOUNDARY.split(body) if s and s.strip()]
+            if marker and pieces:
+                pieces[0] = marker.group().strip() + " " + pieces[0]
+            found += [AnswerPart(p) for p in pieces]
+        return found
 
     def join(self, parts: list[AnswerPart]) -> str:
         """Puts kept parts back together; diagrams keep their own lines."""
@@ -68,15 +93,34 @@ class SentenceSplitter:
             if part.diagram:
                 out = f"{out}\n{part.text}\n" if out else f"{part.text}\n"
             else:
-                out = f"{out} {part.text}" if out and not out.endswith("\n") else out + part.text
+                bullet = SentenceSplitter._LIST_MARKER.match(part.text) is not None
+                if out and not out.endswith("\n"):
+                    out = f"{out}\n{part.text}" if bullet else f"{out} {part.text}"
+                else:
+                    out += part.text
         return out.strip()
 
 
 class FactExtractor:
     """Finds "hard facts": numbers, percentages, prices, versions, dates, URLs,
-    emails and product-like names."""
+    emails and product-like names.
+
+    Links are read from the raw answer too (`links`), because the fact patterns
+    stop at a quote: `[Site](https://good.com'@evil.com/)` would otherwise be
+    checked as `https://good.com` alone.
+    """
 
     _URL = re.compile(r"(?:https?://|www\.)[^\s<>\"')\]]+", re.IGNORECASE)
+    # A Markdown link target: everything from "](" to the next ")", spaces included.
+    _LINK_TARGET = re.compile(r"\]\(([^)]*)\)")
+    # A URL in running text, taken whole up to whitespace, so nothing hides behind a quote.
+    _URL_TOKEN = re.compile(r"(?:\b[a-z][a-z0-9+.-]*://|\bwww\.)\S+", re.IGNORECASE)
+    _SCHEME = re.compile(r"^([a-z][a-z0-9+.-]*):", re.IGNORECASE)
+    _SAFE_SCHEMES = frozenset({"http", "https", "mailto"})
+    # Characters that make a browser read a URL differently from how it looks.
+    _UNSAFE_CHARS = frozenset("'\"`<>\\")
+    # Punctuation that closes a sentence or a wrapper around a URL, not part of it.
+    _URL_TRAILING = ".,;:!?)]>*_`\"'"
     _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
     _NUMBER = re.compile(r"\d+(?:[.,:/-]\d+)*\s?%?")
     _NAME = re.compile(
@@ -108,6 +152,53 @@ class FactExtractor:
         ]
         return list(dict.fromkeys(f for f in facts if f))
 
+    def links(self, raw: str, markdown: bool = True) -> tuple[list[str], list[str]]:
+        """`(targets, unsafe)` for one raw answer sentence.
+
+        `targets` are Markdown link targets that name a host (to be found in the
+        passages like any URL). `unsafe` are link targets and URLs that may lead
+        somewhere other than they seem: userinfo before the host
+        (`https://good.com@evil.com`), quotes, backticks, angle brackets,
+        backslashes or whitespace, or a scheme other than http, https and mailto.
+        These are never supported, whatever the passages say. Diagrams pass
+        `markdown=False`: only their bare URLs are read.
+        """
+        targets: list[str] = []
+        unsafe: list[str] = []
+        for target in self._LINK_TARGET.findall(raw) if markdown else []:
+            if not target:
+                continue
+            if not self.safe_url(target):
+                unsafe.append(target)
+            elif self._authority(target) is not None:
+                targets.append(target)
+        for token in self._URL_TOKEN.findall(raw):
+            token = token.rstrip(self._URL_TRAILING)
+            if token and not self.safe_url(token):
+                unsafe.append(token)
+        return list(dict.fromkeys(targets)), list(dict.fromkeys(unsafe))
+
+    @classmethod
+    def safe_url(cls, url: str) -> bool:
+        if not url or any(c in cls._UNSAFE_CHARS or c.isspace() for c in url):
+            return False
+        scheme = cls._SCHEME.match(url)
+        if scheme and scheme.group(1).casefold() not in cls._SAFE_SCHEMES:
+            return False
+        authority = cls._authority(url)
+        return authority is None or "@" not in authority
+
+    @classmethod
+    def _authority(cls, url: str) -> str | None:
+        """The part naming the host (with any userinfo), or None for a relative link."""
+        scheme = cls._SCHEME.match(url)
+        rest = url[scheme.end() :] if scheme else url
+        if rest.startswith("//"):
+            rest = rest[2:]
+        elif not (scheme is None and rest.casefold().startswith("www.")):
+            return None
+        return re.split(r"[/?#]", rest, maxsplit=1)[0]
+
     @staticmethod
     def canonical(text: str) -> str:
         """Lower-case, drop thousands separators, unify percent spelling."""
@@ -128,6 +219,7 @@ class GroundingCheck:
     """
 
     _WORD = re.compile(r"[^\W_]+", re.UNICODE)
+    _URLS = re.compile(r"(?:https?://|www\.)\S+", re.IGNORECASE)
     _STOPWORDS = frozenset(
         """
         about above after again against all also and any are because been before being below
@@ -171,23 +263,29 @@ class GroundingCheck:
         self, answer: str, language: str, cited: list[Passage], bot: BotView
     ) -> GroundingReport:
         sentences = self.sentences(answer)
-        diagrams = {i for i, part in enumerate(self._splitter.parts(answer)) if part.diagram}
+        parts = self._splitter.parts(answer)
+        diagrams = {i for i, part in enumerate(parts) if part.diagram}
         screen = self._scanner.scan(answer, bot.config.restricted_patterns)
         non_english = self._non_english(answer, language)
         haystack = self._facts.canonical(
             " ".join(
-                [p.text + " " + " ".join(p.headings) for p in cited] + [self._config_text(bot)]
+                [p.full_text + " " + " ".join(p.headings) for p in cited] + [self._config_text(bot)]
             )
         )
-        passage_words = [self._content_words(p.text + " " + " ".join(p.headings)) for p in cited]
+        units = self._units(cited)
+        passage_words = [self._content_words(text) for text, _ in units]
         config_words = self._content_words(self._config_text(bot))
 
         checks: list[SentenceCheck] = []
         to_embed: list[int] = []
         for index, sentence in enumerate(sentences):
+            targets, unsafe = self._facts.links(parts[index].text, markdown=index not in diagrams)
             missing = [
-                f for f in self._facts.extract(sentence) if self._facts.canonical(f) not in haystack
+                f
+                for f in [*self._facts.extract(sentence), *targets]
+                if self._facts.canonical(f) not in haystack
             ]
+            missing = list(dict.fromkeys([*unsafe, *missing]))
             words = self._content_words(sentence)
             skipped = (
                 len(words) < self._policy.min_content_words
@@ -210,11 +308,11 @@ class GroundingCheck:
         embedding_failed = False
         if to_embed and cited:
             try:
-                similarities = await self._similarities([sentences[i] for i in to_embed], cited)
+                similarities = await self._similarities([sentences[i] for i in to_embed], units)
             except Exception as exc:  # local model trouble: let the judge decide
                 logger.warning("grounding embedding failed: %s", type(exc).__name__)
                 embedding_failed = True
-                similarities = [[0.0] * len(cited) for _ in to_embed]
+                similarities = [[0.0] * len(units) for _ in to_embed]
             for row, index in zip(similarities, to_embed, strict=True):
                 self._score(checks[index], row, passage_words)
         elif to_embed:
@@ -234,9 +332,15 @@ class GroundingCheck:
         """Best passage that is both similar and shares enough words."""
         words = self._content_words(check.text)
         best_sim, best_overlap, grounded = 0.0, 0.0, False
+        # A long answer blends several passages, so words may come from any cited one.
+        pooled = set[str]().union(*passage_words)
+        pooled_overlap = len(words & pooled) / len(words) if words else 0.0
         for sim, pwords in zip(sims, passage_words, strict=True):
             overlap = len(words & pwords) / len(words) if words else 0.0
-            if sim >= self._policy.min_similarity and overlap >= self._policy.min_overlap:
+            if sim >= self._policy.min_similarity and (
+                overlap >= self._policy.min_overlap
+                or pooled_overlap >= self._policy.min_pooled_overlap
+            ):
                 grounded = True
             if (sim, overlap) > (best_sim, best_overlap):
                 best_sim, best_overlap = sim, overlap
@@ -244,11 +348,28 @@ class GroundingCheck:
         check.overlap = round(best_overlap, 4)
         check.supported = grounded and not check.missing_facts
 
-    async def _similarities(self, sentences: list[str], cited: list[Passage]) -> list[list[float]]:
-        missing = [p.text for p in cited if not p.embedding]
+    @staticmethod
+    def _units(cited: list[Passage]) -> list[tuple[str, list[float] | None]]:
+        """Texts a sentence may rest on: each passage and its section or neighbours.
+
+        Only a passage's own text has a stored embedding; the neighbours are
+        embedded on the fly, so a sentence from the section around a hit is
+        compared with that section, not with the hit alone.
+        """
+        units: list[tuple[str, list[float] | None]] = []
+        for p in cited:
+            heading = " ".join(p.headings)
+            units.append((p.text + " " + heading, p.embedding))
+            units += [(t, None) for t in (p.section, p.context_before, p.context_after) if t]
+        return units
+
+    async def _similarities(
+        self, sentences: list[str], units: list[tuple[str, list[float] | None]]
+    ) -> list[list[float]]:
+        missing = [text for text, vector in units if not vector]
         vectors = await self._embedder.embed_documents(sentences + missing)
         sentence_vectors, fresh = vectors[: len(sentences)], iter(vectors[len(sentences) :])
-        passage_vectors = [p.embedding if p.embedding else next(fresh) for p in cited]
+        passage_vectors = [vector if vector else next(fresh) for _, vector in units]
         return [[self._cosine(s, p) for p in passage_vectors] for s in sentence_vectors]
 
     @staticmethod
@@ -260,6 +381,8 @@ class GroundingCheck:
         return dot / norm if norm else 0.0
 
     def _content_words(self, text: str) -> set[str]:
+        # URLs are checked as facts; their pieces ("https", "www") are not content.
+        text = self._URLS.sub(" ", text)
         return {
             w
             for w in (m.casefold() for m in self._WORD.findall(text))

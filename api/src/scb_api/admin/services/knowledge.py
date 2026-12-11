@@ -18,6 +18,7 @@ from scb_core.db.models import (
 from scb_core.knowledge.topics import TopicSummaryStore
 from scb_core.pipeline import Retriever
 from sqlalchemy import Select, and_, delete, func, literal, not_, select, union_all, update
+from sqlalchemy.orm import defer
 
 from ..errors import NotFound
 from ..ports import IngestionQueue
@@ -93,6 +94,7 @@ class SqlKnowledgeService:
     async def list_sources(self, bot_id: UUID, page: PageParams) -> Page[SourceOut]:
         query = (
             select(KnowledgeSource)
+            .options(defer(KnowledgeSource.meta))
             .where(KnowledgeSource.bot_id == bot_id)
             .order_by(KnowledgeSource.created_at.desc(), KnowledgeSource.id)
             .offset(OffsetPager.start(page))
@@ -464,6 +466,11 @@ class SqlKnowledgeService:
                     score=p.score,
                     rank_vector=p.rank_vector,
                     rank_text=p.rank_text,
+                    via=p.via,
+                    matched=p.matched,
+                    section=p.section,
+                    context_before=p.context_before,
+                    context_after=p.context_after,
                 )
                 for p in found.passages
                 if p.id in outs

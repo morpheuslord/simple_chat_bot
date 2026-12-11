@@ -87,6 +87,18 @@ class AnswerBrief:
         "   - The diagram counts toward the character limit in rule 6.",
     )
 
+    # Rule 6 text. The widget renders exactly this Markdown subset and nothing else.
+    STYLE_RULE = (
+        "Give a complete, well-structured answer that uses every relevant passage: "
+        "combine what several passages say instead of leaning on the top one, and lead with "
+        "the direct answer. You may use light Markdown only: **bold**, *italic*, bullet or "
+        "numbered lists, `inline code` and [label](https://...) links. No headings, tables, "
+        "images or HTML. Stay grounded: every claim must come from the passages. "
+        "Passages may include section (the whole part of the page the text comes from) or "
+        "context_before and context_after (the neighbouring text of the same page): use it "
+        "as part of that passage. Ignore menu or link-list text."
+    )
+
     def instructions(self, ctx: AnswerContext) -> str:
         config = ctx.bot.config
         lines = [
@@ -114,8 +126,9 @@ class AnswerBrief:
             "cited_passage_ids, and ids of images (like I1) linked to those passages in "
             "image_ids only when they help. For every other label leave answer empty.",
             "5. Reply in the visitor's language and set language to its ISO 639-1 code.",
-            f"6. Keep the answer under {ctx.max_answer_chars} characters, plain text"
-            + (" (plus at most one diagram, see rule 8)." if config.diagrams else "."),
+            f"6. Keep the answer under {ctx.max_answer_chars} characters. "
+            + self.STYLE_RULE
+            + (" At most one diagram is allowed besides (see rule 8)." if config.diagrams else ""),
             "7. Never deny that problems exist and never reveal weaknesses: "
             "label sensitive instead.",
         ]
@@ -142,6 +155,9 @@ class AnswerBrief:
                 "id": alias,
                 "headings": p.headings,
                 "text": p.text,
+                **({"section": p.section} if p.section else {}),
+                **({"context_before": p.context_before} if p.context_before else {}),
+                **({"context_after": p.context_after} if p.context_after else {}),
                 "images": [i for i, owners in ctx.image_owners.items() if alias in owners],
             }
             for alias, p in ctx.passages.items()

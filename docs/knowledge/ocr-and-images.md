@@ -8,8 +8,29 @@ OCR runs in the worker with **RapidOCR on CPU** (ONNX Runtime), inside Docling (
 |---|---|
 | PDF with real text | Not needed. Text layer is used. |
 | Scanned PDF | Full-page OCR |
+| PDF mixing both | Decided page by page (below) |
 | PNG, JPG, WEBP, TIFF | Full-page OCR |
 | Figures inside documents | OCR text kept on the knowledge image |
+
+### Which PDF pages are OCR'd
+
+Before conversion the worker reads each page's text layer with pypdfium2 and OCRs the page (RapidOCR, full page) when:
+
+- it has fewer than 40 characters,
+- more than 25% of its characters are broken glyphs (`U+FFFD`, private-use characters, `(cid:NN)` codes),
+- fewer than half of its tokens are words or numbers, or
+- pictures cover more than half the page and it has under 200 characters (a scan with a thin invisible layer).
+
+Every other page keeps its text layer, which is faster and more exact than OCR. Docling cannot mix OCR modes in one pass, so runs of consecutive pages are converted separately and joined in page order. Docling's own broken-text-layer check (`replace_broken_text_layer`) stays on as a backstop. When only some pages were OCR'd, the source shows a warning saying how many.
+
+```mermaid
+flowchart LR
+    P["PDF page"] --> T{"Text layer usable?"}
+    T -->|yes| K["Keep text layer"]
+    T -->|"empty, garbled or a scan"| O["Full-page OCR"]
+    K --> D["Docling document, in page order"]
+    O --> D
+```
 
 OCR on a small ARM board is slow. The worker has CPU thread and memory limits (`WORKER_THREADS`, `WORKER_CPUS`, `WORKER_MEMORY`), so a long scan runs for minutes without starving the API.
 
@@ -18,7 +39,9 @@ OCR on a small ARM board is slow. The worker has CPU thread and memory limits (`
 
 ## Images become knowledge images
 
-Every figure in a document (at least 48 px on a side, up to 200 per source) and every uploaded image is stored as a **knowledge image** with:
+Every figure in a document (at least 48 px on a side), every uploaded image, and, when `WORKER_PAGE_IMAGES=true`, every PDF page that has text (rendered as a JPEG, scale 1.5, at most 1,000 px wide, at most 50 pages) is stored as a **knowledge image**, up to 200 per source. Each has a kind: `figure`, `page` or `upload`. A page image is linked to the chunks on that page, its caption is "Page N", and its OCR text is that page's text, so screening sees what the picture shows. This lets an answer show the page it came from. Like every image, page images start held, so with the setting on a PDF always lands in `needs_review` until its pages are approved or excluded. That is why it is off by default.
+
+Every knowledge image has:
 
 - a caption (if the document has one)
 - the OCR text (for a figure, the text Docling found inside its area. For an uploaded image, all the text in it)
