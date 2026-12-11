@@ -50,6 +50,9 @@ Read by the worker process itself (`scb_worker.app.WorkerSettings`), not by the 
 | `WORKER_CONCURRENCY` | `1` | How many ingestion jobs run at once (1 to 8). More jobs need more memory. |
 | `WORKER_JOB_TIMEOUT_S` | `1800` | Hard limit for one job, in seconds. A job that runs longer is stopped and its source is marked `failed` ("Ingestion took too long and was stopped."). |
 | `WORKER_THREADS` | `4` | Threads Docling uses for layout, tables and OCR. Compose's own `WORKER_THREADS` variable sets `OMP_NUM_THREADS` instead, and is not forwarded under this name. |
+| `WORKER_PAGE_IMAGES` | `false` | Keep a JPEG of each PDF page that has text, so answers can show the page. Every image waits for approval, so with this on every PDF lands in the review queue. |
+| `WORKER_CONTEXTUAL_RETRIEVAL` | `false` | Reserved: an LLM-written context line per chunk. No model is wired yet, so turning it on only logs a warning. |
+| `WORKER_LLM_RELATIONS` | `false` | Reserved: model-extracted relations for the [knowledge graph](../knowledge/ontology.md). No model is wired yet, so turning it on only logs a warning. The deterministic graph is always built. |
 | `WORKER_RECRAWL_CHECK_S` | `300` | How often the worker looks for URL and crawl sources whose `recrawl_every_hours` has passed. |
 | `WORKER_RETENTION_CHECK_S` | `3600` | How often the retention cleanup runs. |
 | `WORKER_PRICE_CHECK_S` | `3600` | How often the worker checks whether the model price list is due for a refresh. |

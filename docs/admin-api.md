@@ -305,7 +305,7 @@ type KImage = { id: UUID; source_id: UUID; url: string; caption: string | null;
 | GET | `/bots/{id}/review` | held items, oldest first: `Page<{ type: "chunk"\|"image"; item: Chunk \| KImage }>`; `?type=` filter |
 | POST | `/bots/{id}/review/decisions` | `{ items: { type: "chunk"\|"image"; id: UUID }[] (1-500); action: "approve"\|"exclude" }` -> `{ updated: number; missing: UUID[] }`. When anything changed, the bot's topic summary is rebuilt (`scb_core.knowledge.topics.TopicSummaryStore`). Sources whose held items are all resolved settle to `ready`. |
 | PATCH | `/chunks/{id}` , `/images/{id}` | `{ state: ItemState }` (also lets an admin re-include an excluded item). Rebuilds the bot's topic summary |
-| POST | `/bots/{id}/retrieval-preview` | test-a-question; `{ question (1-500); top_k? (1-20, default 6) }` -> `{ passages: { chunk: Chunk; score: number; rank_vector: number\|null; rank_text: number\|null }[]; images: KImage[] }`. It calls the bot's own retriever (`KnowledgeRetriever`, the one the answer pipeline uses): hybrid search, approved items only. `rank_vector` and `rank_text` are the passage's places (from 1) in the two lists before fusion, `null` when it was not in that list. No model is called. |
+| POST | `/bots/{id}/retrieval-preview` | test-a-question; `{ question (1-500); top_k? (1-20, default 6) }` -> `{ passages: { chunk: Chunk; score: number; rank_vector: number\|null; rank_text: number\|null; via: "search"\|"section"\|"entity"\|"link"; matched: string[]; section: string; context_before: string; context_after: string }[]; images: KImage[] }`. It calls the bot's own retriever (`KnowledgeRetriever`, the one the answer pipeline uses): hybrid search, approved items only. `rank_vector` and `rank_text` are the passage's places (from 1) in the two lists before fusion, `null` when it was not in that list (always for passages the knowledge graph added). `via` says why the passage is there (`section`: a search hit widened to its heading section; `entity` or `link`: added by the [knowledge graph](knowledge/ontology.md), with the names or anchor text in `matched`), and `section` or `context_before`/`context_after` is the extra text the answer model gets with it. No model is called. |
 
 ## 5. Requests log
 
@@ -525,7 +525,8 @@ type Overrides = { answer?: ModelRef | null; judge?: ModelRef | null };
 type Message = { role: "user" | "assistant"; text: string };   // last must be user, max 12
 type RunResult = {
   reply: string; label: ReplyLabel; language: string | null; images: KImage[];
-  searches: { query: string; passages: { chunk_id: UUID; score: number; text: string }[] }[];
+  searches: { query: string; passages: { chunk_id: UUID; score: number; text: string;
+              via: "search"|"section"|"entity"|"link"; matched: string[] }[] }[];
   cited_chunk_ids: UUID[];
   checks: { grounding: "passed" | "failed" | "skipped"; judge_verdict: string | null };
   stages: StageUsage[];

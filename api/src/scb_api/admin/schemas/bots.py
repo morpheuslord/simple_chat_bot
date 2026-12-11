@@ -5,8 +5,9 @@ from __future__ import annotations
 from typing import Annotated
 from uuid import UUID
 
-from pydantic import BeforeValidator, Field, field_validator
+from pydantic import BeforeValidator, Field, StrictBool, field_validator
 from scb_core.bots import (
+    BotCache,
     BotConfig,
     BotLimits,
     BotLook,
@@ -35,6 +36,7 @@ class BotConfigPatch(ApiModel):
     persona: Annotated[str, Field(max_length=2000)] | None = None
     purpose: Annotated[str, Field(max_length=4000)] | None = None
     instructions: Annotated[str, Field(max_length=8000)] | None = None
+    diagrams: StrictBool | None = None
     restricted_topics: ShortList | None = None
     restricted_patterns: ShortList | None = None
     look: BotLook | None = None
@@ -44,6 +46,7 @@ class BotConfigPatch(ApiModel):
     messages: BotMessages | None = None
     score_weights: Scores | None = None
     extra_injection_patterns: ShortList | None = None
+    cache: BotCache | None = None
 
 
 class _OriginsMixin(ApiModel):

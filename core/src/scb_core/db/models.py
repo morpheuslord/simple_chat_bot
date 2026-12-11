@@ -19,6 +19,7 @@ from sqlalchemy import (
     Computed,
     DateTime,
     Enum,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -42,6 +43,7 @@ from scb_core.db.enums import (
     MediaKind,
     PriceSource,
     ProviderKind,
+    RelationMethod,
     RequestKind,
     SourceKind,
     SourceStatus,
@@ -83,6 +85,10 @@ class Columns:
     @staticmethod
     def json_object() -> Any:
         return mapped_column(JSONB, server_default=text("'{}'::jsonb"), default=dict)
+
+    @staticmethod
+    def json_array() -> Any:
+        return mapped_column(JSONB, server_default=text("'[]'::jsonb"), default=list)
 
 
 class Base(DeclarativeBase):
@@ -225,6 +231,8 @@ class KnowledgeSource(UuidKey, Base):
     )
     error: Mapped[str | None] = mapped_column(Text)
     last_ingested_at: Mapped[datetime | None]
+    # What the source says about itself: description, JSON-LD, per-page title and links.
+    meta: Mapped[dict[str, Any]] = Columns.json_object()
 
 
 class KnowledgeChunk(UuidKey, Base):
@@ -253,8 +261,18 @@ class KnowledgeChunk(UuidKey, Base):
         Columns.choice(ItemState), server_default=ItemState.HELD.value, default=ItemState.HELD
     )
     screen_reasons: Mapped[list[str]] = Columns.text_array()
+    # Title, section path and page or URL (plus an optional model sentence): embedded and
+    # searched with the text, never shown on its own.
+    context: Mapped[str] = mapped_column(Text, server_default="", default="")
+    # The whole heading section around the chunk, when it is small enough to show.
+    section_text: Mapped[str | None] = mapped_column(Text)
+    # Outgoing links inside the chunk: [{"url": ..., "text": ...}].
+    links: Mapped[list[Any]] = Columns.json_array()
     tsv: Mapped[str] = mapped_column(
-        TSVECTOR, Computed("to_tsvector('english'::regconfig, text)", persisted=True)
+        TSVECTOR,
+        Computed(
+            "to_tsvector('english'::regconfig, ((context || ' '::text) || text))", persisted=True
+        ),
     )
     embedding: Mapped[list[float] | None] = mapped_column(Vector(EMBEDDING_DIMENSIONS))
 
@@ -270,6 +288,8 @@ class KnowledgeImage(UuidKey, Base):
     media_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("media.id", ondelete="CASCADE"), index=True
     )
+    # "figure" (inside a document), "page" (a rendered PDF page) or "upload".
+    kind: Mapped[str] = mapped_column(String(16), server_default=text("'figure'"), default="figure")
     caption: Mapped[str | None] = mapped_column(Text)
     ocr_text: Mapped[str | None] = mapped_column(Text)
     location: Mapped[dict[str, Any]] = Columns.json_object()
@@ -289,6 +309,125 @@ class ChunkImage(Base):
     image_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("knowledge_images.id", ondelete="CASCADE"), primary_key=True, index=True
     )
+
+
+# Knowledge graph --------------------------------------------------------------
+#
+# Free structure found at ingest (pages, links, JSON-LD, headings, repeated terms).
+# Every row belongs to one source and goes when the source is re-ingested or deleted.
+# Rows never reach an answer by themselves: retrieval only follows them to approved chunks.
+
+
+class KnowledgePage(UuidKey, Base):
+    """One fetched web page of a URL or crawl source."""
+
+    __tablename__ = "knowledge_pages"
+    __table_args__ = (
+        UniqueConstraint("source_id", "url"),
+        Index("ix_knowledge_pages_bot_id_url_key", "bot_id", "url_key"),
+    )
+
+    bot_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("bots.id", ondelete="CASCADE"))
+    source_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("knowledge_sources.id", ondelete="CASCADE")
+    )
+    # As fetched (chunks carry the same value in location.url) ...
+    url: Mapped[str] = mapped_column(Text)
+    # ... and normalised (no fragment or trailing slash, lower-case host), to join links on.
+    url_key: Mapped[str] = mapped_column(Text)
+    canonical: Mapped[str | None] = mapped_column(Text)
+    title: Mapped[str | None] = mapped_column(Text)
+    description: Mapped[str | None] = mapped_column(Text)
+
+
+class KnowledgePageLink(UuidKey, Base):
+    """A link from a page to another page of the same site, with the words that were linked."""
+
+    __tablename__ = "knowledge_page_links"
+    __table_args__ = (Index("ix_knowledge_page_links_bot_id_target_key", "bot_id", "target_key"),)
+
+    bot_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("bots.id", ondelete="CASCADE"))
+    source_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("knowledge_sources.id", ondelete="CASCADE"), index=True
+    )
+    page_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("knowledge_pages.id", ondelete="CASCADE"), index=True
+    )
+    # Normalised like knowledge_pages.url_key; the target may belong to another source.
+    target_key: Mapped[str] = mapped_column(Text)
+    anchor_text: Mapped[str] = mapped_column(Text, server_default=text("''"), default="")
+
+
+class KnowledgeEntity(UuidKey, Base):
+    """A named thing: organisation, product, service, page, section, repeated term ..."""
+
+    __tablename__ = "knowledge_entities"
+    __table_args__ = (
+        UniqueConstraint("source_id", "norm_name", "type"),
+        Index("ix_knowledge_entities_bot_id_norm_name", "bot_id", "norm_name"),
+        Index(
+            "ix_knowledge_entities_norm_name_trgm",
+            "norm_name",
+            postgresql_using="gin",
+            postgresql_ops={"norm_name": "gin_trgm_ops"},
+        ),
+        Index("ix_knowledge_entities_aliases_gin", "aliases", postgresql_using="gin"),
+    )
+
+    bot_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("bots.id", ondelete="CASCADE"))
+    source_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("knowledge_sources.id", ondelete="CASCADE"), index=True
+    )
+    # Set for a page's own entity (its title), so links and anchors lead to the page.
+    page_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("knowledge_pages.id", ondelete="CASCADE"), index=True
+    )
+    name: Mapped[str] = mapped_column(String(200))
+    # scb_core.knowledge.graph.EntityNames.normalise(name); questions are matched on it.
+    norm_name: Mapped[str] = mapped_column(String(200))
+    type: Mapped[str] = mapped_column(String(32))
+    # Other names, normalised the same way (JSON-LD alternateName, link anchor texts, acronyms).
+    aliases: Mapped[list[str]] = Columns.text_array()
+
+
+class KnowledgeEntityMention(Base):
+    """An entity named in a chunk."""
+
+    __tablename__ = "knowledge_entity_mentions"
+
+    entity_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("knowledge_entities.id", ondelete="CASCADE"), primary_key=True
+    )
+    chunk_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("knowledge_chunks.id", ondelete="CASCADE"), primary_key=True, index=True
+    )
+    bot_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("bots.id", ondelete="CASCADE"))
+    count: Mapped[int] = mapped_column(Integer, server_default=text("1"), default=1)
+
+
+class KnowledgeRelation(UuidKey, Base):
+    """`subject predicate object`, e.g. `Detection part_of Managed security`."""
+
+    __tablename__ = "knowledge_relations"
+
+    bot_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("bots.id", ondelete="CASCADE"))
+    source_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("knowledge_sources.id", ondelete="CASCADE"), index=True
+    )
+    subject_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("knowledge_entities.id", ondelete="CASCADE"), index=True
+    )
+    predicate: Mapped[str] = mapped_column(String(64))
+    object_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("knowledge_entities.id", ondelete="CASCADE"), index=True
+    )
+    # The chunk the fact was read from, when there is one (JSON-LD facts have none).
+    chunk_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("knowledge_chunks.id", ondelete="CASCADE"), index=True
+    )
+    method: Mapped[RelationMethod] = mapped_column(Columns.choice(RelationMethod))
+    # 1 for a stated fact; the number of shared chunks for a co-occurrence.
+    weight: Mapped[float] = mapped_column(Float, server_default=text("1"), default=1.0)
 
 
 class BotTopicSummary(UuidKey, Base):

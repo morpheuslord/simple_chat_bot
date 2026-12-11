@@ -147,6 +147,31 @@ class TestBots:
         await signed_in.patch(f"/bots/{bot['id']}", json={"config": {"models": None}})
         assert signed_in.bots.last_update["config"] == {"models": None}
 
+    def test_patch_accepts_every_config_section(self) -> None:
+        # A config field missing from the patch model makes every dashboard save fail
+        # with "Extra inputs are not permitted" (this happened to diagrams and cache).
+        from scb_api.admin.schemas.bots import BotConfigPatch
+        from scb_core.bots import BotConfig
+
+        assert set(BotConfigPatch.model_fields) == set(BotConfig.model_fields)
+
+    async def test_patch_saves_diagrams_and_cache(self, signed_in: Harness) -> None:
+        bot = (await signed_in.post("/bots", json={"name": "x"})).json()
+        body = {
+            "config": {
+                "diagrams": False,
+                "cache": {
+                    "enabled": True,
+                    "similarity_threshold": 0.9,
+                    "ttl_hours": 24,
+                    "max_entries": 100,
+                },
+            }
+        }
+        r = await signed_in.patch(f"/bots/{bot['id']}", json=body)
+        assert r.status_code == 200, r.text
+        assert sorted(signed_in.bots.last_update["config"]) == ["cache", "diagrams"]
+
     async def test_patch_rejects_unknown_and_wrongly_typed(self, signed_in: Harness) -> None:
         bot = (await signed_in.post("/bots", json={"name": "x"})).json()
         for body in (

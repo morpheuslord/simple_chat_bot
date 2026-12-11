@@ -22,7 +22,12 @@ from scb_worker.ingestion.media import MediaStore
 from scb_worker.ingestion.repository import KnowledgeRepository
 from scb_worker.maintenance import Heartbeat, RetentionCleaner, ScheduledTask
 from scb_worker.processing import (
+    ContextualRetrieval,
+    ContextualRetrievalSettings,
     KnowledgeChunker,
+    LlmRelations,
+    LlmRelationSettings,
+    OntologyExtractor,
     ProcessingLimits,
     SourceConverter,
     SourceProcessor,
@@ -43,6 +48,14 @@ class WorkerSettings(BaseSettings):
     # How often to look whether the model price list is due, and how old it may get.
     worker_price_check_s: float = 3600.0
     worker_price_refresh_s: float = 86400.0
+    # Model-written chunk context ("contextual retrieval"). Off: it costs a model call per
+    # chunk, and no model is wired to the worker yet.
+    worker_contextual_retrieval: bool = False
+    # Keep a picture of each PDF page with text (held for review like every image).
+    worker_page_images: bool = False
+    # Model-extracted knowledge-graph relations. Off: it costs a model call per chunk, and
+    # no model is wired to the worker yet. The deterministic graph is always built.
+    worker_llm_relations: bool = False
 
 
 class WorkerApplication:
@@ -57,10 +70,34 @@ class WorkerApplication:
 
     def build_runner(self) -> WorkerRunner:
         tuning, settings = self._tuning, self._settings
-        limits = ProcessingLimits()
+        limits = ProcessingLimits(max_page_images=50 if tuning.worker_page_images else 0)
+        chunker = KnowledgeChunker(limits.max_chunk_tokens)
+        if tuning.worker_contextual_retrieval:
+            logging.getLogger(__name__).warning(
+                "WORKER_CONTEXTUAL_RETRIEVAL is on but no model is wired to the worker yet; "
+                "chunks keep their plain context line."
+            )
+        if tuning.worker_llm_relations:
+            logging.getLogger(__name__).warning(
+                "WORKER_LLM_RELATIONS is on but no model is wired to the worker yet; "
+                "the knowledge graph keeps its deterministic relations."
+            )
+        ontology = OntologyExtractor()
         processor = SourceProcessor(
             converter=SourceConverter(limits, threads=tuning.worker_threads),
-            chunker=KnowledgeChunker(limits.max_chunk_tokens),
+            chunker=chunker,
+            contextual=ContextualRetrieval(
+                chunker,
+                contextualizer=None,
+                settings=ContextualRetrievalSettings(enabled=tuning.worker_contextual_retrieval),
+            ),
+            limits=limits,
+            ontology=ontology,
+            relations=LlmRelations(
+                ontology,
+                extractor=None,
+                settings=LlmRelationSettings(enabled=tuning.worker_llm_relations),
+            ),
         )
         queue = IngestionQueue(self._redis, self._database, self._clock)
         ingestor = SourceIngestor(

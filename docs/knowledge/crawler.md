@@ -1,6 +1,6 @@
 # Web crawler
 
-The worker has its own crawler. It fetches pages, and Docling converts the HTML.
+The worker has its own crawler. It fetches pages, strips menus, headers, footers, cookie banners and blocks that repeat across the crawl, then Docling converts the main content. Every link on a page (menus included) is kept on the source as link data with its anchor text, so navigation is not lost, it just does not become chunks. See [Ingestion](../flows/ingestion.md) for the clean-up rules.
 
 ```mermaid
 flowchart TD
@@ -46,7 +46,7 @@ If the start URL points at a private address, is blocked by `robots.txt`, or can
 
 - Start from a documentation index, not your homepage.
 - Use a small `max_pages` first (20 to 50), review, then widen.
-- Exclude noise: login pages, legal boilerplate and cookie banners add chunks that dilute retrieval. Prefer uploading clean exports of key pages.
+- Exclude noise: login pages and legal boilerplate still add chunks that dilute retrieval (menus, footers and cookie banners are removed automatically). Prefer uploading clean exports of key pages.
 - Re-crawl on a schedule only for pages that change.
 
 ## Crawled pages and the review queue

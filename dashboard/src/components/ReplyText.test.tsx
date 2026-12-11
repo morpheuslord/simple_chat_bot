@@ -14,6 +14,14 @@ vi.mock("mermaid", () => ({ default: mermaid }));
 const F = "```";
 
 describe("ReplyText", () => {
+  it("shows light Markdown as formatting and drops relative links", () => {
+    const { container } = render(<ReplyText text={"**Hi**\n- one\n- [MSSP](../mssp.html)"} />);
+    expect(container.querySelector("strong")?.textContent).toBe("Hi");
+    expect(container.querySelectorAll("li")).toHaveLength(2);
+    expect(container.querySelector("a")).toBeNull();
+    expect(container.textContent).not.toContain("**");
+  });
+
   it("draws a diagram like the widget, with the source behind View as text", async () => {
     const { container } = render(<ReplyText text={`Steps:\n${F}mermaid\nflowchart LR\n  A[Start] --> B[End]\n${F}\nDone.`} />);
     await waitFor(() => expect(container.querySelector(".scb-diagram")?.getAttribute("data-state")).toBe("ready"));

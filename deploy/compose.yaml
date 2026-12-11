@@ -155,6 +155,7 @@ services:
     environment:
       <<: *app-env
       OMP_NUM_THREADS: ${WORKER_THREADS:-2}
+      WORKER_PAGE_IMAGES: ${WORKER_PAGE_IMAGES:-false}
     depends_on:
       api-admin:
         condition: service_healthy

@@ -165,5 +165,7 @@ class SessionController:
         standing = await self._gateway.admit(identity, bot)
         origins = OriginPolicy(bot.allowed_origins, self._allow_http_localhost)
         if not origins.allows(parent_origin):
-            raise GatewayRejection(ErrorCode.UNAVAILABLE, "origin-removed", bot=bot)
+            # Never scored: the ticket was ours, so the entry was removed or is inactive here.
+            reason = "origin-inactive" if origins.listed(parent_origin) else "origin-removed"
+            raise GatewayRejection(ErrorCode.UNAVAILABLE, reason, bot=bot)
         return bot, standing

@@ -105,10 +105,13 @@ class ChatController:
             reverify_after=standing.reverify_after,
         )
         self._check_progress(progress.status, bot)
-        if not OriginPolicy(bot.allowed_origins, self._allow_http_localhost).allows(
-            progress.parent_origin
-        ):
-            raise GatewayRejection(ErrorCode.UNAVAILABLE, "origin-removed", bot=bot)
+        origins = OriginPolicy(bot.allowed_origins, self._allow_http_localhost)
+        if not origins.allows(progress.parent_origin):
+            # Never scored: the session was ours, so the entry was removed or is inactive here.
+            reason = (
+                "origin-inactive" if origins.listed(progress.parent_origin) else "origin-removed"
+            )
+            raise GatewayRejection(ErrorCode.UNAVAILABLE, reason, bot=bot)
 
         reply = await self._answer(bot, claims.sid, body.message)
         score_delta = 0

@@ -1,9 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import type { Chunk, ItemState, KImage, ReviewItem, Source, SourceStatus } from "../api/types";
+import type { Chunk, ItemState, KImage, PreviewPassage, ReviewItem, Source, SourceStatus } from "../api/types";
 import { useApi, useAuth, usePagedList } from "../app/context";
 import { ReadOnlyNote } from "../components/access";
 import { BotSelect } from "../components/pickers";
+import { ViaBadge } from "../components/Trace";
 import { Badge, Card, CheckField, ConfirmButton, Empty, ErrorNote, LoadMore, Loading, PageHead, SelectField, Tabs, TextField, type Tone } from "../components/ui";
 import { BotForm } from "../lib/botForm";
 import { Format } from "../lib/format";
@@ -374,6 +375,28 @@ function ReviewTab({ botId }: { botId: string }) {
   );
 }
 
+/** What the answer model gets around a passage: its whole section, or its neighbours. */
+function PassageContext({ passage }: { passage: PreviewPassage }) {
+  const parts = passage.section
+    ? [{ label: "Section", text: passage.section }]
+    : [
+        { label: "Before", text: passage.context_before },
+        { label: "After", text: passage.context_after },
+      ].filter((part) => part.text);
+  if (parts.length === 0) return null;
+  return (
+    <details>
+      <summary>Context sent with it</summary>
+      {parts.map((part) => (
+        <div key={part.label}>
+          <div className="hint">{part.label}</div>
+          <div className="pre-wrap">{Format.truncate(part.text, 1200)}</div>
+        </div>
+      ))}
+    </details>
+  );
+}
+
 function RetrievalTab({ botId }: { botId: string }) {
   const api = useApi();
   const [question, setQuestion] = useState("");
@@ -406,9 +429,10 @@ function RetrievalTab({ botId }: { botId: string }) {
           {run.data.passages.map((p) => (
             <div key={p.chunk.id} className="passage">
               <div className="hint">
-                score {p.score.toFixed(4)} · vector rank {p.rank_vector ?? Format.dash} · text rank {p.rank_text ?? Format.dash}
+                score {p.score.toFixed(4)} · vector rank {p.rank_vector ?? Format.dash} · text rank {p.rank_text ?? Format.dash} <ViaBadge via={p.via} matched={p.matched} />
               </div>
               <div className="pre-wrap">{Format.truncate(p.chunk.text, 600)}</div>
+              <PassageContext passage={p} />
             </div>
           ))}
           {run.data.images.length > 0 && (

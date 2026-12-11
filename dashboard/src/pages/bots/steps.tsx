@@ -48,7 +48,7 @@ export function IdentityStep({ draft, errors, update, readOnly, embed, embedLoad
             value={draft.allowedOrigins}
             onChange={(v) => set(update, "allowedOrigins", v)}
             error={errors.allowedOrigins}
-            hint="Exact https origins, https://*.example.com for subdomains, or http://localhost while testing. Up to 50."
+            hint="Origins only, never a path: https://example.com covers every page on it. www.example.com is a different origin, so list it too, or use https://*.example.com (subdomains) plus the bare domain. http://localhost works only on a non-production server. Up to 50."
           />
         </FormSection>
       </Editable>

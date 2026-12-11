@@ -148,6 +148,7 @@ nav:
       - OCR and images: knowledge/ocr-and-images.md
       - Screening and review queue: knowledge/screening.md
       - Web crawler: knowledge/crawler.md
+      - Knowledge graph: knowledge/ontology.md
       - Writing good knowledge: knowledge/writing-knowledge.md
   - Providers and models:
       - providers/index.md

@@ -8,6 +8,62 @@ Every version lives in `pyproject.toml` (root, `core`, `api`, `worker`) and in
 `widget/package.json` and `dashboard/package.json`. The release workflow
 refuses a release whose tag does not match all of them.
 
+## [0.1.3] - 2026-12-11
+
+### Upgrade note
+- Migrations 0005 and 0006 run on start-up (0006 enables the `pg_trgm`
+  extension). Re-ingest your sources afterwards: existing chunks keep working,
+  but only re-ingested sources get the cleaner text, context lines, sections and
+  the knowledge graph.
+
+### Fixed
+- Saving a bot in the dashboard failed with "Extra inputs are not permitted" on
+  `config.diagrams` and `config.cache`: the update schema lacked both fields. A
+  test now keeps it in step with the bot configuration.
+- An owner testing their own embed could get their IP banned: a Referer from a
+  listed but inactive origin (such as `http://localhost` on a production
+  server) was scored as a header mismatch. It is still refused, but logged as
+  `origin-inactive` and never scored. The allowed-origins hint explains that
+  paths never matter, `www` is a separate origin, and localhost only works off
+  production.
+- Visitors saw raw Markdown (`**`, `[label](url)`, list markers) in answers.
+- Correct answers with numbered lists or Markdown were marked `grounding:
+  failed`; an embedder failure during grounding could crash the request.
+
+### Added
+- The chat widget renders a safe Markdown subset in bot replies: bold, italic,
+  lists, inline code and https links, built as DOM nodes. Links hiding another
+  host, quotes or non-https targets fall back to plain text.
+- Knowledge graph (migration 0006): crawled pages and their links, entities from
+  JSON-LD, the heading tree, link anchors and repeated terms, their mentions and
+  relations. Answers may pull in up to 4 extra approved chunks about entities in
+  the question or on linked pages. The dashboard trace shows why each passage
+  was added. See Knowledge, Ontology.
+- `WORKER_PAGE_IMAGES` (off by default) keeps a picture of each PDF page with
+  text, so answers can show the page. Every image waits for approval, so with it
+  on every PDF lands in review.
+- Research notes on the knowledge pipeline in
+  `docs/internals/knowledge-pipeline-research.md`.
+
+### Changed
+- Web pages are cleaned before chunking: only the main content is kept; nav,
+  header, footer, menus, cookie banners and blocks repeated across a crawl are
+  dropped; charsets are detected; relative links are resolved; glued words are
+  fixed; JSON-LD FAQs become question and answer chunks.
+- PDFs are checked page by page and only pages with a missing or broken text
+  layer are read with OCR (one full OCR pass when that would mean many runs).
+- Chunks are section-aware, about 400 tokens with overlap inside a section,
+  tiny pieces merged, never just a heading or a list of links, and carry a
+  "Title > Section (page | URL)" context line in what gets embedded and
+  searched (migration 0005).
+- Retrieval takes 50 + 50 candidates, drops navigation and duplicate chunks,
+  picks 10 passages with MMR (was 6), and adds each passage's neighbours or its
+  heading section, built at question time from approved chunks only, within a
+  separate 10,000-character context budget.
+- The answer brief asks for complete, structured answers that use every
+  relevant passage, in light Markdown. The judge sees the same context.
+- Source metadata stored per crawl is capped at 256 KB.
+
 ## [0.1.2] - 2026-12-10
 
 ### Added
