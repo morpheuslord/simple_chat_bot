@@ -555,6 +555,50 @@ body {
   text-align: center;
 }
 
+/* Light Markdown in bot replies. White space is kept inside a paragraph, so
+   the blocks themselves carry all the spacing. */
+.scb-bubble p,
+.scb-bubble ul,
+.scb-bubble ol {
+  margin: 0;
+}
+
+.scb-bubble p + p,
+.scb-bubble p + ul,
+.scb-bubble p + ol,
+.scb-bubble ul + p,
+.scb-bubble ol + p,
+.scb-bubble ul + ol,
+.scb-bubble ol + ul {
+  margin-top: var(--scb-block-gap, 0.6em);
+}
+
+.scb-root[data-density="compact"] .scb-bubble {
+  --scb-block-gap: 0.4em;
+}
+
+.scb-bubble ul,
+.scb-bubble ol {
+  padding-inline-start: 1.25em;
+}
+
+.scb-bubble li + li {
+  margin-top: 0.2em;
+}
+
+.scb-bubble strong {
+  font-weight: 650;
+}
+
+.scb-bubble code {
+  padding: 0.05em 0.3em;
+  border-radius: 4px;
+  background: rgb(var(--scb-shadow) / 0.1);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.92em;
+  white-space: pre-wrap;
+}
+
 .scb-bubble a {
   color: inherit;
   text-decoration: underline;
