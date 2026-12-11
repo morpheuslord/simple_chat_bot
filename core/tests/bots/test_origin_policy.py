@@ -147,10 +147,49 @@ class TestLocalhost:
         assert not policy.allows("http://localhost.evil.com:5173")
         assert not policy.allows("https://localhost:5173")
 
+    def test_listed_counts_inactive_localhost(self) -> None:
+        policy = OriginPolicy(["https://www.company.com", "http://localhost:5173"])
+        assert not policy.allows("http://localhost:5173")
+        assert policy.listed("http://localhost:5173")
+        assert policy.listed("https://www.company.com")
+        assert not policy.listed("http://localhost:3000")
+        assert not policy.listed("http://localhost.evil.com:5173")
+
     @pytest.mark.parametrize("entry", ["http://example.com", "http://127.0.0.1", "http://*.lan"])
     def test_plain_http_is_only_for_localhost(self, entry: str) -> None:
         with pytest.raises(InvalidOrigin):
             OriginPolicy([entry], allow_http_localhost=True)
+
+
+class TestListed:
+    @pytest.mark.parametrize(
+        "origin",
+        ["https://www.company.com", "https://a.example.com", "https://shop.partner.io:8443"],
+    )
+    def test_true_for_covered_origins(self, origin: str) -> None:
+        assert POLICY.listed(origin)
+
+    @pytest.mark.parametrize(
+        "origin",
+        [
+            None,
+            "",
+            "https://company.com",
+            "https://example.com",
+            "https://www.company.com/path",
+            "https://evilexample.com",
+            "https://*.example.com",
+            "javascript:alert(1)",
+            "https://www.company.com\r\nX: 1",
+        ],
+    )
+    def test_false_for_everything_else(self, origin: str | None) -> None:
+        assert not POLICY.listed(origin)
+
+    def test_matches_allows_when_all_entries_active(self) -> None:
+        policy = OriginPolicy(["http://localhost:5173", "https://a.io"], True)
+        for origin in ["http://localhost:5173", "https://a.io", "https://b.io"]:
+            assert policy.listed(origin) == policy.allows(origin)
 
 
 class TestConfiguredEntries:
