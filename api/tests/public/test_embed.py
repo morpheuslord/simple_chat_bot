@@ -7,6 +7,7 @@ import pytest
 from scb_api.security.tokens import EmbedTicketClaims
 from scb_core.bots import BotConfig
 from scb_core.crypto import TokenAudience
+from scb_core.settings import AppSettings, Environment
 
 if TYPE_CHECKING:
     from tests.public.conftest import Harness
@@ -323,6 +324,34 @@ async def test_wildcard_subdomain_origin(harness: Harness) -> None:
     assert "frame-ancestors https://*.example.com" in ok.headers["content-security-policy"]
     bad = await harness.embed(referer="https://example.com.evil.net/")
     assert "scb-config" not in bad.text
+
+
+class TestLocalhostOnProduction:
+    """A localhost entry the owner listed is inactive in production: refused, never scored."""
+
+    @pytest.fixture
+    def settings(self, settings: AppSettings) -> AppSettings:
+        return settings.model_copy(update={"environment": Environment.PRODUCTION})
+
+    async def test_listed_but_inactive_localhost_is_refused_without_score(
+        self, harness: Harness
+    ) -> None:
+        await harness.update_bot(allowed_origins=["http://localhost", "https://www.example.com"])
+        for _ in range(8):
+            response = await harness.embed(referer="http://localhost/page")
+            assert UNAVAILABLE in response.text
+            assert "scb-config" not in response.text
+        rows = await harness.security_rows()
+        assert {r.details["reason"] for r in rows} == {"origin-inactive"}
+        assert all(r.score_delta == 0 for r in rows)
+        assert await harness.score() == 0
+        assert await harness.ban() is None
+
+    async def test_unlisted_origin_still_scores(self, harness: Harness) -> None:
+        await harness.update_bot(allowed_origins=["http://localhost", "https://www.example.com"])
+        await harness.embed(referer="http://localhost:3000/")
+        assert await harness.reasons() == ["referer-mismatch"]
+        assert await harness.score() == 5
 
 
 async def test_localhost_parent_allowed_outside_production(harness: Harness) -> None:
