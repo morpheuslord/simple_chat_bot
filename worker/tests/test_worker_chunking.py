@@ -9,7 +9,7 @@ from __future__ import annotations
 from itertools import pairwise
 
 import pytest
-from docling_core.types.doc import DocItemLabel, DoclingDocument
+from docling_core.types.doc import BoundingBox, DocItemLabel, DoclingDocument, ProvenanceItem
 from scb_core.knowledge.models import ChunkDraft, ConvertedSource, SourceLocation
 from scb_worker.processing import (
     ChunkingSettings,
@@ -98,19 +98,21 @@ class TestSizingAndOverlap:
 
 
 class TestSmallPiecesAndNoise:
-    def test_tiny_sections_merge_under_their_parent(
+    def test_tiny_sections_are_not_merged_across_headings(
         self, converter: SourceConverter, counter: WordCounter
     ) -> None:
+        # Small chunks merge only inside the exact same heading path, so one flagged
+        # line can never hold a sibling section's clean text.
         body = (
             "<h1>FAQ</h1>"
             "<h2>Opening hours</h2><p>We open at nine.</p>"
             "<h2>Weekends</h2><p>Closed on Sundays.</p>"
         )
         chunks = chunker_for(counter).chunk(html_doc(converter, body)).chunks
-        assert len(chunks) == 1
-        [chunk] = chunks
-        assert chunk.headings == ["FAQ"]
-        assert chunk.text == "Opening hours\nWe open at nine.\nWeekends\nClosed on Sundays."
+        assert [(c.headings, c.text) for c in chunks] == [
+            (["FAQ", "Opening hours"], "We open at nine."),
+            (["FAQ", "Weekends"], "Closed on Sundays."),
+        ]
 
     def test_tiny_trailing_piece_is_merged(
         self, converter: SourceConverter, counter: WordCounter
@@ -171,6 +173,72 @@ class TestSmallPiecesAndNoise:
         assert [(link.url, link.text) for link in chunk.links] == [
             ("https://example.com/pricing", "our pricing")
         ]
+
+
+class TestPictures:
+    """A picture is not text: Docling's placeholder must never reach a chunk."""
+
+    @staticmethod
+    def assert_clean(chunks: list[ChunkDraft]) -> None:
+        for chunk in chunks:
+            assert chunk.text.strip()
+            assert "<!--" not in chunk.text and "image -->" not in chunk.text
+            assert "<!--" not in chunk.contextualized_text
+
+    def test_picture_without_text_makes_no_chunk(self, counter: WordCounter) -> None:
+        doc = DoclingDocument(name="shapes")
+        doc.add_picture()
+        assert chunker_for(counter).chunk(doc).chunks == []
+
+    def test_picture_caption_is_kept_without_the_placeholder(self, counter: WordCounter) -> None:
+        doc = DoclingDocument(name="chart")
+        caption = doc.add_text(label=DocItemLabel.CAPTION, text="Sales rose in May.")
+        doc.add_picture(caption=caption)
+        chunks = chunker_for(counter).chunk(doc).chunks
+        assert [c.text for c in chunks] == ["Sales rose in May."]
+        self.assert_clean(chunks)
+
+    def test_text_around_a_picture_stays_and_the_placeholder_goes(
+        self, counter: WordCounter
+    ) -> None:
+        doc = DoclingDocument(name="page")
+        doc.add_text(label=DocItemLabel.PARAGRAPH, text=sentences("Alpha", 3))
+        doc.add_picture()
+        doc.add_text(label=DocItemLabel.PARAGRAPH, text=sentences("Beta", 3))
+        chunks = chunker_for(counter).chunk(doc).chunks
+        assert chunks
+        self.assert_clean(chunks)
+        joined = " ".join(c.text for c in chunks)
+        assert "Alpha" in joined and "Beta" in joined
+
+
+class TestBareHeadings:
+    """OCR often labels the only line of a scanned page a heading; that text must stay."""
+
+    @staticmethod
+    def on_page(page: int, text: str) -> ProvenanceItem:
+        box = BoundingBox(l=10, t=10, r=200, b=40)
+        return ProvenanceItem(page_no=page, bbox=box, charspan=(0, len(text)))
+
+    def test_a_heading_ending_a_scanned_page_is_kept(self, counter: WordCounter) -> None:
+        doc = DoclingDocument(name="mixed")
+        body = sentences("Refunds", 3)
+        doc.add_heading(text="Refunds", level=1, prov=self.on_page(1, "Refunds"))
+        doc.add_text(label=DocItemLabel.PARAGRAPH, text=body, prov=self.on_page(1, body))
+        last = "Delivery takes three days"
+        doc.add_heading(text=last, level=1, prov=self.on_page(2, last))
+        chunks = chunker_for(counter).chunk(doc).chunks
+        [kept] = [c for c in chunks if c.text == last]
+        assert kept.location.page == 2
+        assert any("Refunds" in c.text for c in chunks)
+
+    def test_a_parent_heading_is_not_a_chunk_of_its_own(self, counter: WordCounter) -> None:
+        doc = DoclingDocument(name="site")
+        doc.add_heading(text="Services", level=1)
+        doc.add_heading(text="Managed security", level=2)
+        doc.add_text(label=DocItemLabel.PARAGRAPH, text=sentences("Detection", 3))
+        chunks = chunker_for(counter).chunk(doc).chunks
+        assert chunks and all(c.text.strip() != "Services" for c in chunks)
 
 
 class TestContext:

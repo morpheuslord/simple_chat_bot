@@ -17,6 +17,19 @@ refuses a release whose tag does not match all of them.
   the knowledge graph.
 
 ### Fixed
+- Occasional "Bad Gateway" (502) in the chat: the public API kept idle connections
+  for 5 seconds while the Cloudflare tunnel reuses them for 90, so a message sent
+  after a pause could land on a closed connection. Idle connections now stay open
+  for 120 seconds, and the tunnel waits for the API to be healthy before it starts.
+- The chat's Turnstile check no longer gives up when it expires, times out or hits a
+  passing error: Cloudflare refreshes and retries it, and a check that does fail
+  can be retried with the next message.
+- A scanned PDF page whose only text OCR reads as a heading is no longer dropped,
+  and picture placeholders no longer become knowledge chunks.
+- Small sections are no longer merged across headings, so one flagged line cannot
+  hold back a neighbouring section's clean text.
+- Passages with near-identical embeddings but different words (for example two
+  plans with different prices) are both kept.
 - Saving a bot in the dashboard failed with "Extra inputs are not permitted" on
   `config.diagrams` and `config.cache`: the update schema lacked both fields. A
   test now keeps it in step with the bot configuration.

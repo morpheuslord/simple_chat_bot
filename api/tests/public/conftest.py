@@ -233,14 +233,23 @@ class Harness:
 
 
 @pytest.fixture
+def app_settings(settings: AppSettings) -> AppSettings:
+    """Settings the public app is built with. `settings` itself is session scoped
+    (the test database is provisioned from it), so tests that need different app
+    settings override this fixture instead."""
+    return settings
+
+
+@pytest.fixture
 async def harness(
-    settings: AppSettings,
+    app_settings: AppSettings,
     database: Database,
     redis_store: RedisStore,
     clock: FrozenClock,
     bot_factory: BotFactory,
     tmp_path: Path,
 ) -> AsyncIterator[Harness]:
+    settings = app_settings
     static_dir = tmp_path / "static"
     (static_dir / "widget").mkdir(parents=True)
     (static_dir / "loader.js").write_text("console.log('loader')")

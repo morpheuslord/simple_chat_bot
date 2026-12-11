@@ -6,6 +6,7 @@ import pytest
 from scb_core.knowledge import ConvertedSource
 from scb_worker.processing import (
     CrawlSettings,
+    PdfOcrPolicy,
     ProcessingLimits,
     SourceConverter,
     SourceProcessor,
@@ -92,11 +93,19 @@ class TestDocuments:
         assert "Refunds" in (page.ocr_text or "")
         assert result.chunks[0].context.endswith("(page 1)")
 
-    async def test_mixed_pdf_ocrs_only_the_scanned_page(
-        self, processor: SourceProcessor, samples: SampleFiles
+    @pytest.mark.parametrize(
+        "policy",
+        [PdfOcrPolicy(), PdfOcrPolicy(max_ocr_runs=1)],
+        ids=["pass-per-run", "one-full-ocr-pass"],
+    )
+    async def test_mixed_pdf_keeps_every_page(
+        self, samples: SampleFiles, policy: PdfOcrPolicy
     ) -> None:
+        processor = SourceProcessor(converter=SourceConverter(policy=policy))
+        # Page 1 needs at least `min_chars` of text to count as a real text layer.
         pdf = samples.mixed_pdf(
-            ["Refunds are processed in five working days"], ["Delivery takes three days"]
+            ["Refunds are processed in five working days after approval"],
+            ["Delivery takes three days"],
         )
         stages: list[str] = []
 
@@ -106,7 +115,7 @@ class TestDocuments:
         result = await processor.process_file("mixed.pdf", pdf, on_stage=record)
         assert "ocr" in stages
         text = all_text(result).lower()
-        assert "refunds are processed in five working days" in text
+        assert "refunds are processed in five working days after approval" in text
         assert "delivery takes three days" in text
         assert {c.location.page for c in result.chunks} == {1, 2}
         assert any("read with OCR" in w for w in result.warnings)

@@ -180,8 +180,9 @@ async def test_aliases_and_fuzzy_names_match(
     by_alias = await seeder.chunk(
         bot.id, source, "Our analysts answer within minutes.", embed=False
     )
+    # No word shared with the question, so only the entity can bring it in.
     by_fuzzy = await seeder.chunk(
-        bot.id, source, "Backups run nightly to two regions.", embed=False
+        bot.id, source, "Snapshots are copied nightly to two regions.", embed=False
     )
     await seeder.entity(
         bot.id, source, "Managed Security Service Provider", [by_alias], aliases=["MSSP"]

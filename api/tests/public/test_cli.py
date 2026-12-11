@@ -67,6 +67,8 @@ class TestServe:
         assert seen["access_log"] is False
         assert seen["server_header"] is False
         assert seen["proxy_headers"] is False
+        # Longer than cloudflared's 90 s idle reuse, or idle connections end in a 502.
+        assert seen["timeout_keep_alive"] > 90
 
     def test_admin_missing_is_a_clean_error(
         self, settings: AppSettings, monkeypatch: pytest.MonkeyPatch

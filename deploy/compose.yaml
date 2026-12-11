@@ -194,8 +194,10 @@ services:
     command: ["tunnel", "--no-autoupdate", "run"]
     environment:
       TUNNEL_TOKEN: ${TUNNEL_TOKEN:?set TUNNEL_TOKEN}
+    # The image's health check: the tunnel sends no traffic before the app answers.
     depends_on:
-      - api-public
+      api-public:
+        condition: service_healthy
     read_only: true
     <<: *hardening
     networks: [edge]

@@ -3,8 +3,21 @@
 from __future__ import annotations
 
 import io
+import sys
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
+from docling.datamodel.base_models import ConversionStatus
+from docling.document_converter import DocumentConverter
+from docling_core.types.doc import (
+    BoundingBox,
+    DocItemLabel,
+    DoclingDocument,
+    ProvenanceItem,
+    Size,
+    TextItem,
+)
 from PIL import Image
 from scb_worker.processing import (
     PageQuality,
@@ -67,6 +80,59 @@ class TestPageQualityJudge:
         assert strict.judge(strict.measure(1, GOOD, 0.0)).needs_ocr
 
 
+class FakeDocling:
+    """Stands in for Docling: one text item per page in the asked range, saying how it was read.
+
+    Pages in `drop` are left out, the way Docling leaves out a page it failed on.
+    """
+
+    def __init__(
+        self, full_page_ocr: bool, total: int, calls: list[Any], drop: frozenset[int]
+    ) -> None:
+        self._ocr = full_page_ocr
+        self._total = total
+        self._calls = calls
+        self._drop = drop
+
+    def convert(self, stream: Any, *, page_range: tuple[int, int], **_: Any) -> SimpleNamespace:
+        self._calls.append((self._ocr, page_range))
+        document = DoclingDocument(name="part")
+        first, last = page_range
+        for number in range(first, min(last, self._total) + 1):
+            if number in self._drop:
+                continue
+            document.add_page(page_no=number, size=Size(width=600, height=800))
+            text = f"page {number} by {'ocr' if self._ocr else 'text layer'}"
+            box = BoundingBox(l=0, t=0, r=10, b=10)
+            prov = ProvenanceItem(page_no=number, bbox=box, charspan=(0, len(text)))
+            document.add_text(label=DocItemLabel.TEXT, text=text, prov=prov)
+        return SimpleNamespace(status=ConversionStatus.SUCCESS, errors=[], document=document)
+
+
+class FakeDoclingConverter(SourceConverter):
+    """A SourceConverter whose Docling is FakeDocling: the run planning and joining are real."""
+
+    def __init__(
+        self, total: int, policy: PdfOcrPolicy | None = None, drop: frozenset[int] = frozenset()
+    ) -> None:
+        super().__init__(policy=policy)
+        self.calls: list[tuple[bool, tuple[int, int]]] = []
+        self._total = total
+        self._drop = drop
+
+    def _build_converter(self, full_page_ocr: bool) -> DocumentConverter:
+        fake = FakeDocling(full_page_ocr, self._total, self.calls, self._drop)
+        return cast(DocumentConverter, fake)
+
+
+def page_texts(document: DoclingDocument) -> list[tuple[int, str]]:
+    return [
+        (item.prov[0].page_no, item.text)
+        for item, _ in document.iterate_items()
+        if isinstance(item, TextItem)
+    ]
+
+
 class TestOcrRuns:
     def pages(self, flags: list[bool]) -> list[PageQuality]:
         return [PageQuality(page=i + 1, needs_ocr=f) for i, f in enumerate(flags)]
@@ -96,6 +162,14 @@ class TestOcrRuns:
         plan = SourceConverter.plan_runs(self.pages([False, True, True]), PdfOcrPolicy())
         assert plan == [(1, 3, True)]
 
+    def test_half_scanned_document_keeps_its_text_layer(self) -> None:
+        # One scan in two pages is not "mostly scanned": the good page is not OCR'd.
+        plan = SourceConverter.plan_runs(self.pages([False, True]), PdfOcrPolicy())
+        assert plan == [(1, 1, False), (2, 2, True)]
+        # Three scans in five pages are.
+        flags = [False, True, True, False, True]
+        assert SourceConverter.plan_runs(self.pages(flags), PdfOcrPolicy()) == [(1, 5, True)]
+
     def test_run_limit_is_tunable(self) -> None:
         pages = self.pages([False] * 6 + [True] + [False] * 6 + [True])
         assert len(SourceConverter.plan_runs(pages, PdfOcrPolicy())) == 4
@@ -109,6 +183,72 @@ class TestOcrRuns:
         converter = SourceConverter(ProcessingLimits(max_pages=1))
         with pytest.raises(SourceTooLargeError, match="pages"):
             converter.convert("a.pdf", samples.text_pdf([GOOD]), self.pages([False, True]))
+
+
+class TestPdfConversionKeepsEveryPage:
+    """Both plans (a pass per run, or one full OCR pass) must return every page's text."""
+
+    def pages(self, flags: list[bool]) -> list[PageQuality]:
+        return [PageQuality(page=i + 1, needs_ocr=f) for i, f in enumerate(flags)]
+
+    def test_each_run_is_converted_once_and_joined_in_page_order(
+        self, samples: SampleFiles
+    ) -> None:
+        converter = FakeDoclingConverter(total=4)
+        flags = [False, False, True, False]
+        document = converter.convert("a.pdf", samples.text_pdf([GOOD]), self.pages(flags))
+        # Docling page ranges are 1-based and inclusive.
+        assert converter.calls == [(False, (1, 2)), (True, (3, 3)), (False, (4, 4))]
+        assert page_texts(document) == [
+            (1, "page 1 by text layer"),
+            (2, "page 2 by text layer"),
+            (3, "page 3 by ocr"),
+            (4, "page 4 by text layer"),
+        ]
+        assert sorted(document.pages) == [1, 2, 3, 4]
+        assert document.name == "a.pdf"
+
+    def test_half_scanned_pdf_ocrs_only_the_scanned_page(self, samples: SampleFiles) -> None:
+        converter = FakeDoclingConverter(total=2)
+        document = converter.convert("a.pdf", samples.text_pdf([GOOD]), self.pages([False, True]))
+        assert converter.calls == [(False, (1, 1)), (True, (2, 2))]
+        assert page_texts(document) == [(1, "page 1 by text layer"), (2, "page 2 by ocr")]
+
+    def test_mostly_scanned_pdf_gets_one_full_ocr_pass_over_every_page(
+        self, samples: SampleFiles
+    ) -> None:
+        converter = FakeDoclingConverter(total=3)
+        flags = [False, True, True]
+        document = converter.convert("a.pdf", samples.text_pdf([GOOD]), self.pages(flags))
+        assert converter.calls == [(True, (1, sys.maxsize))]
+        assert page_texts(document) == [(n, f"page {n} by ocr") for n in (1, 2, 3)]
+
+    def test_too_many_runs_get_one_full_ocr_pass(self, samples: SampleFiles) -> None:
+        converter = FakeDoclingConverter(total=5, policy=PdfOcrPolicy(max_ocr_runs=2))
+        flags = [False, True, False, False, False]
+        document = converter.convert("a.pdf", samples.text_pdf([GOOD]), self.pages(flags))
+        assert [ocr for ocr, _ in converter.calls] == [True]
+        assert [page for page, _ in page_texts(document)] == [1, 2, 3, 4, 5]
+
+    def test_a_page_lost_in_one_run_does_not_shift_later_pages(self, samples: SampleFiles) -> None:
+        # Docling dropped page 2; concatenate would otherwise renumber page 3 as page 2.
+        converter = FakeDoclingConverter(total=4, drop=frozenset({2}))
+        flags = [False, False, True, True]
+        document = converter.convert("a.pdf", samples.text_pdf([GOOD]), self.pages(flags))
+        assert page_texts(document) == [
+            (1, "page 1 by text layer"),
+            (3, "page 3 by ocr"),
+            (4, "page 4 by ocr"),
+        ]
+
+    def test_a_run_that_lost_every_page_keeps_the_numbering(self, samples: SampleFiles) -> None:
+        converter = FakeDoclingConverter(
+            total=3, drop=frozenset({1}), policy=PdfOcrPolicy(full_ocr_share=1)
+        )
+        flags = [False, True, True]
+        document = converter.convert("a.pdf", samples.text_pdf([GOOD]), self.pages(flags))
+        assert converter.calls == [(False, (1, 1)), (True, (2, 3))]
+        assert page_texts(document) == [(2, "page 2 by ocr"), (3, "page 3 by ocr")]
 
 
 class TestPdfPageInspector:

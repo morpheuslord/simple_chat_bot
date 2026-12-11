@@ -118,20 +118,28 @@ class _Window(BaseModel):
 
 
 class _PlainTextSerializers(ChunkingSerializerProvider):
-    """Chunk text without Markdown emphasis or link targets: links are kept separately."""
+    """Chunk text without Markdown emphasis, link targets or picture placeholders.
+
+    Links are kept separately. A picture with no text must not become a chunk, so its
+    placeholder is empty; a caption is real text and stays.
+    """
 
     def get_serializer(self, doc: DoclingDocument) -> BaseDocSerializer:
         return ChunkingDocSerializer(
-            doc=doc, params=MarkdownParams(include_formatting=False, include_hyperlinks=False)
+            doc=doc,
+            params=MarkdownParams(
+                include_formatting=False, include_hyperlinks=False, image_placeholder=""
+            ),
         )
 
 
 class KnowledgeChunker:
     """Splits a DoclingDocument into self-contained chunks that fit the embedding model.
 
-    Chunks never cross a heading section, except that a section too small to stand
-    alone is merged into a neighbour under the same parent heading (its heading kept
-    as a line). A section longer than `target_tokens` becomes several chunks, each
+    Chunks never cross a heading section: a piece too small to stand alone is merged
+    into a neighbour from the same section only. Merging across sections would let one
+    flagged line hold (and hide) a different section's clean text, since screening
+    and review work per chunk. A section longer than `target_tokens` becomes several chunks, each
     starting with the last sentences of the one before (`overlap_ratio`). Passages
     that are mostly link words (menus, link lists) are dropped. Every chunk gets a
     context line (title, section path, page or URL) that is embedded with it.
@@ -183,6 +191,7 @@ class KnowledgeChunker:
     ) -> ChunkedDocument:
         """Chunks in reading order. `title` and `url` go into each chunk's context line."""
         units = [u for u in self._units(document) if not self._link_heavy(u.text, u.link_chars)]
+        units = self._with_bare_headings(document, units) if units else []
         if not units:
             units = self._heading_units(document)
         windows = self._merge_small(
@@ -251,6 +260,46 @@ class KnowledgeChunker:
                 if url.startswith(("http://", "https://")):
                     links.setdefault(url, words)
         return [LinkRef(url=u, text=t) for u, t in links.items()], link_chars
+
+    @classmethod
+    def _with_bare_headings(cls, document: DoclingDocument, units: list[_Unit]) -> list[_Unit]:
+        """In paged documents, keep a heading that nothing follows when it ends its page
+        or the document. Web pages have no pages, and a dangling heading there is noise.
+
+        Docling puts heading text only in the chunk's heading path, so a heading with
+        no body is lost. That is normal for a parent heading followed by its first
+        sub-heading (it lives on in the sub-section's path), but OCR often labels the
+        only line of a scanned page as a heading, and that text must not vanish.
+        """
+        heads = [
+            (index, item)
+            for index, (item, _) in enumerate(document.iterate_items())
+            if isinstance(item, TitleItem | SectionHeaderItem) and item.text.strip()
+        ]
+        if not heads:
+            return units
+        starts = [u.span[0] for u in units]
+        extra: list[_Unit] = []
+        for n, (position, item) in enumerate(heads):
+            following = heads[n + 1] if n + 1 < len(heads) else None
+            end = following[0] if following else None
+            if any(position < s and (end is None or s < end) for s in starts):
+                continue  # it has a body
+            page = cls._location([item]).page
+            if page is None:
+                continue
+            if following is not None and cls._location([following[1]]).page == page:
+                continue  # a parent heading: its text stays in the sub-section's path
+            text = item.text.strip()
+            extra.append(
+                _Unit(
+                    text=text,
+                    headings=(text,),
+                    location=cls._location([item]),
+                    span=(position, position),
+                )
+            )
+        return sorted([*units, *extra], key=lambda u: u.span[0]) if extra else units
 
     @staticmethod
     def _heading_units(document: DoclingDocument) -> list[_Unit]:
@@ -342,7 +391,7 @@ class KnowledgeChunker:
         return list(reversed(carried))
 
     def _merge_small(self, windows: list[_Window]) -> list[_Window]:
-        """Fold chunks under `min_tokens` into a neighbour from the same part of the document."""
+        """Fold chunks under `min_tokens` into a neighbour from the same heading section."""
         limit = self._target + self._settings.min_tokens
         out: list[_Window] = []
         carry: _Window | None = None
@@ -370,12 +419,7 @@ class KnowledgeChunker:
 
     @staticmethod
     def _related(a: tuple[str, ...], b: tuple[str, ...]) -> bool:
-        shared = 0
-        for left, right in zip(a, b, strict=False):
-            if left != right:
-                break
-            shared += 1
-        return shared >= max(len(a), len(b)) - 1
+        return a == b
 
     @staticmethod
     def _join(first: _Window, second: _Window) -> _Window:

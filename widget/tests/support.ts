@@ -83,7 +83,7 @@ export function installTurnstile(behaviour: "pass" | "fail" = "pass"): { calls: 
       calls.push({ container, options });
       queueMicrotask(() => {
         if (behaviour === "pass") (options.callback as (t: string) => void)("ts-token");
-        else (options["error-callback"] as () => void)();
+        else for (let i = 0; i < 3; i += 1) (options["error-callback"] as () => void)();
       });
       return "widget-1";
     },
