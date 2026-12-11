@@ -57,7 +57,8 @@ class PdfOcrPolicy(BaseModel):
     max_image_coverage: float = Field(default=0.5, ge=0, le=1)
     image_page_max_chars: int = Field(default=200, ge=0)
     # Every run of same-decision pages reparses the whole file, so past this many runs
-    # (or when OCR pages are `full_ocr_share` of the document) one full-page OCR pass is cheaper.
+    # (or when OCR pages are more than `full_ocr_share` of the document) one full-page OCR
+    # pass is cheaper.
     max_ocr_runs: int = Field(default=4, ge=1)
     full_ocr_share: float = Field(default=0.5, gt=0, le=1)
 

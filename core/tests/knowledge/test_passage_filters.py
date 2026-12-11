@@ -85,10 +85,26 @@ def test_identical_text_is_dropped_whatever_the_spacing_or_case() -> None:
 def test_near_duplicate_embeddings_are_dropped() -> None:
     a, b, c = [1.0, 0.0, 0.0], [0.999, 0.01, 0.0], [0.0, 1.0, 0.0]
     picked = PassageSelector().select(
-        [passage(1, "one", vector=a), passage(2, "two", vector=b), passage(3, "three", vector=c)],
+        [
+            passage(1, "Backups run nightly to two regions.", vector=a),
+            passage(2, "Backups run nightly.", vector=b),  # an overlapping piece of 1
+            passage(3, "three", vector=c),
+        ],
         5,
     )
     assert [p.id.int for p in picked] == [1, 3]
+
+
+def test_similar_embeddings_with_different_words_are_kept() -> None:
+    a, b = [1.0, 0.0], [0.999, 0.01]
+    picked = PassageSelector().select(
+        [
+            passage(1, "Plan A costs $10 a month.", vector=a),
+            passage(2, "Plan B costs $20 a month.", vector=b),
+        ],
+        5,
+    )
+    assert [p.id.int for p in picked] == [1, 2]
 
 
 def test_mmr_prefers_a_different_passage_over_a_similar_one() -> None:

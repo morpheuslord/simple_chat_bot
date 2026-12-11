@@ -101,6 +101,10 @@ class ScbApiCli:
     """Parses arguments and runs one command. Returns a process exit code."""
 
     ROLES = ("public", "admin")
+    # Idle connections stay open longer than cloudflared keeps them (90 s by default).
+    # With uvicorn's default of 5 s the app closes a connection that cloudflared is
+    # about to reuse, and the visitor sees an occasional 502 Bad Gateway.
+    KEEP_ALIVE_S = 120
 
     def __init__(
         self,
@@ -188,6 +192,7 @@ class ScbApiCli:
             access_log=False,
             server_header=False,
             proxy_headers=False,
+            timeout_keep_alive=self.KEEP_ALIVE_S,
         )
         return 0
 

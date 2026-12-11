@@ -26,7 +26,7 @@ from docling.document_converter import (
     ImageFormatOption,
     PdfFormatOption,
 )
-from docling_core.types.doc import DocItemLabel, DoclingDocument
+from docling_core.types.doc import DocItemLabel, DoclingDocument, PageItem, Size
 from docling_core.types.io import DocumentStream
 from PIL import Image
 
@@ -225,12 +225,16 @@ class SourceConverter:
     @staticmethod
     def plan_runs(pages: list[PageQuality], policy: PdfOcrPolicy) -> list[tuple[int, int, bool]]:
         """The conversion passes for a PDF. Each pass reparses the whole file, so a document
-        with many runs, or mostly OCR pages, gets one full-page OCR pass instead."""
+        with many runs, or mostly OCR pages, gets one full-page OCR pass instead.
+
+        "Mostly" is strictly more than `full_ocr_share`: a two-page file with one scan keeps
+        its good page's text layer, which OCR could only make worse.
+        """
         runs = SourceConverter.ocr_runs(pages)
         if len(runs) <= 1:
             return runs
         ocr_pages = sum(p.needs_ocr for p in pages)
-        if len(runs) > policy.max_ocr_runs or ocr_pages >= policy.full_ocr_share * len(pages):
+        if len(runs) > policy.max_ocr_runs or ocr_pages > policy.full_ocr_share * len(pages):
             return [(runs[0][0], runs[-1][1], True)]
         return runs
 
@@ -247,10 +251,20 @@ class SourceConverter:
         for first, last, ocr in runs:
             if time.monotonic() >= deadline:
                 raise SourceTooLargeError("The document took too long to convert.")
-            parts.append(self._run("source.pdf", data, filename, ocr=ocr, page_range=(first, last)))
+            part = self._run("source.pdf", data, filename, ocr=ocr, page_range=(first, last))
+            parts.append(self._keep_numbering(part, first, last))
         document = DoclingDocument.concatenate(parts)
         document.name = Path(filename).name or filename
         return document
+
+    @staticmethod
+    def _keep_numbering(part: DoclingDocument, first: int, last: int) -> DoclingDocument:
+        """`concatenate` renumbers each part to follow on from the one before, so a page
+        Docling dropped from a run would shift every later page. Hold the run's numbers."""
+        size = next(iter(part.pages.values())).size if part.pages else Size()
+        for number in range(first, last + 1):
+            part.pages.setdefault(number, PageItem(page_no=number, size=size))
+        return part
 
     def _run(
         self,

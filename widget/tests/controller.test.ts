@@ -68,6 +68,31 @@ describe("verification", () => {
     expect(h.host.querySelector<HTMLTextAreaElement>("textarea")?.disabled).toBe(false);
   });
 
+  it("starts a fresh challenge on the next message after a failed check", async () => {
+    const h = buildHarness({ turnstile: "fail" });
+    await settle();
+    expect(h.server.count("/v1/session/challenge")).toBe(1);
+    expect(h.session.current()).toBeNull();
+    // The visitor's next try gets a working Turnstile and a new challenge.
+    const ok = buildHarness({ server: h.server });
+    await settle();
+    expect(h.server.count("/v1/session/challenge")).toBe(2);
+    await ok.send("hello");
+    expect(h.server.count("/v1/chat")).toBe(1);
+    expect(ok.texts().at(-1)).toBe("Sure.");
+  });
+
+  it("retries verification on the same page when the next message is sent", async () => {
+    const h = buildHarness({ turnstile: "fail" });
+    await settle();
+    expect(h.texts().at(-1)).toMatch(/could not confirm/i);
+    const before = h.server.count("/v1/session/challenge");
+    await h.send("hello");
+    expect(h.server.count("/v1/session/challenge")).toBe(before + 1);
+    expect(h.turnstile.calls).toHaveLength(before + 1);
+    expect(h.host.querySelector<HTMLTextAreaElement>("textarea")?.disabled).toBe(false);
+  });
+
   it("reloads itself once when the page ticket is stale, then asks for a reload", async () => {
     const server = new FakeServer();
     server.challengeHandler = () => err("reverify", 401);

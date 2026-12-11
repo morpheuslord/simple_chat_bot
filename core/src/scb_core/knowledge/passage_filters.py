@@ -75,12 +75,18 @@ class LowValueFilter:
 class PassageSelector:
     """Picks `k` passages: no near-copies, then MMR so they cover different ground.
 
+    A near-copy has the same words as a passage already kept (or a subset of
+    them, as an overlapping chunk does) and an embedding at least
+    `duplicate_similarity` alike. Similar embeddings alone are not enough: "Plan A
+    costs $10" and "Plan B costs $20" embed almost the same but say different things.
+
     MMR (maximal marginal relevance) scores each candidate as
     `lambda * relevance - (1 - lambda) * similarity to what is already chosen`.
     Relevance is the fused score relative to the best one.
     """
 
     _SPACES = re.compile(r"\s+")
+    _WORDS = re.compile(r"\w+")
 
     def __init__(self, mmr_lambda: float = 0.7, duplicate_similarity: float = 0.95) -> None:
         self._lambda = mmr_lambda
@@ -116,18 +122,30 @@ class PassageSelector:
             chosen.append(remaining.pop(best_index))
         return chosen
 
+    @classmethod
+    def words(cls, text: str) -> frozenset[str]:
+        return frozenset(cls._WORDS.findall(text.casefold()))
+
     def _without_duplicates(self, candidates: list[Passage]) -> list[Passage]:
-        kept: list[Passage] = []
+        kept: list[tuple[Passage, frozenset[str]]] = []
         seen: set[str] = set()
         for passage in candidates:
             key = self.normalise(passage.text)
             if key in seen:
                 continue
-            if any(self.cosine(passage.embedding, k.embedding) > self._duplicate for k in kept):
+            words = self.words(passage.text)
+            if any(self._near_copy(passage, words, k, kw) for k, kw in kept):
                 continue
             seen.add(key)
-            kept.append(passage)
-        return kept
+            kept.append((passage, words))
+        return [p for p, _ in kept]
+
+    def _near_copy(
+        self, passage: Passage, words: frozenset[str], other: Passage, other_words: frozenset[str]
+    ) -> bool:
+        if not (words <= other_words or other_words <= words):
+            return False
+        return self.cosine(passage.embedding, other.embedding) > self._duplicate
 
 
 class SectionJoiner:

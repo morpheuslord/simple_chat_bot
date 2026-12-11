@@ -330,7 +330,7 @@ class TestLocalhostOnProduction:
     """A localhost entry the owner listed is inactive in production: refused, never scored."""
 
     @pytest.fixture
-    def settings(self, settings: AppSettings) -> AppSettings:
+    def app_settings(self, settings: AppSettings) -> AppSettings:
         return settings.model_copy(update={"environment": Environment.PRODUCTION})
 
     async def test_listed_but_inactive_localhost_is_refused_without_score(

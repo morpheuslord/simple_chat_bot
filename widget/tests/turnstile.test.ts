@@ -44,6 +44,116 @@ describe("TurnstileGate", () => {
     expect(fake.remove).toHaveBeenCalled();
   });
 
+  describe("recovery", () => {
+    type Opts = Record<string, (...args: unknown[]) => unknown>;
+    const manual = () => {
+      let options: Opts = {};
+      const remove = vi.fn();
+      const render = vi.fn((_c: HTMLElement, o: unknown) => {
+        options = o as Opts;
+        return "w1";
+      });
+      (window as unknown as { turnstile: unknown }).turnstile = { render, remove };
+      return { render, remove, opts: () => options };
+    };
+    const start = (deadline?: number) => {
+      const fake = manual();
+      const gate = new TurnstileGate("s", document, undefined, deadline);
+      const p = gate.solve(document.createElement("div"), "n");
+      const settled = vi.fn();
+      p.then(
+        () => settled("ok"),
+        () => settled("rejected"),
+      );
+      return { fake, p, settled };
+    };
+    const tick = async () => {
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    };
+
+    it("passes Turnstile's own retry and refresh options", async () => {
+      const { fake } = start();
+      await tick();
+      expect(fake.opts()).toMatchObject({
+        sitekey: "s",
+        action: "chat",
+        cData: "n",
+        theme: "auto",
+        retry: "auto",
+        "retry-interval": 8000,
+        "refresh-expired": "auto",
+        "refresh-timeout": "auto",
+      });
+    });
+
+    it("does not reject on expiry or timeout and still takes a later token", async () => {
+      const { fake, p, settled } = start();
+      await tick();
+      fake.opts()["expired-callback"]?.();
+      fake.opts()["timeout-callback"]?.();
+      await tick();
+      expect(settled).not.toHaveBeenCalled();
+      expect(fake.remove).not.toHaveBeenCalled();
+      fake.opts().callback?.("late-token");
+      await expect(p).resolves.toBe("late-token");
+      expect(fake.remove).toHaveBeenCalledTimes(1);
+    });
+
+    it("tolerates errors under the limit and rejects at the limit", async () => {
+      const { fake, p, settled } = start();
+      await tick();
+      expect(fake.opts()["error-callback"]?.("300010")).toBe(true);
+      expect(fake.opts()["error-callback"]?.("110600")).toBe(true);
+      await tick();
+      expect(settled).not.toHaveBeenCalled();
+      fake.opts()["error-callback"]?.("300010");
+      await expect(p).rejects.toThrow();
+      expect(fake.remove).toHaveBeenCalledTimes(1);
+    });
+
+    it("rejects at once on a config error that can never succeed", async () => {
+      const { fake, p } = start();
+      await tick();
+      fake.opts()["error-callback"]?.("110200");
+      await expect(p).rejects.toThrow();
+      expect(fake.remove).toHaveBeenCalledTimes(1);
+    });
+
+    it("rejects and removes the widget when the deadline runs out", async () => {
+      vi.useFakeTimers();
+      try {
+        const { fake, settled } = start(5000);
+        await vi.advanceTimersByTimeAsync(4999);
+        expect(settled).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(2);
+        expect(settled).toHaveBeenCalledWith("rejected");
+        expect(fake.remove).toHaveBeenCalledTimes(1);
+        // Late callbacks change nothing.
+        fake.opts().callback?.("too-late");
+        fake.opts()["error-callback"]?.("110200");
+        expect(fake.remove).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("removes the widget exactly once and stops the deadline after a token", async () => {
+      vi.useFakeTimers();
+      try {
+        const { fake, settled } = start(5000);
+        await vi.advanceTimersByTimeAsync(0);
+        fake.opts().callback?.("tok");
+        fake.opts().callback?.("tok2");
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(settled).toHaveBeenCalledTimes(1);
+        expect(settled).toHaveBeenCalledWith("ok");
+        expect(fake.remove).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
   it("rejects when render throws", async () => {
     (window as unknown as { turnstile: unknown }).turnstile = {
       render: () => {
