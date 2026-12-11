@@ -2597,7 +2597,7 @@ torch = [
 
 [[package]]
 name = "scb-api"
-version = "0.1.2"
+version = "0.1.3"
 source = { editable = "api" }
 dependencies = [
     { name = "argon2-cffi" },
@@ -2628,7 +2628,7 @@ requires-dist = [
 
 [[package]]
 name = "scb-core"
-version = "0.1.2"
+version = "0.1.3"
 source = { editable = "core" }
 dependencies = [
     { name = "alembic" },
@@ -2662,7 +2662,7 @@ requires-dist = [
 
 [[package]]
 name = "scb-worker"
-version = "0.1.2"
+version = "0.1.3"
 source = { editable = "worker" }
 dependencies = [
     { name = "beautifulsoup4" },
@@ -2877,7 +2877,7 @@ wheels = [
 
 [[package]]
 name = "simple-chat-bot"
-version = "0.1.2"
+version = "0.1.3"
 source = { virtual = "." }
 
 [package.dev-dependencies]
