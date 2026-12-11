@@ -125,7 +125,13 @@ class TestModeRunner:
                 SearchTrace(
                     query=trace.retrieval.query,
                     passages=[
-                        SearchPassage(chunk_id=p.id, score=p.score, text=p.excerpt)
+                        SearchPassage(
+                            chunk_id=p.id,
+                            score=p.score,
+                            text=p.excerpt,
+                            via=p.via,
+                            matched=p.matched,
+                        )
                         for p in trace.retrieval.passages
                     ],
                 )

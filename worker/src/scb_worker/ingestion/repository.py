@@ -13,17 +13,23 @@ from scb_core.db.models import (
     Bot,
     ChunkImage,
     KnowledgeChunk,
+    KnowledgeEntity,
+    KnowledgeEntityMention,
     KnowledgeImage,
+    KnowledgePage,
+    KnowledgePageLink,
+    KnowledgeRelation,
     KnowledgeSource,
     Media,
 )
 from scb_core.knowledge import ConvertedSource
+from scb_core.knowledge.graph import PageUrls
 from scb_core.knowledge.topics import (
     KnowledgeChangeListener,
     TopicSummarizer,
     TopicSummaryStore,
 )
-from sqlalchemy import delete, func, select, text
+from sqlalchemy import delete, func, insert, select, text
 
 
 class SourceRecord(BaseModel):
@@ -81,6 +87,113 @@ class PriorReview(BaseModel):
     def _remember(cls, known: dict[str, ItemState], key: str, state: ItemState) -> None:
         if key not in known or cls._CAUTION[state] > cls._CAUTION[known[key]]:
             known[key] = state
+
+
+class GraphWriter:
+    """Stores a source's pages, page links, entities, mentions and relations.
+
+    Rows are inserted in bulk inside the caller's transaction. Every row carries the
+    bot and the source, and mentions and relations point at the new chunk rows, so
+    deleting or re-ingesting the source removes them all (ON DELETE CASCADE).
+    """
+
+    def __init__(self, session: Any, bot_id: uuid.UUID, source_id: uuid.UUID) -> None:
+        self._session = session
+        self._bot_id = bot_id
+        self._source_id = source_id
+
+    async def write(self, converted: ConvertedSource, chunks: dict[int, uuid.UUID]) -> None:
+        pages = await self._pages(converted)
+        graph = converted.graph
+        owner = {"bot_id": self._bot_id, "source_id": self._source_id}
+        await self._insert(
+            KnowledgePageLink,
+            [
+                {
+                    **owner,
+                    "page_id": pages[link.source_url],
+                    "target_key": link.target_key,
+                    "anchor_text": link.text,
+                }
+                for link in graph.links
+                if link.source_url in pages
+            ],
+        )
+        entity_ids = {e.key: uuid.uuid4() for e in graph.entities}
+        await self._insert(
+            KnowledgeEntity,
+            [
+                {
+                    **owner,
+                    "id": entity_ids[e.key],
+                    "page_id": pages.get(e.page_url) if e.page_url else None,
+                    "name": e.name[:200],
+                    "norm_name": e.norm_name[:200],
+                    "type": e.type[:32],
+                    "aliases": e.aliases,
+                }
+                for e in graph.entities
+            ],
+        )
+        await self._insert(
+            KnowledgeEntityMention,
+            [
+                {
+                    "bot_id": self._bot_id,
+                    "entity_id": entity_ids[e.key],
+                    "chunk_id": chunks[ordinal],
+                    "count": count,
+                }
+                for e in graph.entities
+                for ordinal, count in e.mentions.items()
+                if ordinal in chunks
+            ],
+        )
+        await self._insert(
+            KnowledgeRelation,
+            [
+                {
+                    **owner,
+                    "subject_id": entity_ids[r.subject],
+                    "predicate": r.predicate[:64],
+                    "object_id": entity_ids[r.object],
+                    "chunk_id": chunks.get(r.chunk_ordinal)
+                    if r.chunk_ordinal is not None
+                    else None,
+                    "method": r.method,
+                    "weight": r.weight,
+                }
+                for r in graph.relations
+                if r.subject in entity_ids and r.object in entity_ids
+            ],
+        )
+
+    async def _pages(self, converted: ConvertedSource) -> dict[str, uuid.UUID]:
+        """Page URL (as fetched) -> new page id."""
+        ids: dict[str, uuid.UUID] = {}
+        rows = []
+        for page in converted.pages:
+            if not page.url or page.url in ids:
+                continue
+            ids[page.url] = uuid.uuid4()
+            rows.append(
+                {
+                    "id": ids[page.url],
+                    "bot_id": self._bot_id,
+                    "source_id": self._source_id,
+                    "url": page.url,
+                    "url_key": PageUrls.key(page.url),
+                    "canonical": page.canonical,
+                    "title": page.title,
+                    "description": page.description,
+                }
+            )
+        await self._insert(KnowledgePage, rows)
+        return ids
+
+    async def _insert(self, model: type[Any], rows: list[dict[str, Any]]) -> None:
+        if rows:
+            await self._session.execute(insert(model), rows)
 
 
 class KnowledgeRepository:
@@ -151,7 +264,7 @@ class KnowledgeRepository:
         embeddings: list[list[float]],
         stored_images: list[StoredImage],
     ) -> tuple[SourceStatus, list[str]]:
-        """Swap the source's old chunks and images for the new ones in one transaction.
+        """Swap the source's old chunks, images and graph for the new ones in one transaction.
 
         Content identical to what was there before keeps its review state, so an
         automatic re-crawl never undoes an admin's exclude or approve decision. New
@@ -181,6 +294,9 @@ class KnowledgeRepository:
                         location=chunk.location.model_dump(exclude_none=True),
                         state=state,
                         screen_reasons=chunk.screen_reasons,
+                        context=chunk.context,
+                        section_text=chunk.section_text,
+                        links=[link.model_dump() for link in chunk.links],
                         embedding=vector,
                     )
                 )
@@ -205,6 +321,7 @@ class KnowledgeRepository:
                         bot_id=source.bot_id,
                         source_id=source.id,
                         media_id=media.id,
+                        kind=image.kind,
                         caption=image.caption,
                         ocr_text=image.ocr_text,
                         location=image.location.model_dump(exclude_none=True),
@@ -220,12 +337,15 @@ class KnowledgeRepository:
                 for ordinal in dict.fromkeys(image.nearby_chunk_ordinals):
                     if ordinal in by_ordinal:
                         session.add(ChunkImage(chunk_id=by_ordinal[ordinal], image_id=image_id))
+            await session.flush()
+            await GraphWriter(session, source.bot_id, source.id).write(converted, by_ordinal)
             status = SourceStatus.NEEDS_REVIEW if held else SourceStatus.READY
             row = await session.get(KnowledgeSource, source.id)
             if row is not None:
                 row.status = status
                 row.error = None
                 row.last_ingested_at = func.now()
+                row.meta = converted.source_meta()
             await session.flush()
             unused = await self._unreferenced(session, old_paths)
             await session.commit()
@@ -253,6 +373,9 @@ class KnowledgeRepository:
         rows = old.all()
         for _, _, sha256, image_state in rows:
             prior.remember_image(sha256, image_state)
+        # The graph first: its rows point at the chunks (all cascade anyway, this is explicit).
+        for model in (KnowledgeRelation, KnowledgeEntity, KnowledgePageLink, KnowledgePage):
+            await session.execute(delete(model).where(model.source_id == source_id))
         await session.execute(delete(KnowledgeChunk).where(KnowledgeChunk.source_id == source_id))
         await session.execute(delete(KnowledgeImage).where(KnowledgeImage.source_id == source_id))
         if rows:

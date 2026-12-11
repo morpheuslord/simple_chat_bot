@@ -1,7 +1,7 @@
 import { render, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { RunResult, StageUsage } from "../api/types";
-import { LabelBadge, TraceView, UsageTable } from "./Trace";
+import { LabelBadge, TraceView, UsageTable, ViaBadge } from "./Trace";
 
 const stage = (over: Partial<StageUsage> = {}): StageUsage => ({
   stage: "answer", provider_kind: "openai", model_name: "gpt-x", input_tokens: 1200, output_tokens: 150,
@@ -79,5 +79,26 @@ describe("LabelBadge", () => {
       expect(screen.queryByText(/cached/)).toBeNull();
       unmount();
     }
+  });
+});
+
+describe("ViaBadge", () => {
+  it("says why a passage is there, defaulting to search for old traces", () => {
+    render(<TraceView result={result({ searches: [{ query: "q", passages: [
+      { chunk_id: "c1", score: 0.5, text: "Hit." },
+      { chunk_id: "c2", score: 0, text: "Added.", via: "entity", matched: ["Acme Shield"] },
+      { chunk_id: "c3", score: 0, text: "Linked.", via: "link", matched: ["Managed detection"] },
+    ] }] })} imageUrl={img} />);
+    expect(screen.getByText("search")).toBeInTheDocument();
+    expect(screen.getByText("graph: entity (Acme Shield)")).toBeInTheDocument();
+    expect(screen.getByText("graph: link (Managed detection)")).toBeInTheDocument();
+  });
+
+  it("keeps long or hostile matches short and as text", () => {
+    const evil = "<b>x</b>".repeat(40);
+    const { container } = render(<ViaBadge via="section" matched={[evil]} />);
+    expect(container.querySelector("b")).toBeNull();
+    expect(container.textContent!.length).toBeLessThan(100);
+    expect(container.textContent).toContain("search + section");
   });
 });

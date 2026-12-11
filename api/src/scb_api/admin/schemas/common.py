@@ -54,6 +54,8 @@ ProviderKind = Literal[
     "openai_compatible",
 ]
 ItemState = Literal["approved", "held", "excluded"]
+# Why a retrieved passage is there (scb_core.pipeline.models.PassageVia).
+PassageVia = Literal["search", "section", "entity", "link"]
 
 ShortText = Annotated[str, Field(min_length=1, max_length=200)]
 Network = Annotated[str, Field(min_length=3, max_length=64)]

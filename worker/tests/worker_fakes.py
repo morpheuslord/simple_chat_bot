@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import ipaddress
+import re
 
 import httpx
-from scb_worker.processing import UrlGuard, WebCrawler
+from scb_worker.processing import TokenCounter, UrlGuard, WebCrawler
 from scb_worker.processing.crawler import Resolver
 from scb_worker.processing.errors import FetchError
 
@@ -72,3 +73,27 @@ class Site:
 def page(*links: str, text: str = "hello") -> str:
     anchors = "".join(f'<a href="{href}">x</a>' for href in links)
     return f"<html><head><title>T</title></head><body><p>{text}</p>{anchors}</body></html>"
+
+
+class WordCounter(TokenCounter):
+    """One token per whitespace-separated word, so chunking tests need no tokenizer."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.calls = 0
+
+    def count(self, text: str) -> int:
+        self.calls += 1
+        return len(text.split())
+
+    def truncate(self, text: str, max_tokens: int) -> str:
+        spans = [m.span() for m in re.finditer(r"\S+", text)]
+        if len(spans) <= max_tokens:
+            return text
+        return text[: spans[max_tokens - 1][1]] if max_tokens > 0 else ""
+
+    def tail(self, text: str, max_tokens: int) -> str:
+        spans = [m.span() for m in re.finditer(r"\S+", text)]
+        if len(spans) <= max_tokens:
+            return text
+        return text[spans[-max_tokens][0] :] if max_tokens > 0 else ""

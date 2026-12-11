@@ -54,6 +54,16 @@ class ItemState(StrEnum):
     EXCLUDED = "excluded"
 
 
+class RelationMethod(StrEnum):
+    """Where a knowledge-graph fact came from. Only `llm` costs anything, and it is off."""
+
+    JSON_LD = "json_ld"
+    HEADING = "heading"
+    LINK = "link"
+    COOCCURRENCE = "cooccurrence"
+    LLM = "llm"
+
+
 class RequestKind(StrEnum):
     CHAT = "chat"
     SECURITY = "security"
