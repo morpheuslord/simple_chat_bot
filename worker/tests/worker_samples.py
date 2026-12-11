@@ -78,6 +78,17 @@ class SampleFiles:
         out.write(f"trailer\n{trailer}\nstartxref\n{xref}\n%%EOF\n".encode())
         return out.getvalue()
 
+    def mixed_pdf(self, text_lines: list[str], scanned_lines: list[str]) -> bytes:
+        """Page 1 has a real text layer, page 2 is only a picture of text."""
+        import pypdfium2 as pdfium  # type: ignore[import-untyped]
+
+        merged = pdfium.PdfDocument.new()
+        for part in (self.text_pdf(text_lines), self.scanned_pdf(scanned_lines)):
+            merged.import_pages(pdfium.PdfDocument(part))
+        buffer = io.BytesIO()
+        merged.save(buffer)
+        return buffer.getvalue()
+
     def encrypted_pdf(self) -> bytes:
         """Looks like a password-protected PDF (has an /Encrypt entry)."""
         return self.text_pdf(["secret"]).replace(

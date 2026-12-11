@@ -80,7 +80,7 @@ class JudgeAgent(SingleCallAgent[JudgeContext, Judgement]):
                 {"n": i, "text": s} | ({"diagram": True} if i in ctx.diagram_sentences else {})
                 for i, s in enumerate(ctx.sentences)
             ],
-            "passages": [{"headings": p.headings, "text": p.text} for p in ctx.passages],
+            "passages": [{"headings": p.headings, "text": p.full_text} for p in ctx.passages],
             "restricted_topics": ctx.bot.config.restricted_topics,
             "automatic_check_flags": ctx.flags,
         }

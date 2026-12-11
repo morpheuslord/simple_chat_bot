@@ -1,4 +1,4 @@
-import type { KImage, ReplyLabel, RunResult, StageUsage } from "../api/types";
+import type { KImage, PassageVia, ReplyLabel, RunResult, StageUsage } from "../api/types";
 import { Format } from "../lib/format";
 import { Badge, type Tone } from "./ui";
 import { ReplyText } from "./ReplyText";
@@ -32,6 +32,20 @@ export function LabelBadge({ label, details }: { label: ReplyLabel | null | unde
       {cached && <> <Badge tone="info">{match ? `cached (${match})` : "cached"}</Badge></>}
     </>
   );
+}
+
+const VIA_LABEL: Record<PassageVia, string> = {
+  search: "search",
+  section: "search + section",
+  entity: "graph: entity",
+  link: "graph: link",
+};
+
+/** Why a retrieved passage is there; graph additions also say what matched. */
+export function ViaBadge({ via = "search", matched = [] }: { via?: PassageVia; matched?: string[] }) {
+  const label = VIA_LABEL[via] ?? via;
+  const what = matched.length > 0 ? ` (${Format.truncate(matched.join(", "), 60)})` : "";
+  return <Badge tone={via === "search" ? "" : "info"}>{label + what}</Badge>;
 }
 
 /** Per-stage usage with a totals row. Totals come from the server when given, else are summed here. */
@@ -139,7 +153,7 @@ export function TraceView({ result, imageUrl }: { result: RunResult; imageUrl: (
             {s.passages.map((p) => (
               <div key={p.chunk_id} className={`passage ${cited.has(p.chunk_id) ? "cited" : ""}`}>
                 <div className="hint">
-                  score {p.score.toFixed(3)} {cited.has(p.chunk_id) && <Badge tone="ok">cited</Badge>}
+                  score {p.score.toFixed(3)} <ViaBadge via={p.via} matched={p.matched} /> {cited.has(p.chunk_id) && <Badge tone="ok">cited</Badge>}
                 </div>
                 <div>{Format.truncate(p.text, 400)}</div>
               </div>

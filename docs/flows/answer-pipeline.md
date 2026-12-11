@@ -108,7 +108,7 @@ sequenceDiagram
 
 ### 2. Retrieve
 
-Hybrid search over `approved` chunks with the current message plus the previous visitor turn. Returns the top 6 passages with IDs, and the IDs of approved images linked to them. Query embedding is a recorded stage (`embed_query`) at zero provider cost. Each passage also carries its place in the vector and full-text lists, which the dashboard's retrieval preview shows. The local embedding model loads on the first message after a start.
+Hybrid search over `approved` chunks with the current message plus the previous visitor turn. Returns the top 6 passages with IDs, and the IDs of approved images linked to them. Query embedding is a recorded stage (`embed_query`) at zero provider cost. Each passage also carries its place in the vector and full-text lists, which the dashboard's retrieval preview shows. A hit is widened to its heading section, built at question time from the approved chunks with exactly its heading path on the same page (never from text stored at ingestion, so held or excluded chunks never come along), and the light [knowledge graph](../knowledge/ontology.md) may add up to 4 approved passages (entities the question names, pages a top hit links to); `via` says which. The local embedding model loads on the first message after a start.
 
 ### 3. One model call
 

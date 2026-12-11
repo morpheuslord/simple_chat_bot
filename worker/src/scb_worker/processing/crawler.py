@@ -16,15 +16,21 @@ import httpx
 from pydantic import BaseModel, Field
 
 from scb_worker.processing.errors import FetchError, UnsafeUrlError
+from scb_worker.processing.html import CharsetDetector
 from scb_worker.processing.limits import CrawlSettings
 
 
 class FetchedPage(BaseModel):
-    """One fetched HTML page."""
+    """One fetched HTML page, with the encoding its bytes were written in."""
 
     url: str
     html: bytes = Field(repr=False)
     title: str | None = None
+    encoding: str = "utf-8"
+    content_type: str = ""
+
+    def text(self) -> str:
+        return CharsetDetector().decode(self.html, self.content_type, self.encoding)
 
 
 class CrawlResult(BaseModel):
@@ -138,9 +144,11 @@ class WebCrawler:
         self,
         guard: UrlGuard | None = None,
         client: httpx.AsyncClient | None = None,
+        charsets: CharsetDetector | None = None,
     ) -> None:
         self._guard = guard or UrlGuard()
         self._client = client
+        self._charsets = charsets or CharsetDetector()
 
     async def fetch_page(self, url: str, settings: CrawlSettings | None = None) -> FetchedPage:
         """Fetch a single page after the robots.txt check."""
@@ -201,7 +209,7 @@ class WebCrawler:
             return
         parser = _PageParser()
         try:
-            parser.feed(page.html.decode("utf-8", errors="replace"))
+            parser.feed(page.text())
         except Exception:  # noqa: S110 - broken markup: keep the page, skip its links
             pass
         for link in parser.links:
@@ -239,12 +247,19 @@ class WebCrawler:
         )
         if content_type.split(";")[0].strip().lower() not in self.HTML_TYPES:
             raise FetchError(f"The page is not HTML (got '{content_type or 'unknown'}').")
+        encoding = self._charsets.detect(body, content_type)
         parser = _PageParser()
         try:
-            parser.feed(body.decode("utf-8", errors="replace"))
+            parser.feed(self._charsets.decode(body, content_type, encoding))
         except Exception:  # noqa: S110 - title is optional
             pass
-        return FetchedPage(url=final_url, html=body, title=parser.title.strip() or None)
+        return FetchedPage(
+            url=final_url,
+            html=body,
+            title=" ".join(parser.title.split()) or None,
+            encoding=encoding,
+            content_type=content_type,
+        )
 
     async def _get(
         self, client: httpx.AsyncClient, url: str, settings: CrawlSettings, max_bytes: int

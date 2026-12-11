@@ -21,6 +21,8 @@ class ImageExtractor:
     """
 
     LINKS_PER_IMAGE: ClassVar[int] = 2
+    LINKS_PER_PAGE: ClassVar[int] = 20
+    PAGE_TEXT_CHARS: ClassVar[int] = 4000
     INSIDE_RATIO: ClassVar[float] = 0.8
 
     def __init__(self, limits: ProcessingLimits | None = None) -> None:
@@ -44,10 +46,35 @@ class ImageExtractor:
         return ImageDraft(
             data=data,
             mime=mime,
+            kind="upload",
             ocr_text=text.strip() or None,
             location=SourceLocation(page=1),
             nearby_chunk_ordinals=[c.ordinal for c in chunks[: self.LINKS_PER_IMAGE]],
         )
+
+    def page_images(
+        self, rendered: dict[int, bytes], chunks: list[ChunkDraft], room: int
+    ) -> list[ImageDraft]:
+        """Rendered pages as knowledge images, each linked to the chunks on that page.
+
+        The page's text goes in `ocr_text` so screening sees what the picture shows.
+        """
+        drafts: list[ImageDraft] = []
+        for page in sorted(rendered)[: max(room, 0)]:
+            on_page = [c for c in chunks if c.location.page == page]
+            text = "\n".join(c.text for c in on_page)[: self.PAGE_TEXT_CHARS].strip()
+            drafts.append(
+                ImageDraft(
+                    data=rendered[page],
+                    mime="image/jpeg",
+                    kind="page",
+                    caption=f"Page {page}",
+                    ocr_text=text or None,
+                    location=SourceLocation(page=page),
+                    nearby_chunk_ordinals=[c.ordinal for c in on_page[: self.LINKS_PER_PAGE]],
+                )
+            )
+        return drafts
 
     def _draft(
         self,

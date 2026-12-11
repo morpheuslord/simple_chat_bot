@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import io
+import sys
 import threading
+import time
 import zipfile
 from enum import StrEnum
 from pathlib import Path
 from typing import ClassVar
 
+from docling.datamodel.backend_options import HTMLBackendOptions
 from docling.datamodel.base_models import ConversionStatus, InputFormat
 from docling.datamodel.pipeline_options import (
     AcceleratorOptions,
@@ -34,7 +37,8 @@ from scb_worker.processing.errors import (
     SourceTooLargeError,
     UnsupportedFormatError,
 )
-from scb_worker.processing.limits import ProcessingLimits
+from scb_worker.processing.limits import PdfOcrPolicy, ProcessingLimits
+from scb_worker.processing.pdf import PageQuality
 
 
 class SourceFormat(StrEnum):
@@ -98,11 +102,14 @@ class SourceConverter:
         limits: ProcessingLimits | None = None,
         artifacts_path: Path | None = None,
         threads: int = 4,
+        policy: PdfOcrPolicy | None = None,
     ) -> None:
         self._limits = limits or ProcessingLimits()
+        self._policy = policy or PdfOcrPolicy()
         self._artifacts_path = artifacts_path
         self._threads = threads
         self._converter: DocumentConverter | None = None
+        self._ocr_converter: DocumentConverter | None = None
         self._lock = threading.Lock()
 
     # Validation
@@ -183,28 +190,88 @@ class SourceConverter:
 
     # Conversion
 
-    def convert(self, filename: str, data: bytes) -> DoclingDocument:
-        """Convert a validated, non-tabular source. Blocking: call it from a worker thread."""
+    def convert(
+        self, filename: str, data: bytes, pages: list[PageQuality] | None = None
+    ) -> DoclingDocument:
+        """Convert a validated, non-tabular source. Blocking: call it from a worker thread.
+
+        For a PDF, `pages` (from `PdfPageInspector`) says which pages get full-page OCR;
+        the others keep their text layer.
+        """
         fmt = self.detect(filename, data)
         if fmt.is_tabular:
             raise UnsupportedFormatError("Tabular files are rendered by TabularRenderer.")
         if fmt is SourceFormat.TXT:
             return self._plain_text(filename, data)
+        if fmt is SourceFormat.PDF and pages:
+            return self._convert_pdf(filename, data, pages)
         return self._run(self._stream_name(fmt, filename), data, filename)
 
     def convert_html(self, html: bytes, url: str) -> DoclingDocument:
-        """Convert fetched web page HTML."""
+        """Convert web page HTML (already cleaned by `HtmlExtractor`)."""
         return self._run("page.html", html, url)
 
-    def _run(self, stream_name: str, data: bytes, label: str) -> DoclingDocument:
+    @staticmethod
+    def ocr_runs(pages: list[PageQuality]) -> list[tuple[int, int, bool]]:
+        """Consecutive page ranges that share an OCR decision: (first, last, full-page OCR)."""
+        runs: list[tuple[int, int, bool]] = []
+        for page in sorted(pages, key=lambda p: p.page):
+            if runs and runs[-1][2] == page.needs_ocr and runs[-1][1] == page.page - 1:
+                runs[-1] = (runs[-1][0], page.page, page.needs_ocr)
+            else:
+                runs.append((page.page, page.page, page.needs_ocr))
+        return runs
+
+    @staticmethod
+    def plan_runs(pages: list[PageQuality], policy: PdfOcrPolicy) -> list[tuple[int, int, bool]]:
+        """The conversion passes for a PDF. Each pass reparses the whole file, so a document
+        with many runs, or mostly OCR pages, gets one full-page OCR pass instead."""
+        runs = SourceConverter.ocr_runs(pages)
+        if len(runs) <= 1:
+            return runs
+        ocr_pages = sum(p.needs_ocr for p in pages)
+        if len(runs) > policy.max_ocr_runs or ocr_pages >= policy.full_ocr_share * len(pages):
+            return [(runs[0][0], runs[-1][1], True)]
+        return runs
+
+    def _convert_pdf(self, filename: str, data: bytes, pages: list[PageQuality]) -> DoclingDocument:
+        if len(pages) > self._limits.max_pages:
+            raise SourceTooLargeError(f"The document has more than {self._limits.max_pages} pages.")
+        runs = self.plan_runs(pages, self._policy)
+        if len(runs) == 1:
+            return self._run("source.pdf", data, filename, ocr=runs[0][2])
+        # Docling cannot mix OCR modes in one pass: convert each run, then join in page order.
+        # All runs share the one document budget.
+        deadline = time.monotonic() + self._limits.document_timeout_s
+        parts: list[DoclingDocument] = []
+        for first, last, ocr in runs:
+            if time.monotonic() >= deadline:
+                raise SourceTooLargeError("The document took too long to convert.")
+            parts.append(self._run("source.pdf", data, filename, ocr=ocr, page_range=(first, last)))
+        document = DoclingDocument.concatenate(parts)
+        document.name = Path(filename).name or filename
+        return document
+
+    def _run(
+        self,
+        stream_name: str,
+        data: bytes,
+        label: str,
+        *,
+        ocr: bool = False,
+        page_range: tuple[int, int] | None = None,
+    ) -> DoclingDocument:
         stream = DocumentStream(name=stream_name, stream=io.BytesIO(data))
+        pages = page_range or (1, sys.maxsize)
+        converter = self._get_ocr_converter() if ocr else self._get_converter()
         try:
             with self._lock:
-                result = self._get_converter().convert(
+                result = converter.convert(
                     stream,
                     raises_on_error=False,
                     max_num_pages=self._limits.max_pages,
                     max_file_size=self._limits.max_file_bytes,
+                    page_range=pages,
                 )
         except Exception as exc:
             raise self._failure(data, exc) from exc
@@ -244,10 +311,15 @@ class SourceConverter:
 
     def _get_converter(self) -> DocumentConverter:
         if self._converter is None:
-            self._converter = self._build_converter()
+            self._converter = self._build_converter(full_page_ocr=False)
         return self._converter
 
-    def _build_converter(self) -> DocumentConverter:
+    def _get_ocr_converter(self) -> DocumentConverter:
+        if self._ocr_converter is None:
+            self._ocr_converter = self._build_converter(full_page_ocr=True)
+        return self._ocr_converter
+
+    def _build_converter(self, full_page_ocr: bool) -> DocumentConverter:
         pdf = PdfPipelineOptions(
             do_ocr=True,
             do_table_structure=True,
@@ -256,7 +328,12 @@ class SourceConverter:
             document_timeout=self._limits.document_timeout_s,
             accelerator_options=AcceleratorOptions(num_threads=self._threads, device="cpu"),
             table_structure_options=TableStructureOptions(do_cell_matching=True),
-            ocr_options=RapidOcrOptions(backend="onnxruntime", mode=OcrMode.DEFAULT),
+            ocr_options=RapidOcrOptions(
+                backend="onnxruntime",
+                mode=OcrMode.DEFAULT,
+                # Docling's own check for a broken text layer backs up PdfPageInspector.
+                replace_broken_text_layer=True,
+            ),
             allow_external_plugins=False,
             enable_remote_services=False,
         )
@@ -265,10 +342,18 @@ class SourceConverter:
         scan = pdf.model_copy(
             update={"ocr_options": RapidOcrOptions(backend="onnxruntime", mode=OcrMode.FULL_PAGE)}
         )
+        # Boilerplate is removed before conversion (HtmlExtractor), so nothing before the
+        # first heading is furniture, and nothing is ever fetched from the network.
+        html = HTMLBackendOptions(
+            infer_furniture=False,
+            fetch_images=False,
+            enable_remote_fetch=False,
+            enable_local_fetch=False,
+        )
         return DocumentConverter(
             format_options={
-                InputFormat.PDF: PdfFormatOption(pipeline_options=pdf),
+                InputFormat.PDF: PdfFormatOption(pipeline_options=scan if full_page_ocr else pdf),
                 InputFormat.IMAGE: ImageFormatOption(pipeline_options=scan),
-                InputFormat.HTML: HTMLFormatOption(),
+                InputFormat.HTML: HTMLFormatOption(backend_options=html),
             }
         )

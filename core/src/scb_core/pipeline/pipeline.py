@@ -45,7 +45,7 @@ class PipelineSettings(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    top_k: int = Field(default=6, ge=1, le=20)
+    top_k: int = Field(default=10, ge=1, le=20)
     answer_budget: CallBudget = CallBudget()
     judge_budget: CallBudget = CallBudget()
     judge_max_output_tokens: int = Field(default=200, ge=16, le=4000)
@@ -398,6 +398,8 @@ class AnswerPipeline:
                     headings=p.headings,
                     excerpt=p.text[:300],
                     image_ids=p.image_ids,
+                    via=p.via,
+                    matched=p.matched,
                 )
                 for alias, p in ctx.passages.items()
             ],

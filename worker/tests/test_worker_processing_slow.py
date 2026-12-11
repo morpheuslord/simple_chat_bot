@@ -75,6 +75,42 @@ class TestDocuments:
         assert "Refunds are processed in five days" in all_text(result)
         assert result.chunks[0].location.page == 1
 
+    async def test_text_pdf_has_no_page_images_by_default(
+        self, processor: SourceProcessor, samples: SampleFiles
+    ) -> None:
+        pdf = samples.text_pdf(["Refunds are processed in five days"])
+        result = await processor.process_file("a.pdf", pdf)
+        assert not [i for i in result.images if i.kind == "page"]
+
+    async def test_text_pdf_page_becomes_a_page_image(self, samples: SampleFiles) -> None:
+        processor = SourceProcessor(limits=ProcessingLimits(max_page_images=50))
+        pdf = samples.text_pdf(["Refunds are processed in five days", "Contact billing for help"])
+        result = await processor.process_file("a.pdf", pdf)
+        [page] = [i for i in result.images if i.kind == "page"]
+        assert page.mime == "image/jpeg" and page.location.page == 1
+        assert page.nearby_chunk_ordinals == [c.ordinal for c in result.chunks]
+        assert "Refunds" in (page.ocr_text or "")
+        assert result.chunks[0].context.endswith("(page 1)")
+
+    async def test_mixed_pdf_ocrs_only_the_scanned_page(
+        self, processor: SourceProcessor, samples: SampleFiles
+    ) -> None:
+        pdf = samples.mixed_pdf(
+            ["Refunds are processed in five working days"], ["Delivery takes three days"]
+        )
+        stages: list[str] = []
+
+        async def record(stage: str) -> None:
+            stages.append(stage)
+
+        result = await processor.process_file("mixed.pdf", pdf, on_stage=record)
+        assert "ocr" in stages
+        text = all_text(result).lower()
+        assert "refunds are processed in five working days" in text
+        assert "delivery takes three days" in text
+        assert {c.location.page for c in result.chunks} == {1, 2}
+        assert any("read with OCR" in w for w in result.warnings)
+
     async def test_csv_and_xlsx_do_not_need_docling(
         self, processor: SourceProcessor, samples: SampleFiles
     ) -> None:

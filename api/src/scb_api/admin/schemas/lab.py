@@ -9,7 +9,15 @@ from uuid import UUID
 
 from pydantic import Field, model_validator
 
-from .common import ApiModel, ModelRef, MoneyIn, MoneyOut, ReplyLabel, StageName
+from .common import (
+    ApiModel,
+    ModelRef,
+    MoneyIn,
+    MoneyOut,
+    PassageVia,
+    ReplyLabel,
+    StageName,
+)
 from .knowledge import ImageOut
 from .security import StageUsageOut
 
@@ -62,6 +70,8 @@ class SearchPassage(ApiModel):
     chunk_id: UUID
     score: float
     text: str
+    via: PassageVia = "search"
+    matched: list[str] = Field(default_factory=list)
 
 
 class SearchTrace(ApiModel):

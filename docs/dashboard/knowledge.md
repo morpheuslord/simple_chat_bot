@@ -44,7 +44,7 @@ See [Screening and review queue](../knowledge/screening.md).
 
 ## Test a question
 
-Type a question to see exactly what the bot would retrieve: passages with their fused score and their vector and full-text ranks, plus the images linked to them. It runs the bot's own retriever (the same one the answer pipeline uses), so only `approved` items appear, exactly as the bot would see them. A rank of none means the passage was not in that list (for example it matched the full-text search but not the vector search). No model is called. Use this to check whether a missing answer is a knowledge gap or a retrieval problem, before spending any model tokens.
+Type a question to see exactly what the bot would retrieve: passages with their fused score and their vector and full-text ranks, plus the images linked to them. It runs the bot's own retriever (the same one the answer pipeline uses), so only `approved` items appear, exactly as the bot would see them. A rank of none means the passage was not in that list (for example it matched the full-text search but not the vector search). A tag says why each passage is there: `search`, `search + section` (the hit is sent with its whole heading section), or `graph: entity` / `graph: link` with the name or link words that brought it in (see [Knowledge graph](../knowledge/ontology.md)). **Context sent with it** opens the section or neighbouring text the answer model gets. No model is called. Use this to check whether a missing answer is a knowledge gap or a retrieval problem, before spending any model tokens.
 
 ## Typical flow
 

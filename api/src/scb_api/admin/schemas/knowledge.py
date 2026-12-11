@@ -8,7 +8,7 @@ from uuid import UUID
 
 from pydantic import Field
 
-from .common import ApiModel, ItemState
+from .common import ApiModel, ItemState, PassageVia
 
 SourceStatus = Literal[
     "queued", "converting", "ocr", "screening", "embedding", "ready", "needs_review", "failed"
@@ -108,7 +108,7 @@ class StatePatch(ApiModel):
 
 class PreviewRequest(ApiModel):
     question: Annotated[str, Field(min_length=1, max_length=500)]
-    top_k: Annotated[int, Field(ge=1, le=20)] = 6
+    top_k: Annotated[int, Field(ge=1, le=20)] = 10
 
 
 class PreviewPassage(ApiModel):
@@ -116,6 +116,14 @@ class PreviewPassage(ApiModel):
     score: float
     rank_vector: int | None
     rank_text: int | None
+    # Why the passage is there: "search", "section" (search hit widened to its heading
+    # section), "entity" or "link" (added by the knowledge graph; `matched` says by what).
+    via: PassageVia = "search"
+    matched: list[str] = Field(default_factory=list)
+    # What the answer model gets besides the chunk: its section or its neighbours.
+    section: str = ""
+    context_before: str = ""
+    context_after: str = ""
 
 
 class PreviewOut(ApiModel):

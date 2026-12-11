@@ -19,6 +19,7 @@ from scb_core.db.models import (
 from scb_core.knowledge.embedding import KnowledgeEmbedder
 from scb_core.knowledge.retrieval import KnowledgeRetriever
 from scb_core.testing import BotFactory, HashEmbeddingModel
+from sqlalchemy import update
 
 VECTORS = HashEmbeddingModel()
 
@@ -42,21 +43,31 @@ class Seeder:
         state: ItemState = ItemState.APPROVED,
         embed: bool = True,
         headings: list[str] | None = None,
+        ordinal: int = 0,
+        stored_section: str | None = None,
     ) -> UUID:
         async with self.database.session() as session:
             chunk = KnowledgeChunk(
                 bot_id=bot_id,
                 source_id=source_id,
-                ordinal=0,
+                ordinal=ordinal,
                 text=text,
                 headings=headings or [],
                 location={"page": 1},
                 state=state,
+                section_text=stored_section,
                 embedding=VECTORS.vector(text) if embed else None,
             )
             session.add(chunk)
             await session.commit()
             return chunk.id
+
+    async def set_state(self, chunk_id: UUID, state: ItemState) -> None:
+        async with self.database.session() as session:
+            await session.execute(
+                update(KnowledgeChunk).where(KnowledgeChunk.id == chunk_id).values(state=state)
+            )
+            await session.commit()
 
     async def image(self, bot_id: UUID, source_id: UUID, chunk_id: UUID, state: ItemState) -> UUID:
         async with self.database.session() as session:
@@ -221,3 +232,139 @@ async def test_topic_summary(
         session.add(BotTopicSummary(bot_id=bot.id, summary="Security, pricing, SSO."))
         await session.commit()
     assert await retriever.topic_summary(bot.id) == "Security, pricing, SSO."
+
+
+async def test_navigation_chunks_are_dropped_and_neighbours_attached(
+    retriever: KnowledgeRetriever, seeder: Seeder, bot_factory: BotFactory
+) -> None:
+    bot = await bot_factory()
+    source = await seeder.source(bot.id)
+    nav = "- [Managed services](../ms.html) - [Security](../sec.html) - [Cloud](../cloud.html)"
+    await seeder.chunk(bot.id, source, nav, ordinal=0)
+    await seeder.chunk(bot.id, source, "Intro to our managed services offer.", ordinal=1)
+    hit = await seeder.chunk(
+        bot.id, source, "Managed services purpose: we run your IT for you.", ordinal=2
+    )
+    await seeder.chunk(bot.id, source, "Managed services pricing is monthly.", ordinal=3)
+    await seeder.chunk(
+        bot.id, source, "Held neighbour must stay hidden.", ordinal=4, state=ItemState.HELD
+    )
+
+    result = await retriever.retrieve(bot.id, "managed services purpose", k=1)
+    assert len(result.passages) == 1
+    top = result.passages[0]
+    assert "[Managed services](" not in top.full_text  # the menu never shows up, even as context
+    assert "Held neighbour" not in top.full_text
+    if top.id == hit:
+        assert top.context_before == "Intro to our managed services offer."
+        assert top.context_after == "Managed services pricing is monthly."
+
+
+# ---------------------------------------------------------------- sections
+
+
+PRICING = ["Plans", "Pricing"]
+TEAM = "The Team plan costs 49 dollars per user per month."
+BUSINESS = "The Business plan costs 99 dollars per user per month."
+HELD = "Held sibling: internal discount code for partners."
+STALE = "Stale stored section that names the internal discount code."
+
+
+async def pricing_section(seeder: Seeder, bot_id: UUID, source: UUID) -> dict[str, UUID]:
+    return {
+        "team": await seeder.chunk(
+            bot_id, source, TEAM, headings=PRICING, ordinal=1, stored_section=STALE
+        ),
+        "business": await seeder.chunk(bot_id, source, BUSINESS, headings=PRICING, ordinal=2),
+        "held": await seeder.chunk(
+            bot_id, source, HELD, headings=PRICING, ordinal=3, state=ItemState.HELD
+        ),
+        "enterprise": await seeder.chunk(
+            bot_id, source, "Enterprise plans are priced per contract.", headings=PRICING, ordinal=4
+        ),
+        # A subsection and a parent heading are other sections.
+        "sub": await seeder.chunk(
+            bot_id, source, "Discounts for nonprofits.", headings=[*PRICING, "Nonprofit"], ordinal=5
+        ),
+        "parent": await seeder.chunk(
+            bot_id, source, "Plans overview paragraph.", headings=["Plans"], ordinal=0
+        ),
+    }
+
+
+async def test_section_is_built_now_from_approved_siblings_only(
+    retriever: KnowledgeRetriever, seeder: Seeder, bot_factory: BotFactory
+) -> None:
+    bot = await bot_factory()
+    source = await seeder.source(bot.id)
+    await pricing_section(seeder, bot.id, source)
+    result = await retriever.retrieve(bot.id, "how much does the team plan cost per user?", k=1)
+    [top] = result.passages
+    expected = f"{TEAM}\n{BUSINESS}\nEnterprise plans are priced per contract."
+    assert top.via == "section" and top.section == expected
+    assert "discount code" not in top.full_text  # neither the held sibling nor the stored copy
+    assert "nonprofits" not in top.full_text and "overview" not in top.full_text
+
+
+async def test_a_held_sibling_never_reaches_any_passage(
+    retriever: KnowledgeRetriever, seeder: Seeder, bot_factory: BotFactory
+) -> None:
+    bot = await bot_factory()
+    source = await seeder.source(bot.id)
+    await pricing_section(seeder, bot.id, source)
+    result = await retriever.retrieve(bot.id, "plan pricing discount code dollars per user")
+    assert result.passages
+    for passage in result.passages:
+        assert HELD not in passage.full_text and STALE not in passage.full_text
+        assert HELD not in passage.section
+
+
+async def test_a_chunk_excluded_after_ingest_leaves_its_siblings_sections(
+    retriever: KnowledgeRetriever, seeder: Seeder, bot_factory: BotFactory
+) -> None:
+    bot = await bot_factory()
+    source = await seeder.source(bot.id)
+    ids = await pricing_section(seeder, bot.id, source)
+    query = "how much does the team plan cost per user?"
+    before = (await retriever.retrieve(bot.id, query, k=1)).passages[0]
+    assert BUSINESS in before.section
+    await seeder.set_state(ids["business"], ItemState.EXCLUDED)
+    after = (await retriever.retrieve(bot.id, query, k=1)).passages[0]
+    assert after.id == ids["team"]
+    assert after.section == f"{TEAM}\nEnterprise plans are priced per contract."
+    assert BUSINESS not in after.full_text
+
+
+async def test_chunks_without_headings_get_no_section(
+    retriever: KnowledgeRetriever, seeder: Seeder, bot_factory: BotFactory
+) -> None:
+    bot = await bot_factory()
+    source = await seeder.source(bot.id)
+    await seeder.chunk(bot.id, source, "Our storage keeps three copies of data.", ordinal=0)
+    hit = await seeder.chunk(
+        bot.id, source, "Backups run nightly to a second region.", ordinal=1, stored_section=STALE
+    )
+    await seeder.chunk(bot.id, source, "Restores take about an hour.", ordinal=2)
+    await seeder.chunk(bot.id, source, HELD, ordinal=3, state=ItemState.HELD)
+    result = await retriever.retrieve(bot.id, "when do backups run nightly?", k=1)
+    [top] = result.passages
+    assert top.id == hit
+    assert top.section == "" and top.via == "search"
+    assert top.context_before == "Our storage keeps three copies of data."
+    assert top.context_after == "Restores take about an hour."
+    assert STALE not in top.full_text and HELD not in top.full_text
+
+
+async def test_a_section_over_the_size_limit_falls_back_to_neighbours(
+    database: Database, embedding_model: HashEmbeddingModel, seeder: Seeder, bot_factory: BotFactory
+) -> None:
+    retriever = KnowledgeRetriever(
+        database, KnowledgeEmbedder(Embedder(embedding_model)), section_max_chars=60
+    )
+    bot = await bot_factory()
+    source = await seeder.source(bot.id)
+    ids = await pricing_section(seeder, bot.id, source)
+    result = await retriever.retrieve(bot.id, "how much does the team plan cost per user?", k=1)
+    [top] = result.passages
+    assert top.id == ids["team"]
+    assert top.section == "" and top.context_after == BUSINESS

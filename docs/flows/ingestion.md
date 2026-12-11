@@ -22,15 +22,19 @@ sequenceDiagram
     W->>R: Take job
     opt URL or crawl
         W->>W: Fetch pages (robots, same host, depth and page limits, no private addresses)
+        W->>W: Decode with the page's charset, strip boilerplate, keep main content,<br/>links, title, description, JSON-LD; drop blocks repeated across the crawl
     end
     W->>DB: status converting
-    W->>W: Docling convert (layout, tables, figures)
-    opt scanned PDF or image
-        W->>DB: status ocr
-        W->>W: RapidOCR on CPU
+    opt PDF
+        W->>W: Judge each page's text layer (pypdfium2)
     end
-    W->>M: Save figures as media files
-    W->>W: Hybrid chunking, token-aware
+    W->>W: Docling convert (layout, tables, figures)
+    opt pages with no usable text, or an image
+        W->>DB: status ocr
+        W->>W: RapidOCR on CPU, full page, only for those pages
+    end
+    W->>M: Save figures and rendered PDF pages as media files
+    W->>W: Section-aware chunking with overlap, plus a context line per chunk
     W->>DB: status screening
     W->>W: SensitivityScanner on chunks and image text, plus the bot's restricted topics and patterns
     W->>DB: status embedding
@@ -73,12 +77,15 @@ Every status is visible in the dashboard's Knowledge page. A failed source shows
 | Stage | Details |
 |---|---|
 | Intake | Extension must be allowed **and** the file signature must agree (PDF `%PDF`, images by magic bytes, OOXML must be a ZIP with expected parts, text types valid UTF-8 without NUL bytes). SVG and executables are refused. The API stores the file under `MEDIA_DIR` as a `source_file` media row, and the worker re-checks it (see the limits below). |
-| Fetch (web) | Own crawler. Same host only, max depth and pages, optional sitemap, respects `robots.txt`, blocks private and internal addresses on every redirect hop. See [Web crawler](../knowledge/crawler.md). |
+| Fetch (web) | Own crawler. Same host only, max depth and pages, optional sitemap, respects `robots.txt`, blocks private and internal addresses on every redirect hop. The text encoding comes from a byte-order mark, the HTTP `charset`, then `<meta charset>`, then detection; valid UTF-8 wins over a declared Latin-1. See [Web crawler](../knowledge/crawler.md). |
+| Clean (web and HTML files) | `HtmlExtractor` removes scripts, styles, forms, `nav`, `menu`, `footer`, `header` and `aside` outside the main content, `role` navigation/banner/contentinfo/search/dialog, menus, cookie banners, skip links and hidden elements, then keeps `<main>` or a lone `<article>` when it holds real text. If clean-up leaves almost nothing, the whole body is used and the source gets a warning. Links become absolute (honouring `<base href>`), and a space is added where a block or a bold label met the next words. Before cleaning it records the title, meta description, canonical URL, JSON-LD and every link with its anchor text (menus included), stored on the source as link data, not chunks. In a crawl of 3 or more pages, any paragraph, list item or cell found on at least 3 pages **and** 30% of pages is dropped (years are ignored when comparing, headings are kept). JSON-LD `FAQPage` answers not already on the page become question-and-answer chunks. |
 | Convert | Docling, in process, models baked into the image (offline). Keeps headings, page numbers, tables as structured text, and sheet names. CSV and XLSX rows become `Column: value; ...` text with table or sheet name. |
-| OCR | RapidOCR on CPU. Full-page OCR for scanned PDFs and images. |
-| Figures | Every figure becomes a knowledge image with caption, OCR text, page and position, and links to neighbouring chunks. |
-| Chunk | Docling's hybrid chunker, token-aware with the embedding model's tokenizer, at most 512 tokens per chunk. Headings and captions kept as context. |
+| OCR | RapidOCR on CPU, decided page by page for PDFs: a page is OCR'd when its text layer has under 40 characters, more than 25% broken glyphs (`U+FFFD`, private-use, `(cid:`), under half real words, or is mostly picture with little text. Other pages keep their text layer. Images are always OCR'd. |
+| Figures and pages | Every figure becomes a knowledge image with caption, OCR text, page and position, and links to neighbouring chunks. Each PDF page that has chunks is also rendered as a JPEG (scale 1.5, at most 1,000 px wide, at most 50 per source) and stored as a `page` image linked to that page's chunks. |
+| Chunk | Section-aware, sized with the embedding model's tokenizer: about 400 tokens of text, a new chunk at every heading, about 15% overlap between chunks of the same section, and pieces under 60 tokens merged into a neighbour under the same parent heading. Passages that are mostly link words are dropped, and no chunk is only a heading. Each chunk gets a context line, `Title > Section > Subsection (page 3 or host/path)`, which is embedded and full-text searched with the text (`contextualized_text` stays within 512 tokens). No section text is stored: the answer side builds a chunk's section at question time from the chunks approved at that moment. Links inside a chunk are kept on it as `[{url, text}]`. |
+| Model context (optional) | "Contextual retrieval": a model writes one or two sentences that situate each chunk in its page or section, added to the context line before embedding. It runs after screening: flagged chunks get no call and their text is never part of the section or page shown for another chunk, and each sentence is screened too (one that trips the scanner holds its chunk). Off by default (`WORKER_CONTEXTUAL_RETRIEVAL`), capped per source, and no model is wired to the worker yet, so nothing is sent anywhere. |
 | Screen | The same `SensitivityScanner` rules as the grounding check, plus the bot's restricted topics and patterns. No model is called. A flagged chunk becomes `held`. Every image becomes `held`, flagged or not. |
+| Knowledge graph | After screening, `OntologyExtractor` builds the source's slice of the [knowledge graph](../knowledge/ontology.md) from page titles, same-site links and anchor text, headings, JSON-LD and repeated terms or acronyms: pages, entities, mentions and relations, no model called. A failure here leaves the source without a graph and adds a warning. Optional model relations are off (`WORKER_LLM_RELATIONS`). |
 | Embed | Local `BAAI/bge-small-en-v1.5`, 384 dimensions. |
 | Summarise | Rebuilds the bot's topic summary used in the answer call. It is extractive: the top-level headings in order of first appearance and the most frequent terms of the approved chunks, at most 1,500 characters. No model is called. It is also rebuilt after every review decision. |
 
@@ -93,9 +100,11 @@ The worker runs with CPU thread and memory limits (`WORKER_THREADS`, `WORKER_CPU
 | Time converting one document | 600 s |
 | Time for one whole job | 1,800 s (`WORKER_JOB_TIMEOUT_S`), then the source is `failed` |
 | Office files (DOCX, PPTX, XLSX) | at most 5,000 parts, 2 GB unpacked, and no more than 200 times the packed size |
-| Images | at most 60 million pixels, 200 figures per source, figures under 48 px on a side are ignored |
+| Images | at most 60 million pixels, 200 images per source (figures and page images together), figures under 48 px on a side are ignored, at most 50 rendered PDF pages |
 | Tables (CSV, XLSX) | 200,000 rows, 500 columns, 2,000 characters per cell, at most 50 rows per chunk |
-| Chunk size | 512 tokens |
+| Chunk size | about 400 tokens of text; with its context line at most 512 tokens |
+| Web pages | 300 links and 20 JSON-LD blocks (100 KB each) kept per page |
+| Knowledge graph | 500 entities, 2,000 relations and 2,000 page links per source |
 
 Legacy `.doc`, `.xls` and `.ppt` files fail with a message that says to save them in the current format.
 
@@ -126,6 +135,6 @@ Decisions can be made in bulk (up to 500 items per call). See [Screening and rev
 
 ## Re-ingest and delete
 
-- **Re-ingest** puts the source back to `queued` and rebuilds its chunks and images. Decisions you made on held items are not kept, because the items are new.
+- **Re-ingest** puts the source back to `queued` and rebuilds its chunks and images. Decisions on content that comes back identical are kept (chunks by text, images by bytes); anything new follows the normal rules. Sources ingested before this pipeline change need a re-ingest to get context lines, links and page images.
 - **Delete** removes the source with its chunks, images and stored upload.
 - Crawls can be scheduled with `recrawl_every_hours`.

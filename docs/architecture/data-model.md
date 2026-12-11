@@ -1,6 +1,6 @@
 # Data model
 
-The schema is built by the Alembic migrations in `core/src/scb_core/db/migrations/versions/` (`0001` creates every table, `0002` adds the `source_file` media kind). Primary keys are UUIDs (`uuid4`) unless noted (`requests` and `stage_usage` use a `bigint` counter, `settings` its text key, `signing_keys` the `kid`). Every table has `created_at` and `updated_at` (timestamptz).
+The schema is built by the Alembic migrations in `core/src/scb_core/db/migrations/versions/` (`0001` creates every table, `0002` adds the `source_file` media kind, `0006` adds the knowledge-graph tables). Primary keys are UUIDs (`uuid4`) unless noted (`requests` and `stage_usage` use a `bigint` counter, `settings` its text key, `signing_keys` the `kid`). Every table has `created_at` and `updated_at` (timestamptz).
 
 ## Entity relationships
 
@@ -123,6 +123,67 @@ erDiagram
         uuid id PK
         uuid bot_id UK
         text summary
+    }
+```
+
+### Knowledge graph
+
+Added by migration `0006`; see [Knowledge graph](../knowledge/ontology.md). Every row carries `bot_id` and `source_id` and is deleted with its source (and, for mentions and relations, with its chunk).
+
+```mermaid
+erDiagram
+    knowledge_sources ||--o{ knowledge_pages : fetched
+    knowledge_pages ||--o{ knowledge_page_links : links_from
+    knowledge_sources ||--o{ knowledge_entities : names
+    knowledge_pages ||--o| knowledge_entities : titled
+    knowledge_entities ||--o{ knowledge_entity_mentions : mentioned_in
+    knowledge_chunks ||--o{ knowledge_entity_mentions : mentions
+    knowledge_entities ||--o{ knowledge_relations : subject_or_object
+    knowledge_chunks |o--o{ knowledge_relations : evidence
+    knowledge_pages {
+        uuid id PK
+        uuid bot_id FK
+        uuid source_id FK
+        text url
+        text url_key
+        text canonical
+        text title
+        text description
+    }
+    knowledge_page_links {
+        uuid id PK
+        uuid bot_id FK
+        uuid source_id FK
+        uuid page_id FK
+        text target_key
+        text anchor_text
+    }
+    knowledge_entities {
+        uuid id PK
+        uuid bot_id FK
+        uuid source_id FK
+        uuid page_id FK
+        text name
+        text norm_name
+        text type
+        text_array aliases
+    }
+    knowledge_entity_mentions {
+        uuid entity_id PK
+        uuid chunk_id PK
+        uuid bot_id FK
+        int count
+    }
+    knowledge_relations {
+        uuid id PK
+        uuid bot_id FK
+        uuid source_id FK
+        uuid subject_id FK
+        text predicate
+        uuid object_id FK
+        uuid chunk_id FK
+        text method
+        float weight
     }
 ```
 
@@ -259,9 +320,14 @@ erDiagram
 | `bots` | Bot identity and configuration | `public_id` unique. `allowed_origins` is `text[]`. `config` is `jsonb` (look, limits, sales, models, messages, scoring). |
 | `media` | Stored files | `kind` is `logo`, `bubble_icon`, `knowledge_image` or `source_file` (an uploaded knowledge file before conversion, added by migration `0002`). File lives in the media folder (`MEDIA_DIR`, host `SCB_DATA_DIR/media`) at `path`. |
 | `knowledge_sources` | Files, URLs and crawls | `status`: `queued`, `converting`, `ocr`, `screening`, `embedding`, `ready`, `needs_review`, `failed`. For a file, `settings.media_id` names its `source_file` media row. For a URL or crawl, `settings` holds `max_depth`, `max_pages`, `use_sitemap` and `recrawl_every_hours`. |
-| `knowledge_chunks` | Searchable passages | `state`: `approved`, `held`, `excluded`. `tsv` is generated from `text`. `embedding` is `vector(384)`. HNSW index (cosine) on `embedding`, GIN on `tsv`. |
+| `knowledge_chunks` | Searchable passages | `state`: `approved`, `held`, `excluded`. `tsv` is generated from `context` and `text` (migration `0005`). `embedding` is `vector(384)`. HNSW index (cosine) on `embedding`, GIN on `tsv`. `section_text` (migration `0005`) is no longer written or read: sections are built at question time from approved chunks only, so held or excluded text cannot ride along with a sibling. |
 | `knowledge_images` | Figures and uploaded images | Linked to a `media` file, with caption, OCR text and a state. |
 | `chunk_images` | Which images belong to which chunks | Composite primary key `(chunk_id, image_id)`. |
+| `knowledge_pages` | Fetched pages of URL and crawl sources | `url` as fetched (chunks carry it in `location.url`), `url_key` normalised (lower-case host, no fragment or trailing slash). Unique on `(source_id, url)`. |
+| `knowledge_page_links` | Same-site links between pages, with anchor text | `target_key` is normalised like `url_key` and may point at a page of another source of the bot. |
+| `knowledge_entities` | Named things per source | `type` is `page`, `document`, `section`, `term` or a schema.org kind (`organization`, `product`, `service` ...). `norm_name` and `aliases` are normalised for matching. Unique on `(source_id, norm_name, type)`. GIN trigram index (`pg_trgm`, created by `0006`) on `norm_name`, GIN on `aliases`. |
+| `knowledge_entity_mentions` | Which chunk names which entity | Composite primary key `(entity_id, chunk_id)`, `count` of mentions. |
+| `knowledge_relations` | `subject predicate object` facts | `method` is `json_ld`, `heading`, `link`, `cooccurrence` or `llm`. `chunk_id` is the chunk the fact was read from, when there is one. `weight` is 1 for stated facts and the number of shared chunks for co-occurrence. Retrieval only follows these rows to `approved` chunks. |
 | `bot_topic_summaries` | Short topic summary per bot | One row per bot. Extractive (headings and frequent terms, no model call), rebuilt after ingestion and after review decisions. |
 | `requests` | One row per chat message and per security event | `kind` is `chat` or `security`. Deleted after `RETENTION_DAYS`. |
 | `stage_usage` | One row per pipeline stage | `stage` is `answer`, `judge` or `embed_query`. `provider_kind` is a provider kind, `none` (the stage ended without a model) or `local` (the on-box embedding model). `is_test` separates playground and test-run spend. |

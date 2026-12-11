@@ -12,6 +12,7 @@ class ProcessingLimits(BaseModel):
     # the worker holds one source in memory while converting it.
     max_file_bytes: int = Field(default=1024 * 1024 * 1024, gt=0)
     max_pages: int = Field(default=300, gt=0)
+    # The embedding model's window. Context line plus chunk text must fit in it.
     max_chunk_tokens: int = Field(default=512, gt=0)
     # Zip-based formats (docx, xlsx, pptx): refuse suspicious expansion.
     max_unpacked_bytes: int = Field(default=2 * 1024 * 1024 * 1024, gt=0)
@@ -24,6 +25,56 @@ class ProcessingLimits(BaseModel):
     document_timeout_s: float = Field(default=600.0, gt=0)
     max_images_per_source: int = Field(default=200, gt=0)
     min_image_side_px: int = Field(default=48, gt=0)
+    # Rendered PDF pages kept as page images (they count towards max_images_per_source).
+    # Off by default: every image waits for a person to approve it, so page images would
+    # put every PDF in the review queue. WORKER_PAGE_IMAGES turns them on (50 per source).
+    max_page_images: int = Field(default=0, ge=0)
+    page_image_scale: float = Field(default=1.5, gt=0, le=4)
+    page_image_max_width: int = Field(default=1000, ge=100)
+    page_image_quality: int = Field(default=80, ge=30, le=95)
+
+
+class ChunkingSettings(BaseModel):
+    """How text is cut into retrievable passages (token counts use the embedding tokenizer)."""
+
+    # Chunk text, leaving room under max_chunk_tokens for the context line.
+    target_tokens: int = Field(default=400, gt=0)
+    # Share of a chunk repeated at the start of the next one in the same section.
+    overlap_ratio: float = Field(default=0.15, ge=0, lt=0.5)
+    # Smaller chunks are merged into a neighbour from the same part of the document.
+    min_tokens: int = Field(default=60, ge=0)
+    # A passage whose text is mostly link words is navigation, not content.
+    max_link_density: float = Field(default=0.6, gt=0, le=1)
+
+
+class PdfOcrPolicy(BaseModel):
+    """When a PDF page's text layer is too poor to trust, so the page is OCR'd instead."""
+
+    min_chars: int = Field(default=40, ge=0)
+    max_garbage_ratio: float = Field(default=0.25, ge=0, le=1)
+    min_word_ratio: float = Field(default=0.5, ge=0, le=1)
+    # A page mostly covered by pictures, with little text, is a scan.
+    max_image_coverage: float = Field(default=0.5, ge=0, le=1)
+    image_page_max_chars: int = Field(default=200, ge=0)
+    # Every run of same-decision pages reparses the whole file, so past this many runs
+    # (or when OCR pages are `full_ocr_share` of the document) one full-page OCR pass is cheaper.
+    max_ocr_runs: int = Field(default=4, ge=1)
+    full_ocr_share: float = Field(default=0.5, gt=0, le=1)
+
+
+class HtmlSettings(BaseModel):
+    """Main-content extraction and cross-page clean-up for web pages."""
+
+    # <main> or a lone <article> shorter than this is ignored for the cleaned body.
+    min_main_chars: int = Field(default=200, ge=0)
+    # Cleaned text shorter than this means clean-up went too far: use the whole body.
+    min_content_chars: int = Field(default=50, ge=0)
+    max_links_per_page: int = Field(default=300, ge=0)
+    max_json_ld_blocks: int = Field(default=20, ge=0)
+    max_json_ld_bytes: int = Field(default=100_000, gt=0)
+    # A text block on at least this many pages, and this share of a crawl, is boilerplate.
+    repeat_min_pages: int = Field(default=3, ge=2)
+    repeat_min_ratio: float = Field(default=0.3, gt=0, le=1)
 
 
 class CrawlSettings(BaseModel):
@@ -38,3 +89,24 @@ class CrawlSettings(BaseModel):
     max_redirects: int = Field(default=5, ge=0, le=10)
     delay_s: float = Field(default=0.2, ge=0)
     user_agent: str = "SourceLockedBot-Crawler/1.0"
+
+
+class OntologySettings(BaseModel):
+    """Caps on the knowledge graph one source may add (see processing.ontology)."""
+
+    enabled: bool = True
+    max_entities: int = Field(default=500, ge=0)
+    max_relations: int = Field(default=2000, ge=0)
+    max_links: int = Field(default=2000, ge=0)
+    max_aliases: int = Field(default=12, ge=0)
+    max_name_chars: int = Field(default=120, ge=10, le=200)
+    # Mentions kept per entity (most frequent first) and textual mentions per chunk.
+    max_mentions_per_entity: int = Field(default=50, ge=0)
+    max_entities_per_chunk: int = Field(default=10, ge=0)
+    # A capitalised phrase or acronym must appear in this many chunks to become a term.
+    min_term_chunks: int = Field(default=2, ge=1)
+    # A name found in more than this share of chunks (the brand, say) says nothing about
+    # any one chunk: its text mentions are dropped once a source has `ubiquitous_min_chunks`.
+    ubiquitous_share: float = Field(default=0.3, gt=0, le=1)
+    ubiquitous_min_chunks: int = Field(default=10, ge=1)
+    max_json_ld_depth: int = Field(default=3, ge=0, le=6)
