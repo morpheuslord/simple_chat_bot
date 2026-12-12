@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { ApiError } from "../api/client";
-import type { AdminSession, ConnectorState, RemoteAccess, RemoteAccessUpdate, RemoteCheckState } from "../api/types";
+import type { AdminSession, ConnectorState, RemoteAccess, RemoteAccessCheck, RemoteAccessUpdate, RemoteCheckState } from "../api/types";
 import { useApi, useAuth } from "../app/context";
 import { Badge, Banner, CopyButton, Empty, ErrorNote, FormSection, Loading, Modal, PageHead, TextField } from "../components/ui";
 import { Format } from "../lib/format";
@@ -140,23 +140,38 @@ export function connectorText(c: RemoteAccess["connector"]): string {
 
 const CHECK_LABEL: Record<RemoteCheckState, string> = { ok: "Working", warn: "Needs a look", fail: "Not working", unknown: "Not checked" };
 
+/** The four checks the server runs, in the order they matter. Shown even before the first test. */
+const CHECK_DEFAULTS: { id: RemoteAccessCheck["id"]; title: string; detail: string }[] = [
+  { id: "connector", title: "Tunnel connector", detail: "Whether the console's own connector is running and connected to Cloudflare." },
+  { id: "domain", title: "Console domain", detail: "Whether the console domain answers over HTTPS through the tunnel." },
+  { id: "access", title: "Cloudflare Access", detail: "Whether Access asks for a sign-in before anyone reaches the console." },
+  { id: "cookies", title: "Secure cookies", detail: "Whether sign-in cookies are sent only over HTTPS on the console domain." },
+];
+
+/** The server's checks in a fixed order; any the server did not send show as not checked. */
+export function checkTiles(checks: RemoteAccessCheck[]): RemoteAccessCheck[] {
+  const known = CHECK_DEFAULTS.map((d) => {
+    const found = checks.find((c) => c.id === d.id);
+    const state: RemoteCheckState = found && found.state in CHECK_LABEL ? found.state : "unknown";
+    return { id: d.id, state, title: found?.title || d.title, detail: found?.detail || d.detail };
+  });
+  const extra = checks.filter((c) => !CHECK_DEFAULTS.some((d) => d.id === c.id)).map((c) => ({ ...c, state: c.state in CHECK_LABEL ? c.state : ("unknown" as const) }));
+  return [...known, ...extra];
+}
+
 function CheckTiles({ ra }: { ra: RemoteAccess }) {
-  if (ra.checks.length === 0) return <Empty>No checks yet. Run Test connection to see whether the domain, tunnel and sign-in protection work.</Empty>;
   return (
     <ul className="check-tiles" aria-label="Remote access checks">
-      {ra.checks.map((c) => {
-        const state = CHECK_LABEL[c.state] ? c.state : "unknown";
-        return (
-          <li key={c.id} className="check-tile" data-state={state}>
-            <div className="check-state">
-              <span className="check-dot" aria-hidden="true" />
-              {CHECK_LABEL[state]}
-            </div>
-            <div className="check-title">{c.title}</div>
-            <p className="check-detail">{c.detail}</p>
-          </li>
-        );
-      })}
+      {checkTiles(ra.checks).map((c) => (
+        <li key={c.id} className="check-tile" data-state={c.state} aria-label={`${c.title}: ${CHECK_LABEL[c.state]}`}>
+          <div className="check-state">
+            <span className="check-dot" aria-hidden="true" />
+            {CHECK_LABEL[c.state]}
+          </div>
+          <div className="check-title">{c.title}</div>
+          <p className="check-detail">{c.detail}</p>
+        </li>
+      ))}
     </ul>
   );
 }
@@ -248,7 +263,7 @@ function RemoteAccessEditor({ ra }: { ra: RemoteAccess }) {
 
       <CheckTiles ra={ra} />
       <div className="row between">
-        <span className="hint">{ra.checked_at ? <>Checked <time dateTime={ra.checked_at} title={Format.dateTime(ra.checked_at)}>{Format.relative(ra.checked_at)}</time>.</> : "Not checked yet."}</span>
+        <span className="hint">{ra.checked_at ? <>Checked <time dateTime={ra.checked_at} title={Format.dateTime(ra.checked_at)}>{Format.relative(ra.checked_at)}</time>.</> : "Not checked yet. Run Test connection to see whether the tunnel, domain and sign-in protection work."}</span>
         <button type="button" className="small" disabled={check.isPending} onClick={() => check.mutate()}>
           {check.isPending ? "Testing…" : "Test connection"}
         </button>
@@ -400,9 +415,11 @@ function DevicesSection() {
         forget();
         return;
       }
-      setMessage(`Signed out ${s.device}.`);
+      setMessage(`Signed out ${s.device || "that device"}.`);
       void qc.invalidateQueries({ queryKey: ["auth-sessions"] });
     },
+    // A device that already signed out or expired: show the list as it is now.
+    onError: () => void qc.invalidateQueries({ queryKey: ["auth-sessions"] }),
   });
   const others = useMutation({
     mutationFn: () => api.revokeOtherSessions(),
