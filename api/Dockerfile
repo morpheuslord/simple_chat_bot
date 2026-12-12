@@ -3,7 +3,7 @@
 
 # ---- 1. widget + loader bundle ----
 # Static assets are the same on every architecture, so build them natively once.
-FROM --platform=$BUILDPLATFORM node:22-alpine AS widget
+FROM --platform=$BUILDPLATFORM node:24.24.0-alpine3.25 AS widget
 WORKDIR /build/widget
 COPY widget/package.json widget/package-lock.json ./
 RUN npm ci
@@ -11,8 +11,8 @@ COPY widget/ ./
 RUN npm run build
 
 # ---- 2. Python environment (workspace package, non-editable, locked) ----
-FROM python:3.12-slim AS builder
-COPY --from=ghcr.io/astral-sh/uv:0.5 /uv /usr/local/bin/uv
+FROM python:3.12.16-slim-trixie AS builder
+COPY --from=ghcr.io/astral-sh/uv:0.11.32 /uv /usr/local/bin/uv
 ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
     UV_PYTHON_DOWNLOADS=never \
@@ -37,9 +37,9 @@ RUN /opt/venv/bin/python -c "from huggingface_hub import snapshot_download; snap
 
 # ---- 3. cloudflared, for the console-tunnel service ----
 # The official release binary for the target architecture, checked against a
-# pinned sha256 (computed from the release's own downloads). To upgrade, change
+# pinned sha256 (verified 2026-12-12 against the release downloads). To upgrade, change
 # the version and both checksums together.
-FROM python:3.12-slim AS cloudflared
+FROM python:3.12.16-slim-trixie AS cloudflared
 ARG TARGETARCH
 ARG CLOUDFLARED_VERSION=2026.12.0
 ARG CLOUDFLARED_SHA256_AMD64=55a73f40dfac9bee4a3bde83d8e8ff9364ba35816c4921adca949dc4fb9ba3ef
@@ -57,7 +57,7 @@ RUN set -eu; \
     chmod 0755 /cloudflared
 
 # ---- 4. runtime ----
-FROM python:3.12-slim AS runtime
+FROM python:3.12.16-slim-trixie AS runtime
 # Fixed uid/gid 10001, shared with the worker image. `scb-api serve` started as
 # root (api-admin in compose) chowns MEDIA_DIR to this user, then switches to it.
 RUN groupadd --system --gid 10001 app \
