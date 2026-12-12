@@ -1,6 +1,8 @@
 """Cloudflare Access tokens: the team's signing keys and the token check.
 
 `security.remote.RemoteAccessMiddleware` decides which requests need a token.
+`CloudflareAccessMiddleware` is the older, environment-only check that guards
+every request; it stays until the app is wired to `RemoteAccessMiddleware`.
 """
 
 from __future__ import annotations
@@ -11,7 +13,12 @@ from typing import Any, Protocol
 
 import httpx
 import jwt
+from fastapi import Request
+from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
+from starlette.responses import Response
+from starlette.types import ASGIApp
 
+from ..errors import error_response
 from ..ports import Clock
 
 log = logging.getLogger(__name__)
@@ -82,3 +89,23 @@ class CloudflareAccessVerifier:
             return True
         except jwt.PyJWTError:
             return False
+
+
+class CloudflareAccessMiddleware(BaseHTTPMiddleware):
+    """Rejects any request without a valid Access token (except the healthcheck).
+
+    Environment-only (CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUD). Superseded by
+    `security.remote.RemoteAccessMiddleware`, which also applies the settings
+    saved from the dashboard; never install both.
+    """
+
+    def __init__(self, app: ASGIApp, verifier: CloudflareAccessVerifier) -> None:
+        super().__init__(app)
+        self._verifier = verifier
+
+    async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
+        if request.url.path != "/healthz":
+            token = request.headers.get(HEADER)
+            if not token or not await self._verifier.verify(token):
+                return error_response(request, 403, "access_denied", "Access denied.")
+        return await call_next(request)

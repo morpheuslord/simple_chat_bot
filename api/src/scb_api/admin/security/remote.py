@@ -108,6 +108,8 @@ class AccessVerifiers:
     `jwks` (tests) replaces the key download for every team.
     """
 
+    MAX_VERIFIERS = 8
+
     def __init__(self, clock: Clock, jwks: JwksSource | None = None) -> None:
         self._clock = clock
         self._jwks = jwks
@@ -126,6 +128,9 @@ class AccessVerifiers:
         key = (host, audience)
         verifier = self._verifiers.get(key)
         if verifier is None:
+            if len(self._verifiers) >= self.MAX_VERIFIERS:  # old settings; start afresh
+                self._verifiers.clear()
+                self._sources.clear()
             verifier = CloudflareAccessVerifier(host, audience, self._source(host))
             self._verifiers[key] = verifier
         return await verifier.verify(token)
