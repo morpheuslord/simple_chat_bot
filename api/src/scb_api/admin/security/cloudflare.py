@@ -82,3 +82,12 @@ class CloudflareAccessVerifier:
             return True
         except jwt.PyJWTError:
             return False
+
+
+# TEMP LOCAL SHIM (api-auth agent, not committed)
+from starlette.middleware.base import BaseHTTPMiddleware as _B  # noqa: E402
+
+
+class CloudflareAccessMiddleware(_B):
+    def __init__(self, app: Any, verifier: CloudflareAccessVerifier) -> None:
+        super().__init__(app)

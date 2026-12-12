@@ -18,6 +18,7 @@ from .errors import (
     NotFound,
     TotpRequired,
     Unauthenticated,
+    Unavailable,
     ValidationFailed,
 )
 from .ports import AdminDirectory, AdminRecord
@@ -59,6 +60,16 @@ class VerifiedLogin:
     session_token: str
     enrolled_now: bool = False  # the code also finished setting up two-factor
     used_recovery_code: bool = False
+    # A first set of recovery codes, made when this login finished setting up two-factor.
+    recovery_codes: list[str] | None = None
+
+
+@dataclass
+class Enrolment:
+    """A signed-in user's finished two-factor setup and their first recovery codes."""
+
+    admin: AdminRecord
+    recovery_codes: list[str] | None
 
 
 class AuthService:
@@ -70,6 +81,11 @@ class AuthService:
     trusts what the login step said, because the rules can change in between.
     Signed-in users can also set up two-factor later, or turn it off when it
     is not required of them.
+
+    Setting up two-factor also issues a first set of recovery codes. An
+    enrolled admin may give one of them instead of a TOTP code at the login
+    step; it is counted against the same two-factor lockout. Without a
+    recovery code store (`recovery` is None) no codes are issued or accepted.
     """
 
     def __init__(
@@ -80,7 +96,7 @@ class AuthService:
         sessions: SessionManager,
         throttle: LoginThrottle,
         policy: TotpPolicy,
-        recovery: RecoveryCodes,
+        recovery: RecoveryCodes | None = None,
     ) -> None:
         self._directory = directory
         self._hasher = hasher
@@ -137,16 +153,20 @@ class AuthService:
         admin = await self._active_admin(pending.admin_id)
         enrolling = admin.totp_secret_sealed is None
         recovery = RecoveryCodes.looks_like(code)
+        codes: list[str] | None = None
         if recovery:
             await self._check_recovery_code(admin, token, code)
         else:
             await self._check_code(admin, token, SessionManager.LOGIN, code, pending.setup_secret)
+            if enrolling:
+                codes = await self._first_recovery_codes(admin.id)
         session_token = await self._sessions.create_session(admin.id, ip, user_agent, route)
         return VerifiedLogin(
             admin,
             session_token,
             enrolled_now=enrolling and not recovery,
             used_recovery_code=recovery,
+            recovery_codes=codes,
         )
 
     async def skip_totp(
@@ -170,15 +190,16 @@ class AuthService:
 
     async def confirm_enrolment(
         self, admin: AdminRecord, session_token: str, code: str
-    ) -> AdminRecord:
+    ) -> Enrolment:
         """A signed-in user's first code; saves the secret from `start_totp_setup`."""
         if admin.totp_secret_sealed is not None:
             raise Conflict("Two-factor sign-in is already set up.")
         pending = await self._sessions.load_pending(session_token, SessionManager.ENROL)
         secret = pending.setup_secret if pending and pending.admin_id == admin.id else None
         await self._check_code(admin, session_token, SessionManager.ENROL, code, secret)
+        codes = await self._first_recovery_codes(admin.id)
         await self._sessions.revoke_all(admin.id, keep_token=session_token)
-        return await self._active_admin(admin.id)
+        return Enrolment(await self._active_admin(admin.id), codes)
 
     async def disable_totp(self, admin: AdminRecord, session_token: str, code: str) -> AdminRecord:
         """Turn off the user's own two-factor, proven with a current code."""
@@ -190,7 +211,8 @@ class AuthService:
             )
         await self._check_code(admin, session_token, SessionManager.ENROL, code, None)
         await self._directory.set_totp_secret(admin.id, None)
-        await self._recovery.clear(admin.id)
+        if self._recovery is not None:
+            await self._recovery.clear(admin.id)
         await self._sessions.revoke_all(admin.id, keep_token=session_token)
         return await self._active_admin(admin.id)
 
@@ -198,26 +220,36 @@ class AuthService:
         self, admin: AdminRecord, session_token: str, code: str
     ) -> list[str]:
         """A fresh set of recovery codes (the old ones stop working), proven with a TOTP code."""
+        if self._recovery is None:
+            raise Unavailable("Recovery codes are not available.")
         if admin.totp_secret_sealed is None:
             raise Conflict("Set up two-factor sign-in first.")
         await self._check_code(admin, session_token, SessionManager.ENROL, code, None)
         return await self._recovery.issue(admin.id)
 
     async def recovery_codes_left(self, admin: AdminRecord) -> int:
-        if admin.totp_secret_sealed is None:
+        if self._recovery is None or admin.totp_secret_sealed is None:
             return 0
         return await self._recovery.left(admin.id)
+
+    async def _first_recovery_codes(self, admin_id: UUID) -> list[str] | None:
+        """The codes that come with newly set up two-factor (replacing any stale set)."""
+        return None if self._recovery is None else await self._recovery.issue(admin_id)
 
     async def describe(self, admin: AdminRecord) -> AdminOut:
         return admin_out(admin, await self._policy.required_for_all())
 
     async def _check_recovery_code(self, admin: AdminRecord, token: str, code: str) -> None:
         """One recovery code attempt at the login step, counted like a TOTP code."""
-        await self._throttle.check_totp(admin.id)
+        # Counted (per admin, then per pending step) before the code is looked up.
         await self._throttle.count_totp_attempt(admin.id)
         await self._sessions.count_attempt(token, SessionManager.LOGIN)
         # Someone still setting up two-factor has no codes; theirs is just wrong.
-        if admin.totp_secret_sealed is None or not await self._recovery.use(admin.id, code):
+        if (
+            self._recovery is None
+            or admin.totp_secret_sealed is None
+            or not await self._recovery.use(admin.id, code)
+        ):
             raise InvalidCode()
         await self._throttle.clear_totp(admin.id)
         await self._sessions.drop_pending(token, SessionManager.LOGIN)

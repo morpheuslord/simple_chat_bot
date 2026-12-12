@@ -116,7 +116,18 @@ class SqlAdminDirectory:
         await self._set(admin_id, password_hash=password_hash)
 
     async def set_totp_secret(self, admin_id: UUID, sealed: bytes | None) -> None:
-        await self._set(admin_id, totp_secret=sealed)
+        """Save a TOTP seed, or remove it. Removing it also removes the recovery codes.
+
+        Both go in one transaction, so a reset two-factor never leaves codes
+        behind that would work again once two-factor is set up anew.
+        """
+        if sealed is not None:
+            await self._set(admin_id, totp_secret=sealed)
+            return
+        async with self._db.session() as s:
+            await s.execute(update(Admin).where(Admin.id == admin_id).values(totp_secret=None))
+            await s.execute(delete(AdminRecoveryCode).where(AdminRecoveryCode.admin_id == admin_id))
+            await s.commit()
 
     async def set_totp_required(self, admin_id: UUID, required: bool) -> None:
         await self._set(admin_id, totp_required=required)
