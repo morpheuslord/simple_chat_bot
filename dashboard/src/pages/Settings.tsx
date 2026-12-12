@@ -5,6 +5,7 @@ import { useApi, useAuth } from "../app/context";
 import { ReadOnlyNote } from "../components/access";
 import { Badge, Banner, ConfirmButton, ErrorNote, FormSection, Loading, PageHead, SelectField, TextField, Toggle } from "../components/ui";
 import { Format } from "../lib/format";
+import "../styles/pages.css";
 
 type Policy = Settings["gateway_policy"];
 const POLICY_FIELDS: { key: Exclude<keyof Policy, "ban_escalation_hours">; label: string; min: number; max: number }[] = [
@@ -13,8 +14,8 @@ const POLICY_FIELDS: { key: Exclude<keyof Policy, "ban_escalation_hours">; label
   { key: "throttle_at", label: "Throttle at score", min: 1, max: 100000 },
   { key: "ban_at", label: "Temporary ban at score", min: 1, max: 100000 },
   { key: "throttle_seconds", label: "Throttle: seconds between messages", min: 1, max: 3600 },
-  { key: "permanent_flag_after", label: "Flag for permanent ban after N temporary bans", min: 1, max: 100 },
-  { key: "permanent_flag_window_days", label: "…within this many days", min: 1, max: 3650 },
+  { key: "permanent_flag_after", label: "Temporary bans before a permanent-ban review", min: 1, max: 100 },
+  { key: "permanent_flag_window_days", label: "Counted over this many days", min: 1, max: 3650 },
 ];
 const LIMIT_FIELDS = ["max_message_chars", "messages_per_session", "bot_messages_per_minute", "daily_spend_cap_usd", "history_turns", "max_output_tokens", "answer_timeout_s"] as const;
 const LIMIT_LABELS: Record<(typeof LIMIT_FIELDS)[number], string> = {
@@ -60,16 +61,16 @@ export class SettingsForm {
     const e: Record<string, string> = {};
     for (const f of POLICY_FIELDS) {
       const n = Number(d.policy[f.key]);
-      if (d.policy[f.key]!.trim() === "" || !Number.isInteger(n) || n < f.min || n > f.max) e[f.key] = `Whole number ${f.min} to ${f.max}.`;
+      if (d.policy[f.key]!.trim() === "" || !Number.isInteger(n) || n < f.min || n > f.max) e[f.key] = `Enter a whole number from ${f.min} to ${f.max}.`;
     }
     const w = Number(d.policy.warn_at), t = Number(d.policy.throttle_at), b = Number(d.policy.ban_at);
-    if (!e.warn_at && !e.throttle_at && !(w < t)) e.throttle_at = "Must be above the warn score.";
-    if (!e.throttle_at && !e.ban_at && !(t < b)) e.ban_at = "Must be above the throttle score.";
-    if (!SettingsForm.parseEscalation(d.escalation)) e.escalation = "Comma separated hours, such as 1, 24, 168.";
-    if (!/^\d{1,6}(\.\d{1,6})?$/.test(d.testCap.trim())) e.testCap = "An amount such as 1.00 (0 turns tests off).";
+    if (!e.warn_at && !e.throttle_at && !(w < t)) e.throttle_at = "Set this above the warn score.";
+    if (!e.throttle_at && !e.ban_at && !(t < b)) e.ban_at = "Set this above the throttle score.";
+    if (!SettingsForm.parseEscalation(d.escalation)) e.escalation = "Enter hours separated by commas, such as 1, 24, 168.";
+    if (!/^\d{1,6}(\.\d{1,6})?$/.test(d.testCap.trim())) e.testCap = "Enter an amount such as 1.00. Use 0 to turn test runs off.";
     for (const k of LIMIT_FIELDS) {
       const text = d.limits[k]!.trim();
-      if (k === "daily_spend_cap_usd" ? !/^\d{1,6}(\.\d{1,6})?$/.test(text) || Number(text) <= 0 : !/^\d{1,7}$/.test(text) || Number(text) < 1) e[`limits.${k}`] = "Enter a positive number.";
+      if (k === "daily_spend_cap_usd" ? !/^\d{1,6}(\.\d{1,6})?$/.test(text) || Number(text) <= 0 : !/^\d{1,7}$/.test(text) || Number(text) < 1) e[`limits.${k}`] = "Enter a number above 0.";
     }
     return e;
   }
@@ -102,8 +103,19 @@ export class SettingsForm {
 export function SettingsPage() {
   const api = useApi();
   const q = useQuery({ queryKey: ["settings"], queryFn: () => api.settings() });
-  if (q.isPending) return <Loading />;
-  if (!q.data) return <ErrorNote error={q.error} />;
+  if (q.isPending) return <Loading label="Loading settings" />;
+  if (!q.data)
+    return (
+      <>
+        <PageHead title="Settings" subtitle="Settings could not be loaded, so nothing here can be changed right now." />
+        <ErrorNote error={q.error} />
+        <div className="row">
+          <button type="button" className="small" disabled={q.isFetching} onClick={() => void q.refetch()}>
+            {q.isFetching ? "Trying again…" : "Try again"}
+          </button>
+        </div>
+      </>
+    );
   return <SettingsEditor settings={q.data} />;
 }
 
@@ -111,7 +123,7 @@ function EnvStatus({ label, set, value }: { label: string; set?: boolean; value?
   return (
     <>
       <dt>{label}</dt>
-      <dd>{value !== undefined ? <span className="mono">{value || Format.dash}</span> : set ? <Badge tone="ok">set</Badge> : <Badge tone="bad">not set</Badge>}</dd>
+      <dd>{value !== undefined ? <span className="mono">{value || Format.dash}</span> : set ? <Badge tone="ok">Set</Badge> : <Badge tone="bad">Not set</Badge>}</dd>
     </>
   );
 }
@@ -137,16 +149,16 @@ function SettingsEditor({ settings }: { settings: Settings }) {
   const setPolicy = (k: string, v: string) => { setSaved(false); setD((x) => ({ ...x, policy: { ...x.policy, [k]: v } })); };
   return (
     <>
-      <PageHead title="Settings" subtitle="Install-wide behaviour. Changes apply when you save.">
+      <PageHead title="Settings" subtitle="How the whole install behaves. Nothing changes until you save.">
         {editable && <button className="primary" disabled={save.isPending} onClick={() => save.mutate()}>{save.isPending ? "Saving…" : "Save settings"}</button>}
       </PageHead>
       {!editable && <ReadOnlyNote area="settings" />}
-      {saved && <Banner tone="ok">Settings saved.</Banner>}
-      {save.error instanceof Error && save.error.message === "invalid" ? <Banner tone="bad">Fix the highlighted fields.</Banner> : <ErrorNote error={save.error} />}
+      {saved && <Banner tone="ok">Settings saved. They apply to new messages from now on.</Banner>}
+      {save.error instanceof Error && save.error.message === "invalid" ? <Banner tone="bad">Some fields need fixing before you can save. They are marked below.</Banner> : <ErrorNote error={save.error} />}
 
       {/* A disabled fieldset turns every field and button below read-only in one place. */}
       <fieldset className="sections" disabled={!editable}>
-        <FormSection title="Environment" description="Read from the server environment. Secret values are never sent to the dashboard; you only see whether they are set.">
+        <FormSection title="Environment" description="Read from the server's environment file, so change these there. Secret values never reach the dashboard; you only see whether they are set.">
           <dl className="kv">
             <EnvStatus label="Chat domain" value={env.chat_domain} />
             <EnvStatus label="Retention (days)" value={String(env.retention_days)} />
@@ -166,7 +178,7 @@ function SettingsEditor({ settings }: { settings: Settings }) {
           />
         </FormSection>
 
-        <FormSection title="Answer mode and test spend" description="How replies are produced, and how much Playground and test runs may spend per day.">
+        <FormSection title="Answer mode and test spend" description="How replies are produced, and how much the playground and test runs may spend each day.">
           <div className="grid cols-2">
             <SelectField label="Answer mode" value={d.answerMode} onChange={(v) => { setSaved(false); setD({ ...d, answerMode: v as Settings["answer_mode"] }); }} options={[{ value: "single_pass", label: "Single pass (one model call, cheapest)" }, { value: "two_pass", label: "Two pass (separate drafting step)" }]} />
             <TextField label="Daily test spend cap (USD)" inputMode="decimal" value={d.testCap} onChange={(v) => { setSaved(false); setD({ ...d, testCap: v }); }} error={errors.testCap} />
@@ -178,7 +190,7 @@ function SettingsEditor({ settings }: { settings: Settings }) {
             {POLICY_FIELDS.map((f) => (
               <TextField key={f.key} label={f.label} inputMode="numeric" value={d.policy[f.key] ?? ""} onChange={(v) => setPolicy(f.key, v)} error={errors[f.key]} />
             ))}
-            <TextField label="Ban escalation (hours, repeat offences)" value={d.escalation} onChange={(v) => { setSaved(false); setD({ ...d, escalation: v }); }} error={errors.escalation} />
+            <TextField label="Ban length for repeat offences (hours)" hint="One value per offence, separated by commas." value={d.escalation} onChange={(v) => { setSaved(false); setD({ ...d, escalation: v }); }} error={errors.escalation} />
           </div>
         </FormSection>
 
@@ -190,10 +202,10 @@ function SettingsEditor({ settings }: { settings: Settings }) {
           </div>
         </FormSection>
 
-        <FormSection title="Signing keys" description="Embed tickets and session keys are signed with rotating keys. After a rotation the old key still verifies for a short grace period.">
+        <FormSection title="Signing keys" description="Chat widget tickets and visitor sessions are signed with a key that rotates. After you rotate it, the old key keeps working for a short while so open chats are not cut off.">
           <div className="row">
             <ConfirmButton className="small" label="Rotate signing key now" confirmLabel="Confirm rotate" onConfirm={() => rotate.mutate()} />
-            {rotate.data && <span className="hint">Rotated {Format.dateTime(rotate.data.rotated_at)}</span>}
+            {rotate.data && <span className="hint" role="status">Rotated {Format.dateTime(rotate.data.rotated_at)}</span>}
           </div>
           <ErrorNote error={rotate.error} />
         </FormSection>
