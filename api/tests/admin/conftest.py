@@ -27,6 +27,7 @@ from .fakes import (
     FakeSealer,
     MemoryDirectory,
     MemoryEphemeral,
+    MemoryRecoveryCodes,
     MemorySessions,
     RecordingAudit,
 )
@@ -44,6 +45,7 @@ class Harness:
         self.ephemeral = MemoryEphemeral(self.clock)
         self.directory = MemoryDirectory(self.clock)
         self.sessions = MemorySessions()
+        self.recovery_codes = MemoryRecoveryCodes()
         self.audit = RecordingAudit()
         self.bots = FakeBots()
         self.knowledge = FakeKnowledge(self.clock)
@@ -80,6 +82,7 @@ class Harness:
             knowledge=self.knowledge,  # type: ignore[arg-type]
             providers=self.providers,
             password_hasher=self.hasher,
+            recovery_codes=self.recovery_codes,
             **self.stubs,
         )
         self.app: FastAPI = AdminAppFactory(self.config, self.services).build()

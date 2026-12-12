@@ -15,7 +15,7 @@ from scb_api.admin.services.identity import AdminIpHasher, SqlAuditSink
 from scb_core.abuse import IdentityResolver
 from scb_core.crypto import DecryptionError
 from scb_core.db.enums import AdminRole
-from scb_core.db.models import Admin, AdminSession, RequestRecord
+from scb_core.db.models import Admin, AdminRecoveryCode, AdminSession, RequestRecord
 from scb_core.redis_store import RedisStore
 from sqlalchemy import select, update
 
@@ -73,6 +73,33 @@ async def test_a_sealed_seed_copied_to_another_admin_does_not_work(real: RealHar
     real.csrf = r.json()["csrf_token"]
     resp = await real.post("/auth/totp/verify", json={"code": real.fresh_code()})
     assert resp.status_code == 500  # sealed to a different row; never accepted
+
+
+async def test_recovery_codes_are_stored_as_keyed_hashes_and_spent_once(
+    real: RealHarness,
+) -> None:
+    rec = await real.add_admin(totp=False)
+    r = await real.post("/auth/login", json={"email": EMAIL, "password": PASSWORD})
+    real.csrf = r.json()["csrf_token"]
+    secret = (await real.post("/auth/totp/setup")).json()["secret"]
+    ok = await real.post("/auth/totp/verify", json={"code": real.fresh_code(secret)})
+    codes = ok.json()["recovery_codes"]
+    assert len(codes) == 10 and ok.json()["recovery_codes_left"] == 10
+    async with real.database.session() as s:
+        rows = list(await s.scalars(select(AdminRecoveryCode)))
+    assert len(rows) == 10 and {row.admin_id for row in rows} == {rec.id}
+    assert not any(c.replace("-", "") in row.code_hash for c in codes for row in rows)
+    real.csrf = ok.json()["csrf_token"]
+    assert (await real.post("/auth/logout")).status_code == 204
+    r = await real.post("/auth/login", json={"email": EMAIL, "password": PASSWORD})
+    real.csrf = r.json()["csrf_token"]
+    used = await real.post("/auth/totp/verify", json={"code": codes[0]})
+    assert used.status_code == 200 and used.json()["recovery_codes_left"] == 9
+    real.csrf = used.json()["csrf_token"]
+    off = await real.post("/auth/totp/disable", json={"code": real.fresh_code(secret)})
+    assert off.status_code == 200, off.text
+    async with real.database.session() as s:
+        assert not list(await s.scalars(select(AdminRecoveryCode)))
 
 
 async def test_login_throttle_lives_in_redis(real: RealHarness, redis_store: RedisStore) -> None:
