@@ -17,6 +17,23 @@ export const LABEL_COLORS: Record<ReplyLabel, string> = {
   abusive: "#b8577e",
 };
 
+// Plain names for the reply labels, so a legend never shows a raw identifier like not_in_knowledge.
+export const LABEL_NAMES: Record<ReplyLabel, string> = {
+  answered: "Answered",
+  pleasantry: "Pleasantry",
+  not_in_knowledge: "Not in knowledge",
+  unavailable: "Unavailable",
+  off_topic: "Off topic",
+  sensitive: "Sensitive",
+  injection: "Prompt injection",
+  abusive: "Abusive",
+};
+
+/** The name shown for a series: a reply label gets its plain name, anything else is shown as given. */
+export function seriesName(label: string): string {
+  return Object.hasOwn(LABEL_NAMES, label) ? LABEL_NAMES[label as ReplyLabel] : label;
+}
+
 export interface ChartSeries {
   key: string;
   label: string;
@@ -51,7 +68,8 @@ export function SeriesChart({ data, xKey, series, kind = "bar", stacked = true, 
         contentStyle={{ background: "var(--surface)", border: "1px solid var(--line)", borderRadius: 10, color: "var(--text)", fontSize: 12.5, boxShadow: "var(--shadow-pop)" }}
         labelStyle={{ color: "var(--muted)", marginBottom: 4 }}
       />
-      <Legend wrapperStyle={{ fontSize: 12, paddingTop: 6 }} iconType="square" iconSize={9} />
+      {/* Legend text stays in the body colour; only the swatch carries the series colour. */}
+      <Legend wrapperStyle={{ fontSize: 12.5, paddingTop: 8 }} iconType="square" iconSize={9} formatter={(value: string) => <span style={{ color: "var(--muted)" }}>{value}</span>} />
     </>
   );
   return (
@@ -61,14 +79,14 @@ export function SeriesChart({ data, xKey, series, kind = "bar", stacked = true, 
           <LineChart data={data}>
             {axes}
             {series.map((s, i) => (
-              <Line key={s.key} dataKey={s.key} name={s.label} stroke={s.color ?? PALETTE[i % PALETTE.length]} dot={false} strokeWidth={1.75} />
+              <Line key={s.key} dataKey={s.key} name={seriesName(s.label)} stroke={s.color ?? PALETTE[i % PALETTE.length]} dot={false} strokeWidth={1.75} />
             ))}
           </LineChart>
         ) : (
           <BarChart data={data}>
             {axes}
             {series.map((s, i) => (
-              <Bar key={s.key} dataKey={s.key} name={s.label} fill={s.color ?? PALETTE[i % PALETTE.length]} stackId={stacked ? "a" : undefined} maxBarSize={36} />
+              <Bar key={s.key} dataKey={s.key} name={seriesName(s.label)} fill={s.color ?? PALETTE[i % PALETTE.length]} stackId={stacked ? "a" : undefined} maxBarSize={36} />
             ))}
           </BarChart>
         )}
