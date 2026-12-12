@@ -2,19 +2,25 @@
 
 The settings are one row in `settings` (key `remote_access`); the tunnel
 token in it is sealed with the install's SecretBox. The `console-tunnel`
-service reads the same row, runs cloudflared, and reports its state to Redis,
-which `RedisConnectorStatus` reads back here.
+service (`ConsoleTunnelSupervisor`) reads the same row, runs cloudflared, and
+reports its state to Redis, which `RedisConnectorStatus` reads back here.
 """
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
+import contextlib
+import hashlib
 import json
 import logging
+import math
+import os
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass
-from datetime import datetime
-from typing import Any
+from datetime import datetime, timedelta
+from typing import Any, Protocol
 
 import httpx
 from scb_core.db import Database
@@ -155,6 +161,10 @@ class RedisConnectorStatus:
         data = asdict(status)
         data["updated_at"] = status.updated_at.isoformat() if status.updated_at else None
         await self._store.client.set(self._key, json.dumps(data), ex=ttl_s)
+
+    async def clear(self) -> None:
+        """Remove the report, so the dashboard shows the service as not running."""
+        await self._store.client.delete(self._key)
 
 
 class HttpDomainProbe:
@@ -501,3 +511,288 @@ class RemoteAccessService:
             title=title,
             detail=f"Sign-in cookies on {view.console_domain} are Secure and host-only.",
         )
+
+
+# ---- the console-tunnel service ----
+
+
+class TunnelProcess(Protocol):
+    """A running cloudflared."""
+
+    @property
+    def returncode(self) -> int | None: ...
+    async def wait(self) -> int: ...
+    def terminate(self) -> None: ...
+    def kill(self) -> None: ...
+
+
+class TunnelLauncher(Protocol):
+    async def start(self, token: str) -> TunnelProcess: ...
+
+
+class TunnelReadiness(Protocol):
+    async def connections(self) -> int | None:
+        """Open connections to Cloudflare, or None when cloudflared does not answer."""
+        ...
+
+
+class ConnectorStatusSink(Protocol):
+    async def write(self, status: ConnectorStatus, ttl_s: int) -> None: ...
+    async def clear(self) -> None: ...
+
+
+class CloudflaredLauncher:
+    """Starts `cloudflared tunnel run` with the token in its environment, never in argv.
+
+    The child gets a small environment of its own: the app's secrets
+    (APP_MASTER_KEY, DATABASE_URL and the rest) are not passed on.
+    """
+
+    METRICS = "127.0.0.1:20241"
+    _PASSED_ON = ("PATH", "HOME", "TZ", "LANG", "SSL_CERT_FILE", "SSL_CERT_DIR")
+    _PROXIES = ("HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy")
+
+    def __init__(
+        self,
+        binary: str = "cloudflared",
+        metrics: str = METRICS,
+        environ: Mapping[str, str] | None = None,
+    ) -> None:
+        self._binary = binary
+        self._metrics = metrics
+        self._environ = os.environ if environ is None else environ
+
+    def argv(self) -> list[str]:
+        return [self._binary, "tunnel", "--no-autoupdate", "--metrics", self._metrics, "run"]
+
+    def environment(self, token: str) -> dict[str, str]:
+        env = {k: v for k in (*self._PASSED_ON, *self._PROXIES) if (v := self._environ.get(k))}
+        env.setdefault("PATH", "/usr/local/bin:/usr/bin:/bin")
+        env["TUNNEL_TOKEN"] = token
+        return env
+
+    async def start(self, token: str) -> TunnelProcess:
+        # cloudflared's own log goes to this container's output.
+        return await asyncio.create_subprocess_exec(
+            *self.argv(), env=self.environment(token), stdin=asyncio.subprocess.DEVNULL
+        )
+
+
+class CloudflaredReadiness:
+    """Reads cloudflared's `/ready` endpoint: `{"readyConnections": n, ...}`."""
+
+    def __init__(
+        self,
+        metrics: str = CloudflaredLauncher.METRICS,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        self._url = f"http://{metrics}/ready"
+        self._transport = transport
+
+    async def connections(self) -> int | None:
+        try:
+            async with httpx.AsyncClient(transport=self._transport, timeout=2.0) as client:
+                response = await client.get(self._url)
+            data = response.json()
+            return max(0, int(data.get("readyConnections") or 0))
+        except (httpx.HTTPError, ValueError, TypeError, AttributeError):
+            return None
+
+
+@dataclass(frozen=True)
+class TunnelPlan:
+    """What should run: cloudflared with `token`, or nothing (`state` and `detail` say why)."""
+
+    token: str | None
+    state: str = "stopped"
+    detail: str | None = None
+
+
+class ConsoleTunnelSupervisor:
+    """Keeps one cloudflared running exactly while remote access is on.
+
+    Every `poll_s` it re-reads the settings: a new token restarts the
+    connector, turning remote access off stops it. A connector that keeps
+    exiting is restarted with a growing delay (1 s doubling to `max_backoff_s`;
+    a run longer than `stable_s` resets it). Each round's state goes to Redis
+    with an expiry, so a dead supervisor soon shows as "not deployed".
+    """
+
+    def __init__(
+        self,
+        store: RemoteAccessStore,
+        sealer: Sealer,
+        status: ConnectorStatusSink,
+        launcher: TunnelLauncher,
+        readiness: TunnelReadiness,
+        clock: Clock,
+        *,
+        poll_s: float = 10.0,
+        stop_timeout_s: float = 10.0,
+        max_backoff_s: float = 60.0,
+        stable_s: float = 60.0,
+    ) -> None:
+        self._store = store
+        self._sealer = sealer
+        self._status = status
+        self._launcher = launcher
+        self._readiness = readiness
+        self._clock = clock
+        self.poll_s = poll_s
+        self._stop_timeout_s = stop_timeout_s
+        self._max_backoff_s = max_backoff_s
+        self._stable_s = stable_s
+        self.status_ttl_s = max(15, math.ceil(poll_s * 3))
+        self._process: TunnelProcess | None = None
+        self._fingerprint: str | None = None  # of the token the process was started with
+        self._started_at: datetime | None = None
+        self._failures = 0
+        self._last_exit: int | None = None
+        self._restart_at: datetime | None = None
+
+    @property
+    def running(self) -> bool:
+        return self._process is not None and self._process.returncode is None
+
+    async def run(self, stop: asyncio.Event) -> None:
+        """Supervise until `stop` is set, then stop cloudflared and withdraw the report."""
+        try:
+            while not stop.is_set():
+                await self.step()
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(stop.wait(), timeout=self._wait_s())
+        finally:
+            await self._stop_process()
+            try:
+                await self._status.clear()
+            except Exception:
+                log.warning("could not clear the connector status", exc_info=True)
+
+    def _wait_s(self) -> float:
+        if self._restart_at is None:
+            return self.poll_s
+        until = (self._restart_at - self._clock.now()).total_seconds()
+        return min(self.poll_s, max(0.5, until))
+
+    async def step(self) -> ConnectorStatus:
+        """One round: read the settings, start, stop or restart, then report."""
+        plan = await self._plan()
+        if plan is None:  # unreadable settings: leave things as they are
+            status = await self._observe(note="Could not read the remote access settings.")
+            return await self._publish(status)
+        fingerprint = self._fingerprint_of(plan.token)
+        if fingerprint != self._fingerprint:
+            await self._stop_process()
+            self._fingerprint = fingerprint
+            self._failures = 0
+            self._last_exit = None
+            self._restart_at = None
+        if plan.token is None:
+            now = self._clock.now()
+            return await self._publish(ConnectorStatus(plan.state, 0, plan.detail, now))
+        self._reap()
+        if self._process is None:
+            now = self._clock.now()
+            if self._restart_at is not None and now < self._restart_at:
+                wait = math.ceil((self._restart_at - now).total_seconds())
+                detail = f"cloudflared exited with code {self._last_exit}; restarting in {wait} s."
+                return await self._publish(ConnectorStatus("error", 0, detail, now))
+            failed = await self._start(plan.token)
+            if failed is not None:
+                return await self._publish(failed)
+        return await self._publish(await self._observe())
+
+    async def _plan(self) -> TunnelPlan | None:
+        try:
+            record = await self._store.load()
+        except Exception:
+            log.warning("could not read the remote access settings", exc_info=True)
+            return None
+        if not record.enabled:
+            return TunnelPlan(None, "stopped", "Remote access is off.")
+        if record.tunnel_token_sealed is None:
+            return TunnelPlan(None, "stopped", "No tunnel token is saved.")
+        try:
+            token = self._sealer.open(record.tunnel_token_sealed, TOKEN_CONTEXT).decode()
+        except Exception:
+            return TunnelPlan(
+                None,
+                "error",
+                "The saved tunnel token cannot be opened with this APP_MASTER_KEY. "
+                "Enter the token again.",
+            )
+        return TunnelPlan(token)
+
+    @staticmethod
+    def _fingerprint_of(token: str | None) -> str | None:
+        return hashlib.sha256(token.encode()).hexdigest() if token is not None else None
+
+    def _reap(self) -> None:
+        """Notice a cloudflared that exited and schedule its restart."""
+        process = self._process
+        if process is None or process.returncode is None:
+            return
+        now = self._clock.now()
+        ran = (now - self._started_at).total_seconds() if self._started_at else 0.0
+        self._failures = 1 if ran >= self._stable_s else self._failures + 1
+        self._last_exit = process.returncode
+        self._process = None
+        delay = min(self._max_backoff_s, float(2 ** (self._failures - 1)))
+        self._restart_at = now + timedelta(seconds=delay)
+        log.warning("cloudflared exited with code %s; restarting in %.0f s", self._last_exit, delay)
+
+    async def _start(self, token: str) -> ConnectorStatus | None:
+        now = self._clock.now()
+        try:
+            self._process = await self._launcher.start(token)
+        except OSError as exc:
+            self._failures += 1
+            delay = min(self._max_backoff_s, float(2 ** (self._failures - 1)))
+            self._restart_at = now + timedelta(seconds=delay)
+            missing = isinstance(exc, FileNotFoundError)
+            detail = (
+                "cloudflared is not installed in this image."
+                if missing
+                else f"cloudflared could not start ({exc.strerror or type(exc).__name__})."
+            )
+            log.error("could not start cloudflared: %s", detail)
+            return ConnectorStatus("error", 0, detail, now)
+        self._started_at = now
+        self._restart_at = None
+        log.info("cloudflared started")
+        return None
+
+    async def _observe(self, note: str | None = None) -> ConnectorStatus:
+        now = self._clock.now()
+        if not self.running:
+            return ConnectorStatus("stopped", 0, note, now)
+        connections = await self._readiness.connections()
+        if connections:
+            if self._started_at and (now - self._started_at).total_seconds() >= self._stable_s:
+                self._failures = 0
+            return ConnectorStatus("connected", connections, note, now)
+        return ConnectorStatus(
+            "starting", 0, note or "Waiting for cloudflared to connect to Cloudflare.", now
+        )
+
+    async def _publish(self, status: ConnectorStatus) -> ConnectorStatus:
+        try:
+            await self._status.write(status, self.status_ttl_s)
+        except Exception:
+            log.warning("could not publish the connector status", exc_info=True)
+        return status
+
+    async def _stop_process(self) -> None:
+        process, self._process = self._process, None
+        self._started_at = None
+        if process is None or process.returncode is not None:
+            return
+        with contextlib.suppress(ProcessLookupError):
+            process.terminate()
+        try:
+            await asyncio.wait_for(process.wait(), timeout=self._stop_timeout_s)
+        except TimeoutError:
+            with contextlib.suppress(ProcessLookupError):
+                process.kill()
+            await process.wait()
+        log.info("cloudflared stopped")
