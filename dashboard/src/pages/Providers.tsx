@@ -6,6 +6,8 @@ import { ReadOnlyNote } from "../components/access";
 import { Badge, Banner, Card, ConfirmButton, Empty, ErrorNote, Loading, Modal, PageHead, SelectField, Tabs, TextField, Toggle } from "../components/ui";
 import { BotForm } from "../lib/botForm";
 import { Format } from "../lib/format";
+import { CREDENTIAL_LABEL, PROVIDER_KIND, providerKind } from "./copy";
+import "../styles/pages.css";
 
 /** Credential keys each provider kind accepts, with which ones are required. */
 export const CREDENTIAL_FIELDS: Record<ProviderKind, { key: string; required: boolean }[]> = {
@@ -32,7 +34,7 @@ export function ProvidersPage() {
   const { can } = useAuth();
   return (
     <>
-      <PageHead title="Providers & pricing" subtitle="Credentials are write-only: once saved they are never shown again." />
+      <PageHead title="Providers & pricing" subtitle="Connect the model services your bots use, and set what each model costs. Saved keys are never shown again." />
       {!can("providers", "edit") && <ReadOnlyNote area="providers" />}
       <Tabs active={tab} onChange={setTab} tabs={[{ key: "providers", label: "Providers" }, { key: "prices", label: "Price table" }]} />
       {tab === "providers" ? <ProviderList /> : <PriceTable />}
@@ -46,7 +48,7 @@ function CredentialInputs({ kind, values, onChange, requireAll }: { kind: Provid
       {CREDENTIAL_FIELDS[kind].map((f) => (
         <TextField
           key={f.key}
-          label={`${f.key}${f.required && requireAll ? " (required)" : ""}`}
+          label={`${CREDENTIAL_LABEL[f.key] ?? f.key} (${f.key})${f.required || !requireAll ? "" : ", optional"}`}
           type={SECRET_KEYS.has(f.key) ? "password" : "text"}
           autoComplete="off"
           spellCheck={false}
@@ -72,35 +74,41 @@ function ProviderList() {
   const editable = useAuth().can("providers", "edit");
   const test = useMutation({
     mutationFn: (id: string) => api.testProvider(id),
-    onSuccess: (res, id) => setTestResult((t) => ({ ...t, [id]: res.ok ? `OK in ${Format.ms(res.latency_ms)}` : `Failed: ${res.detail ?? "no detail"}` })),
+    onSuccess: (res, id) => setTestResult((t) => ({ ...t, [id]: res.ok ? `Connected in ${Format.ms(res.latency_ms)}` : `Could not connect: ${res.detail ?? "the provider gave no reason"}. Check the key and address, then test again.` })),
   });
   return (
     <>
-      <Card title="Providers" actions={editable && <button className="primary small" onClick={() => setCreating(true)}>Add provider</button>}>
+      <Card title="Providers" actions={editable && <button type="button" className="primary small" onClick={() => setCreating(true)}>Add provider</button>}>
         <ErrorNote error={q.error || toggle.error || remove.error || test.error} />
-        {q.isPending && <Loading />}
-        {q.data?.items.length === 0 && <Empty action={editable && <button className="small primary" onClick={() => setCreating(true)}>Add provider</button>}>No providers yet. Bots need at least one to answer.</Empty>}
+        {q.isPending && <Loading label="Loading providers" />}
+        {q.data?.items.length === 0 && (
+          <Empty action={editable && <button type="button" className="small primary" onClick={() => setCreating(true)}>Add provider</button>}>
+            {editable ? "No providers yet. Add one with its API key so your bots can answer." : "No providers yet. Bots need at least one to answer."}
+          </Empty>
+        )}
         {q.data && q.data.items.length > 0 && (
           <div className="table-wrap">
-            <table>
-              <thead><tr><th>Name</th><th>Kind</th><th>Base URL</th><th>Credentials</th><th>Status</th><th /></tr></thead>
+            <table className="stack-table">
+              <thead><tr><th>Name</th><th>Service</th><th>Address</th><th>Keys</th><th>Status</th><th><span className="sr-only">Actions</span></th></tr></thead>
               <tbody>
                 {q.data.items.map((p) => (
                   <tr key={p.id}>
-                    <td>{p.name}</td>
-                    <td>{p.kind}</td>
-                    <td className="mono">{p.base_url ?? Format.dash}</td>
-                    <td>{p.credentials_set ? <Badge tone="ok">set: {p.credential_fields_set.join(", ")}</Badge> : <Badge tone="warn">not set</Badge>}</td>
-                    <td>
-                      {p.enabled ? <Badge tone="ok">enabled</Badge> : <Badge>disabled</Badge>}
-                      {testResult[p.id] && <div className="hint">{testResult[p.id]}</div>}
+                    <td data-label="Name">{p.name}</td>
+                    <td data-label="Service">{providerKind(p.kind)}</td>
+                    <td className="mono" data-label="Address">{p.base_url ?? <span className="muted">Default</span>}</td>
+                    <td data-label="Keys">{p.credentials_set ? <Badge tone="ok">Fields set: {p.credential_fields_set.join(", ")}</Badge> : <Badge tone="warn">No keys saved</Badge>}</td>
+                    <td data-label="Status">
+                      <div className="status-cell">
+                        {p.enabled ? <Badge tone="ok">Enabled</Badge> : <Badge>Disabled</Badge>}
+                        {testResult[p.id] && <div className="hint" role="status">{testResult[p.id]}</div>}
+                      </div>
                     </td>
-                    <td>
-                      {editable && <div className="row">
-                        <button className="small" onClick={() => test.mutate(p.id)} disabled={test.isPending}>Test</button>
-                        <button className="small" onClick={() => setReplacing(p)}>Replace credentials</button>
-                        <button className="small" onClick={() => toggle.mutate(p)}>{p.enabled ? "Disable" : "Enable"}</button>
-                        <ConfirmButton label="Delete" confirmLabel="Confirm" onConfirm={() => remove.mutate(p.id)} />
+                    <td className="cell-action">
+                      {editable && <div className="row-actions">
+                        <button type="button" className="small" onClick={() => test.mutate(p.id)} disabled={test.isPending}>{test.isPending && test.variables === p.id ? "Testing…" : "Test"}</button>
+                        <button type="button" className="small" onClick={() => setReplacing(p)}>Replace credentials</button>
+                        <button type="button" className="small" disabled={toggle.isPending} onClick={() => toggle.mutate(p)}>{p.enabled ? "Disable" : "Enable"}</button>
+                        <ConfirmButton label="Delete" confirmLabel="Confirm delete" disabled={remove.isPending} onConfirm={() => remove.mutate(p.id)} />
                       </div>}
                     </td>
                   </tr>
@@ -141,11 +149,11 @@ export function ProviderForm({ onClose, onSaved }: { onClose: () => void; onSave
   return (
     <Modal title="Add provider" onClose={onClose}>
       <form className="stack" onSubmit={(e) => { e.preventDefault(); if (valid) save.mutate(); }}>
-        <TextField label="Name" value={name} onChange={setName} maxLength={100} />
-        <SelectField label="Kind" value={kind} onChange={(v) => { setKind(v as ProviderKind); setCreds({}); }} options={PROVIDER_KINDS.map((k) => ({ value: k, label: k }))} />
-        <TextField label={needsUrl ? "Base URL (required)" : "Base URL (optional)"} value={baseUrl} onChange={setBaseUrl} placeholder="http://localhost:11434/v1" error={baseUrl && !urlOk ? "Enter a full http(s) address." : undefined} />
+        <TextField label="Name" value={name} onChange={setName} maxLength={100} placeholder="Main OpenAI account" hint="Only you see this name; it helps you tell providers apart." />
+        <SelectField label="Service" value={kind} onChange={(v) => { setKind(v as ProviderKind); setCreds({}); }} options={PROVIDER_KINDS.map((k) => ({ value: k, label: PROVIDER_KIND[k] }))} />
+        <TextField label={needsUrl ? "Address (required)" : "Address (optional)"} value={baseUrl} onChange={setBaseUrl} placeholder="http://localhost:11434/v1" hint={needsUrl ? "Where the service listens, including /v1 if it needs it." : "Leave empty to use the service's own address."} error={baseUrl && !urlOk ? "Enter the full address, starting with https:// or http://." : undefined} />
         <CredentialInputs kind={kind} values={creds} onChange={setCreds} requireAll />
-        <Toggle label="Enabled" checked={enabled} onChange={setEnabled} />
+        <Toggle label="Bots can use this provider" checked={enabled} onChange={setEnabled} />
         <ErrorNote error={save.error} />
         <div className="row end">
           <button type="button" onClick={onClose}>Cancel</button>
@@ -163,7 +171,7 @@ function ReplaceCredentials({ provider, onClose, onSaved }: { provider: Provider
   const save = useMutation({ mutationFn: () => api.updateProvider(provider.id, { credentials: clean(creds) }), onSuccess: onSaved });
   return (
     <Modal title={`Replace credentials: ${provider.name}`} onClose={onClose}>
-      <Banner tone="info">Saving replaces the whole stored set. Currently stored: {provider.credential_fields_set.join(", ") || "nothing"}. Values are never shown.</Banner>
+      <Banner tone="info">Saving replaces every stored key for this provider. Stored now: {provider.credential_fields_set.join(", ") || "nothing"}. Stored values are never shown.</Banner>
       <form className="stack" onSubmit={(e) => { e.preventDefault(); if (missing.length === 0) save.mutate(); }}>
         <CredentialInputs kind={provider.kind} values={creds} onChange={setCreds} requireAll />
         <ErrorNote error={save.error} />
@@ -212,14 +220,14 @@ function PriceTable() {
   });
   const edit = (p: Price) => setD({ provider_kind: p.provider_kind, model_name: p.model_name, input: p.input_per_mtok, output: p.output_per_mtok, cacheRead: p.cache_read_per_mtok, cacheWrite: p.cache_write_per_mtok });
   const fill = (m: ModelInUse) => setD({ ...BLANK_PRICE, provider_kind: (PROVIDER_KINDS as readonly string[]).includes(m.provider_kind) ? (m.provider_kind as ProviderKind) : "openai", model_name: m.model_name });
-  const bad = (v: string) => (v !== "" && !isPrice(v) ? "Number with up to 6 decimals" : undefined);
+  const bad = (v: string) => (v !== "" && !isPrice(v) ? "Enter a price such as 2.50, with up to 6 decimals." : undefined);
   return (
     <>
       <CatalogCard catalog={catalog.data} error={catalog.error} editable={editable} onRefreshed={refresh} />
       <ModelsInUse editable={editable} catalog={catalog.data} onSetPrice={fill} onRevert={(id) => revert.mutate(id)} />
-      {editable && <Card title="Add or override a price (USD per 1M tokens)">
+      {editable && <Card title="Set a price by hand (USD per million tokens)">
         <form className="grid cols-4" onSubmit={(e) => { e.preventDefault(); if (valid) save.mutate(); }}>
-          <SelectField label="Provider kind" value={d.provider_kind} onChange={(v) => setD({ ...d, provider_kind: v as ProviderKind })} options={PROVIDER_KINDS.map((k) => ({ value: k, label: k }))} />
+          <SelectField label="Service" value={d.provider_kind} onChange={(v) => setD({ ...d, provider_kind: v as ProviderKind })} options={PROVIDER_KINDS.map((k) => ({ value: k, label: PROVIDER_KIND[k] }))} />
           <TextField label="Model" value={d.model_name} onChange={(v) => setD({ ...d, model_name: v })} maxLength={200} list="catalog-models" autoComplete="off" hint="Suggestions come from the genai-prices catalog." />
           <datalist id="catalog-models">
             {suggestions.data?.items.map((m) => <option key={m.model_name} value={m.model_name}>{`$${m.input_per_mtok} in / $${m.output_per_mtok} out`}</option>)}
@@ -236,24 +244,28 @@ function PriceTable() {
       </Card>}
       <Card
         title="Price table"
-        actions={editable && <button className="small" disabled={importDefaults.isPending} onClick={() => importDefaults.mutate()}>Import all catalog prices</button>}
+        actions={editable && <button type="button" className="small" disabled={importDefaults.isPending} onClick={() => importDefaults.mutate()}>{importDefaults.isPending ? "Importing…" : "Import all catalog prices"}</button>}
       >
-        {importDefaults.data && <Banner tone="ok">Added {importDefaults.data.added}, updated {importDefaults.data.updated}, kept {importDefaults.data.kept_manual} manual prices.</Banner>}
+        {importDefaults.data && <Banner tone="ok">Added {importDefaults.data.added} and updated {importDefaults.data.updated} prices. Your {importDefaults.data.kept_manual} hand-set prices were left as they are.</Banner>}
         <div className="row bottom filter-row table-filters">
-          <SelectField label="Kind" value={kind} onChange={setKind} placeholder="All kinds" options={PROVIDER_KINDS.map((k) => ({ value: k, label: k }))} />
+          <SelectField label="Service" value={kind} onChange={setKind} placeholder="All services" options={PROVIDER_KINDS.map((k) => ({ value: k, label: PROVIDER_KIND[k] }))} />
           <TextField label="Model contains" value={search} onChange={setSearch} maxLength={100} />
         </div>
         <ErrorNote error={q.error || remove.error || importDefaults.error || revert.error} />
-        {q.isPending && <Loading />}
-        {q.data?.items.length === 0 && <Empty>No saved prices match. Models without a row still use the catalog price automatically.</Empty>}
+        {q.isPending && <Loading label="Loading prices" />}
+        {q.data?.items.length === 0 && (
+          <Empty action={kind || search ? <button type="button" className="small" onClick={() => { setKind(""); setSearch(""); }}>Clear filters</button> : undefined}>
+            {kind || search ? "No saved prices match these filters." : "No saved prices yet."} Models without a row here still use the catalog price automatically.
+          </Empty>
+        )}
         {q.data && q.data.items.length > 0 && (
           <div className="table-wrap">
             <table>
-              <thead><tr><th>Kind</th><th>Model</th><th className="num">Input</th><th className="num">Output</th><th className="num">Cache read</th><th className="num">Cache write</th><th>Source</th><th /></tr></thead>
+              <thead><tr><th>Service</th><th>Model</th><th className="num">Input</th><th className="num">Output</th><th className="num">Cache read</th><th className="num">Cache write</th><th>Source</th><th><span className="sr-only">Actions</span></th></tr></thead>
               <tbody>
                 {q.data.items.map((p) => (
                   <tr key={p.id}>
-                    <td>{p.provider_kind}</td>
+                    <td>{providerKind(p.provider_kind)}</td>
                     <td className="mono">{p.model_name}</td>
                     <td className="num">{p.input_per_mtok}</td>
                     <td className="num">{p.output_per_mtok}</td>
@@ -261,10 +273,10 @@ function PriceTable() {
                     <td className="num">{p.cache_write_per_mtok}</td>
                     <td><SourceBadge state={p.source === "manual" ? "manual" : "auto"} catalog={catalog.data} /></td>
                     <td>
-                      {editable && <div className="row">
-                        <button className="small" onClick={() => edit(p)}>Edit</button>
-                        {p.source === "manual" && <button className="small" disabled={revert.isPending} onClick={() => revert.mutate(p.id)}>Revert to auto</button>}
-                        <ConfirmButton label="Delete" confirmLabel="Confirm" onConfirm={() => remove.mutate(p.id)} />
+                      {editable && <div className="row-actions">
+                        <button type="button" className="small" onClick={() => edit(p)}>Edit</button>
+                        {p.source === "manual" && <button type="button" className="small" disabled={revert.isPending} onClick={() => revert.mutate(p.id)}>Revert to auto</button>}
+                        <ConfirmButton label="Delete" confirmLabel="Confirm delete" disabled={remove.isPending} onConfirm={() => remove.mutate(p.id)} />
                       </div>}
                     </td>
                   </tr>
@@ -303,10 +315,10 @@ function CatalogCard({ catalog, error, editable, onRefreshed }: { catalog?: Pric
   return (
     <Card
       title="Automatic prices"
-      actions={editable && <button className="small" disabled={refreshNow.isPending} onClick={() => refreshNow.mutate()}>{refreshNow.isPending ? "Refreshing…" : "Refresh now"}</button>}
+      actions={editable && <button type="button" className="small" disabled={refreshNow.isPending} onClick={() => refreshNow.mutate()}>{refreshNow.isPending ? "Refreshing…" : "Refresh now"}</button>}
     >
       <ErrorNote error={error || refreshNow.error || toggle.error} />
-      {!catalog && !error && <Loading />}
+      {!catalog && !error && <Loading label="Loading the price catalog" />}
       {catalog && (
         <div className="stack">
           <p>
@@ -322,7 +334,7 @@ function CatalogCard({ catalog, error, editable, onRefreshed }: { catalog?: Pric
           ) : (
             <p className="hint">Automatic daily updates are {catalog.auto_update ? "on" : "off"}.</p>
           )}
-          {!catalog.auto_update && <p className="hint">Automatic updates are off (for example on an install without internet). "Refresh now" still tries once.</p>}
+          {!catalog.auto_update && <p className="hint">Automatic updates are off, which suits an install without internet. Refresh now still checks once when you press it.</p>}
         </div>
       )}
     </Card>
@@ -336,26 +348,26 @@ function ModelsInUse({ editable, catalog, onSetPrice, onRevert }: { editable: bo
   return (
     <Card title="Models in use">
       <ErrorNote error={q.error} />
-      {q.isPending && <Loading />}
+      {q.isPending && <Loading label="Loading models in use" />}
       {missing > 0 && <Banner tone="warn">{missing === 1 ? "1 model has" : `${missing} models have`} no price. The catalog does not know {missing === 1 ? "it" : "them"}, so enter a price by hand or {missing === 1 ? "its" : "their"} cost counts as zero.</Banner>}
-      {q.data?.items.length === 0 && <Empty>No bot uses a model yet and nothing ran in the last 30 days.</Empty>}
+      {q.data?.items.length === 0 && <Empty>No bot uses a model yet, and nothing ran in the last 30 days. Models appear here once a bot has one picked.</Empty>}
       {q.data && q.data.items.length > 0 && (
         <div className="table-wrap">
           <table>
-            <thead><tr><th>Kind</th><th>Model</th><th>Used by</th><th className="num">Input</th><th className="num">Output</th><th>Price</th><th /></tr></thead>
+            <thead><tr><th>Service</th><th>Model</th><th>Used by</th><th className="num">Input</th><th className="num">Output</th><th>Price</th><th /></tr></thead>
             <tbody>
               {q.data.items.map((m) => (
                 <tr key={`${m.provider_kind}/${m.model_name}`}>
-                  <td>{m.provider_kind}</td>
+                  <td>{providerKind(m.provider_kind)}</td>
                   <td className="mono">{m.model_name}</td>
-                  <td>{m.bots.length ? m.bots.join(", ") : <span className="hint">recent traffic</span>}</td>
+                  <td>{m.bots.length ? m.bots.join(", ") : <span className="hint">Recent traffic only</span>}</td>
                   <td className="num">{m.input_per_mtok ?? Format.dash}</td>
                   <td className="num">{m.output_per_mtok ?? Format.dash}</td>
                   <td><SourceBadge state={m.state} catalog={catalog} /></td>
                   <td>
-                    {editable && <div className="row">
-                      {m.state === "missing" && <button className="small primary" onClick={() => onSetPrice(m)}>Set price</button>}
-                      {m.state === "manual" && m.price_id && <button className="small" onClick={() => onRevert(m.price_id!)}>Revert to auto</button>}
+                    {editable && <div className="row-actions">
+                      {m.state === "missing" && <button type="button" className="small primary" onClick={() => onSetPrice(m)}>Set price</button>}
+                      {m.state === "manual" && m.price_id && <button type="button" className="small" onClick={() => onRevert(m.price_id!)}>Revert to auto</button>}
                     </div>}
                   </td>
                 </tr>
