@@ -105,6 +105,13 @@ class AdminRole(StrEnum):
     CUSTOM = "custom"
 
 
+class SessionRoute(StrEnum):
+    """How a dashboard session was signed in: the LAN listener or the console tunnel."""
+
+    LOCAL = "local"
+    CONSOLE = "console"
+
+
 class AdminArea(StrEnum):
     """One part of the dashboard that access is granted on."""
 

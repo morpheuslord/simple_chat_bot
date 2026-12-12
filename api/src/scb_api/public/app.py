@@ -170,7 +170,7 @@ class PublicAppFactory:
         if not settings.is_production:
             origins.add(f"http://{settings.chat_domain}")
         gateway = PublicGateway(
-            IdentityResolver(keys.derive(self.IP_HASH_LABEL)),
+            IdentityResolver(keys.derive(self.IP_HASH_LABEL), settings.public_trusted_proxies),
             guard,
             RateLimiter(store, clock),
             self._log,

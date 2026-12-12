@@ -120,10 +120,10 @@ describe("Widget look and config", () => {
         text: "expression(alert(1))",
       },
     });
-    // Rejected values fall back to the defaults.
-    expect(root.style.getPropertyValue("--scb-accent")).toBe("#2563eb");
+    // Rejected values fall back to the Margin defaults.
+    expect(root.style.getPropertyValue("--scb-accent")).toBe("#3341d6");
     expect(root.style.getPropertyValue("--scb-bg")).toBe("#ffffff");
-    expect(root.style.getPropertyValue("--scb-text")).toBe("#111827");
+    expect(root.style.getPropertyValue("--scb-text")).toBe("#1c2030");
     expect(root.getAttribute("style") ?? "").not.toContain("evil");
     expect(root.getAttribute("style") ?? "").not.toContain("url(");
   });

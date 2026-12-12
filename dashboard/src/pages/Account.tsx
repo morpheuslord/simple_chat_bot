@@ -1,5 +1,6 @@
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import { useApi, useAuth } from "../app/context";
 import { AccessMatrix } from "../components/access";
 import { Badge, Banner, ErrorNote, FormSection, PageHead, TextField } from "../components/ui";
@@ -77,8 +78,9 @@ function TwoFactor() {
       title="Two-factor sign-in"
       description={
         <>
-          {enrolled ? <Badge tone="ok">on</Badge> : <Badge tone="warn">off</Badge>} A code from an authenticator app at every sign-in, on top of your password.
+          {enrolled ? <Badge tone="ok">On</Badge> : <Badge tone="warn">Off</Badge>} A code from an authenticator app at every sign-in, on top of your password.
           {admin.totp_enforced && " It is required for your account."}
+          {enrolled && <> Make recovery codes and see where you are signed in under <Link to="/security">Access and security</Link>.</>}
         </>
       }
     >

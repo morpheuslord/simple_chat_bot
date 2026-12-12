@@ -1,6 +1,6 @@
 import { vi } from "vitest";
 import { ChatApi } from "../src/widget/ChatApi";
-import { ChatController } from "../src/widget/ChatController";
+import { ChatController, type Connectivity } from "../src/widget/ChatController";
 import { ChatPanel, type PanelMode } from "../src/widget/ChatPanel";
 import { HostBridge } from "../src/widget/HostBridge";
 import { SessionManager } from "../src/widget/SessionManager";
@@ -92,6 +92,26 @@ export function installTurnstile(behaviour: "pass" | "fail" = "pass"): { calls: 
   return { calls, remove };
 }
 
+// A stand-in for the browser's online flag and its "online" event.
+export class FakeNetwork implements Connectivity {
+  up = true;
+  private listeners: (() => void)[] = [];
+
+  online(): boolean {
+    return this.up;
+  }
+
+  onOnline(fn: () => void): void {
+    this.listeners.push(fn);
+  }
+
+  // The connection comes back.
+  restore(): void {
+    this.up = true;
+    for (const fn of this.listeners) fn();
+  }
+}
+
 export interface Harness {
   server: FakeServer;
   controller: ChatController;
@@ -99,6 +119,13 @@ export interface Harness {
   session: SessionManager;
   host: HTMLElement;
   timers: (() => void)[];
+  // The delay each entry of `timers` was set with, in the same order.
+  delays: number[];
+  // Timers that were cleared; firing them is skipped by fire().
+  cleared: Set<number>;
+  // Runs the not-yet-cleared timers set with this delay, once each.
+  fire(ms: number): void;
+  net: FakeNetwork;
   turnstile: ReturnType<typeof installTurnstile>;
   clock: { now: number };
   // Stands in for location.reload(); the next buildHarness plays the new page.
@@ -115,12 +142,17 @@ export function buildHarness(
     turnstile?: "pass" | "fail";
     clock?: { now: number };
     storage?: Storage | null;
+    net?: FakeNetwork;
   } = {},
 ): Harness {
   const server = opts.server ?? new FakeServer();
   const config = makeConfig(opts.config);
   const clock = opts.clock ?? { now: 1_000_000 };
   const timers: (() => void)[] = [];
+  const delays: number[] = [];
+  const cleared = new Set<number>();
+  const fired = new Set<number>();
+  const net = opts.net ?? new FakeNetwork();
   const turnstile = installTurnstile(opts.turnstile ?? "pass");
   const reload = vi.fn();
   const storage = opts.storage === undefined ? window.sessionStorage : opts.storage;
@@ -133,8 +165,15 @@ export function buildHarness(
     session,
     new TurnstileGate(config.turnstile_site_key, document),
     new HostBridge(null),
-    { set: (fn) => timers.push(fn) },
+    {
+      set: (fn, ms) => {
+        delays.push(ms);
+        return timers.push(fn) - 1;
+      },
+      clear: (handle) => cleared.add(handle as number),
+    },
     reload,
+    net,
   );
   const panel = new ChatPanel(host, config, opts.mode ?? "panel", controller.panelEvents());
   controller.bind(panel);
@@ -146,6 +185,16 @@ export function buildHarness(
     session,
     host,
     timers,
+    delays,
+    cleared,
+    fire: (ms) => {
+      const due = delays.flatMap((d, i) => (d === ms && !cleared.has(i) && !fired.has(i) ? [i] : []));
+      for (const i of due) {
+        fired.add(i);
+        timers[i]?.();
+      }
+    },
+    net,
     turnstile,
     clock,
     reload,

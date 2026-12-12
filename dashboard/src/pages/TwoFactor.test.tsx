@@ -72,12 +72,15 @@ describe("Login: optional two-factor", () => {
     await waitFor(() => expect(screen.queryByLabelText("6-digit code")).toBeNull());
   });
 
-  it("an expired pending login on skip shows the error and stays on the form", async () => {
+  it("an expired pending login on skip says so and goes back to the password step", async () => {
     const user = userEvent.setup();
     renderWithApi(<App />, loginRoute("totp_setup_offered", (_m, p) => (p === "/auth/totp/skip" ? err(401, "unauthenticated", "Sign in required.") : undefined)));
     await passwordStep(user);
     await user.click(await screen.findByRole("button", { name: "Skip for now" }));
-    expect(await screen.findByText("Sign in required.")).toBeInTheDocument();
+    expect(await screen.findByText("This sign-in took too long, so it was cancelled.")).toBeInTheDocument();
+    expect(screen.getByText("Enter your email and password again.")).toBeInTheDocument();
+    expect(screen.getByLabelText("Email")).toBeInTheDocument();
+    expect(screen.queryByRole("img", { name: "TOTP QR code" })).toBeNull();
   });
 });
 

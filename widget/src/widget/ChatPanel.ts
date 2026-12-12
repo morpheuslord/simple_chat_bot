@@ -16,19 +16,21 @@ const COUNTER_FROM = 0.8;
 // Phones get the full-screen layout; the loader goes full screen there too.
 const COMPACT_SCREEN_PX = 520;
 
-// Small 24x24 icons. "cut" parts take the accent colour so they read as holes.
-type IconPart = { d: string; kind: "fill" | "stroke" | "cut" };
-const dot = (cx: number): IconPart => ({ d: `M${cx - 1.2} 11a1.2 1.2 0 1 0 2.4 0a1.2 1.2 0 1 0-2.4 0Z`, kind: "cut" });
+// Small 24x24 icons. "cut" parts take the accent colour so they read as
+// holes; "mark" parts take the marker yellow of the Margin footnote dot.
+type IconPart = { d: string; kind: "fill" | "stroke" | "cut" | "mark" };
+// The Margin mark as drawn on the app icon (64x64): a bubble with a footnote
+// dot on its corner. It is the default launcher icon and the default avatar.
+const MARK: IconPart[] = [
+  { d: "M14 20a6 6 0 0 1 6-6h20a6 6 0 0 1 6 6v16a6 6 0 0 1-6 6H26l-8 7v-7.4A6 6 0 0 1 14 36z", kind: "fill" },
+  { d: "M42 16a6 6 0 1 0 12 0a6 6 0 1 0-12 0Z", kind: "mark" },
+];
+// The launcher crops the mark to its drawing; the avatar keeps the full tile.
+const MARK_VIEWBOX = "10 8 48 48";
+const TILE_VIEWBOX = "0 0 64 64";
+const VIEWBOXES: Partial<Record<keyof typeof ICONS, string>> = { chat: MARK_VIEWBOX };
 const ICONS: Record<LauncherIcon | "close" | "send", IconPart[]> = {
-  chat: [
-    {
-      d: "M12 3.5c4.97 0 9 3.36 9 7.5s-4.03 7.5-9 7.5c-.98 0-1.93-.13-2.82-.37L4.5 20.5l1.13-3.73C4 15.42 3 13.3 3 11c0-4.14 4.03-7.5 9-7.5Z",
-      kind: "fill",
-    },
-    dot(8),
-    dot(12),
-    dot(16),
-  ],
+  chat: MARK,
   sparkle: [
     {
       d: "M10.5 4l1.6 4.6a3 3 0 0 0 1.8 1.8l4.6 1.6-4.6 1.6a3 3 0 0 0-1.8 1.8L10.5 20l-1.6-4.6a3 3 0 0 0-1.8-1.8L2.5 12l4.6-1.6a3 3 0 0 0 1.8-1.8Z",
@@ -62,6 +64,14 @@ export interface PanelEvents {
 
 export type PanelMode = "bubble" | "panel";
 
+// A button inside a notice, such as "Try again".
+export interface NoticeAction {
+  label: string;
+  run(): void;
+}
+
+export type NoticeTone = "info" | "warn";
+
 // The chat view. It owns the DOM only; the logic lives in ChatController.
 export class ChatPanel {
   private readonly root: HTMLElement;
@@ -84,6 +94,8 @@ export class ChatPanel {
   private starters: HTMLElement | null = null;
   private teaser: HTMLElement | null = null;
   private teaserTimer: ReturnType<typeof setTimeout> | null = null;
+  // The "still working" line shown under a slow answer.
+  private slow: HTMLElement | null = null;
   // The last frame sent to the host page, so unchanged sizes are not resent.
   private lastFrame = "";
   private opened: boolean;
@@ -256,12 +268,13 @@ export class ChatPanel {
     return typeof icon === "string" && icon ? this.renderer.safeUrl(icon) : null;
   }
 
-  private icon(name: keyof typeof ICONS, className: string): SVGSVGElement {
+  private icon(name: keyof typeof ICONS, className: string, viewBox: string = VIEWBOXES[name] ?? "0 0 24 24"): SVGSVGElement {
     const svg = this.doc.createElementNS(SVG_NS, "svg");
-    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("viewBox", viewBox);
     svg.setAttribute("aria-hidden", "true");
     svg.setAttribute("focusable", "false");
     svg.setAttribute("class", className);
+    svg.dataset.icon = name;
     for (const part of ICONS[name]) {
       const path = this.doc.createElementNS(SVG_NS, "path");
       path.setAttribute("d", part.d);
@@ -271,18 +284,7 @@ export class ChatPanel {
     return svg;
   }
 
-  // The first letter of the title, plus the next capitalised word's, e.g. "FA".
-  private initials(): string {
-    const letters = this.title()
-      .split(/\s+/)
-      .map((word) => Array.from(word).find((ch) => /[\p{L}\p{N}]/u.test(ch)) ?? "")
-      .filter(Boolean);
-    const second = letters.slice(1).find((ch) => /\p{Lu}/u.test(ch)) ?? "";
-    return `${letters[0] ?? ""}${second}`.toUpperCase() || "?";
-  }
-
-  // The bot's logo, or a monogram drawn from the title. The letters live in a
-  // data attribute that CSS shows, so they never leak into message text.
+  // The bot's logo, or the Margin mark on an accent tile.
   private avatar(large: boolean): HTMLElement {
     const box = this.el("span", large ? "scb-avatar scb-avatar-lg" : "scb-avatar");
     box.setAttribute("aria-hidden", "true");
@@ -293,7 +295,7 @@ export class ChatPanel {
       img.alt = "";
       box.appendChild(img);
     } else {
-      box.dataset.initials = this.initials();
+      box.appendChild(this.icon("chat", "scb-avatar-mark", TILE_VIEWBOX));
     }
     return box;
   }
@@ -569,6 +571,7 @@ export class ChatPanel {
   // The starter questions stay last until the visitor's first message.
   addMessage(role: Role, text: string, images: readonly ReplyImage[] = []): void {
     this.typing.remove();
+    this.setSlow(null);
     if (role === "user") this.dropStarters();
     this.log.appendChild(this.renderer.renderMessage(role, text, images));
     if (this.starters) this.log.appendChild(this.starters);
@@ -581,6 +584,7 @@ export class ChatPanel {
       this.log.scrollTop = this.log.scrollHeight;
     } else {
       this.typing.remove();
+      this.setSlow(null);
     }
   }
 
@@ -620,6 +624,48 @@ export class ChatPanel {
     style.height = "auto";
     const needed = this.input.scrollHeight;
     style.height = needed > 0 ? `${Math.min(needed, MAX_INPUT_PX)}px` : "";
+  }
+
+  // Adds a notice to the conversation: what went wrong and, with an action,
+  // the one thing the visitor can do about it. Returns the row so the caller
+  // can take it away once it no longer holds.
+  addNotice(text: string, tone: NoticeTone = "info", action: NoticeAction | null = null): HTMLElement {
+    this.typing.remove();
+    this.setSlow(null);
+    const row = this.renderer.renderMessage("system", "");
+    row.classList.add("scb-notice");
+    row.dataset.tone = tone;
+    const bubble = row.querySelector(".scb-bubble") ?? row;
+    bubble.replaceChildren(this.el("span", "scb-notice-text", text));
+    if (action) {
+      const button = this.el("button", "scb-notice-action", action.label);
+      button.type = "button";
+      button.addEventListener("click", () => {
+        button.disabled = true;
+        action.run();
+      });
+      bubble.appendChild(button);
+    }
+    this.log.appendChild(row);
+    if (this.starters) this.log.appendChild(this.starters);
+    this.log.scrollTop = this.log.scrollHeight;
+    return row;
+  }
+
+  // A calm line under the typing dots while an answer takes a while.
+  setSlow(text: string | null): void {
+    if (text === null || !this.typing.isConnected) {
+      this.slow?.remove();
+      this.slow = null;
+      return;
+    }
+    if (!this.slow) {
+      this.slow = this.el("p", "scb-slow");
+      this.slow.setAttribute("role", "status");
+    }
+    this.slow.textContent = text;
+    this.typing.after(this.slow);
+    this.log.scrollTop = this.log.scrollHeight;
   }
 
   setStatus(text: string | null): void {

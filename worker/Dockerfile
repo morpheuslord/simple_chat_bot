@@ -3,7 +3,9 @@
 #   docker buildx build --platform linux/amd64,linux/arm64 -f worker/Dockerfile .
 # Models are baked in at build time; the container runs offline with a read-only root.
 
-FROM python:3.12-slim AS builder
+# The Debian release is pinned (trixie) so a new Debian does not arrive with an
+# unrelated rebuild; bump it on purpose together with the apt packages below.
+FROM python:3.12-slim-trixie AS builder
 
 COPY --from=ghcr.io/astral-sh/uv:0.11.21 /uv /usr/local/bin/uv
 
@@ -33,7 +35,7 @@ RUN scb-worker download-models --target /opt/models \
     && find /opt/models -name '*.lock' -delete \
     && find /opt/models -name '*.pth' -delete
 
-FROM python:3.12-slim AS runtime
+FROM python:3.12-slim-trixie AS runtime
 
 # Same app user and uid/gid (10001) as the api image, so both can write the shared
 # media directory that api-admin hands to 10001:10001 at start-up.

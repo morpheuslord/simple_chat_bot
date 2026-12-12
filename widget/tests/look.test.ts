@@ -20,7 +20,7 @@ describe("Look defaults", () => {
     ["null", null],
     ["empty", {}],
     ["junk sections", { typography: "big", shape: 7, panel: [], header: null, launcher: true, starter_questions: "x" }],
-  ])("a %s look renders exactly like the original widget", (_name, raw) => {
+  ])("a %s look gets the Margin defaults and the original frame", (_name, raw) => {
     const look = new Look(raw as BotLook);
     expect(look.frame(56, false)).toEqual(ORIGINAL_FRAME);
     expect(look.attributes()).toEqual({
@@ -29,9 +29,10 @@ describe("Look defaults", () => {
       density: "comfortable",
       shadow: "soft",
       messages: "bubbles",
-      header: "gradient",
+      header: "minimal",
       launcher: "circle",
     });
+    expect(look.vars()).toMatchObject({ "--scb-panel-radius": "16px", "--scb-bubble-radius": "16px" });
     expect(look.subtitle).toBe("Usually replies instantly");
     expect(look.showAvatar).toBe(true);
     expect(look.icon).toBe("chat");

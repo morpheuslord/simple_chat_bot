@@ -216,5 +216,19 @@ class ErrorHandlers:
         )
 
     async def _unexpected(self, request: Request, exc: Exception) -> JSONResponse:
-        log.error("unhandled admin error: %s", type(exc).__name__)
+        """Log the whole traceback under the request id; the caller only gets that id.
+
+        The id is fixed on the request first, so the log line and the response
+        always name the same one.
+        """
+        rid = getattr(request.state, "request_id", None) or new_request_id()
+        request.state.request_id = rid
+        log.error(
+            "unhandled admin error %s on %s %s (request %s)",
+            type(exc).__name__,
+            request.method,
+            request.url.path[:200],
+            rid,
+            exc_info=exc,
+        )
         return error_response(request, 500, "internal_error", "Something went wrong.")

@@ -13,9 +13,10 @@ const TEASER_LINES = 3;
 // A labelled pill never grows past this; its label is cut with an ellipsis.
 const PILL_MAX = 240;
 
-// The non-colour half of the bot's look, checked and filled in with the same
-// defaults as the server's BotLook, so a bot saved before these options
-// existed renders exactly as it did. Colours go through Palette instead.
+// The non-colour half of the bot's look, checked and filled in with defaults.
+// The server always sends every field, so these only apply to a look that is
+// missing or junk; they follow the Margin design (16px panel and bubbles, a
+// plain header on the panel's own surface). Colours go through Palette.
 export class Look {
   readonly side: Side;
   readonly font: FontPreset;
@@ -51,8 +52,8 @@ export class Look {
     this.side = look.bubble_position === "left" ? "left" : "right";
     this.font = Look.pick(type.font, ["system", "humanist", "geometric", "serif", "mono", "rounded"], "system");
     this.fontSize = Look.int(type.size, 13, 17, 15);
-    this.panelRadius = Look.int(shape.panel_radius, 0, 28, 20);
-    this.bubbleRadius = Look.int(shape.bubble_radius, 0, 28, 18);
+    this.panelRadius = Look.int(shape.panel_radius, 0, 28, 16);
+    this.bubbleRadius = Look.int(shape.bubble_radius, 0, 28, 16);
     this.messageStyle = Look.pick(shape.message_style, ["bubbles", "flat"], "bubbles");
     this.density = Look.pick(shape.density, ["compact", "comfortable"], "comfortable");
     this.shadow = Look.pick(shape.shadow, ["none", "soft", "strong"], "soft");
@@ -60,7 +61,7 @@ export class Look {
     this.panelHeight = Look.int(panel.height, 420, 720, 588);
     this.offsetX = Look.int(panel.offset_x, 8, 64, 24);
     this.offsetY = Look.int(panel.offset_y, 8, 64, 24);
-    this.headerStyle = Look.pick(header.style, ["solid", "gradient", "minimal"], "gradient");
+    this.headerStyle = Look.pick(header.style, ["solid", "gradient", "minimal"], "minimal");
     this.subtitle = Look.text(header.subtitle, 80, "Usually replies instantly");
     this.showAvatar = header.show_avatar !== false;
     this.launcherShape = Look.pick(launcher.shape, ["circle", "rounded-square", "pill"], "circle");

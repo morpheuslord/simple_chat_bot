@@ -8,7 +8,7 @@ import hmac
 import json
 import secrets
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from uuid import UUID
 
 from ..config import AdminConfig
@@ -19,6 +19,7 @@ from ..ports import (
     Clock,
     EphemeralStore,
     Sealer,
+    SessionRecord,
     SessionStore,
 )
 
@@ -124,31 +125,72 @@ class SessionManager:
 
     # ---- sessions ----
 
-    async def create_session(self, admin_id: UUID, ip: str | None, user_agent: str | None) -> str:
+    # A session's last use is written at most this often, not on every request.
+    TOUCH_EVERY = timedelta(seconds=60)
+
+    async def create_session(
+        self, admin_id: UUID, ip: str | None, user_agent: str | None, route: str = "local"
+    ) -> str:
         token = secrets.token_urlsafe(32)
-        expires = self._clock.now() + timedelta(seconds=self._config.session_ttl_s)
+        now = self._clock.now()
+        expires = now + timedelta(seconds=self._config.session_ttl_s)
         await self._sessions.create(
-            admin_id, self.hash_token(token), expires, ip, (user_agent or "")[:300] or None
+            admin_id,
+            self.hash_token(token),
+            expires,
+            ip,
+            (user_agent or "")[:300] or None,
+            route,
+            now,
         )
         return token
 
     async def resolve(self, token: str) -> AdminRecord:
+        """The admin behind a session token; ends sessions that are expired or idle.
+
+        Using a session moves its last-seen time forward, but only once a
+        minute, so a busy dashboard does not write to the database on every call.
+        """
         token_hash = self.hash_token(token)
         record = await self._sessions.get(token_hash)
         if record is None:
             raise Unauthenticated()
-        if record.expires_at <= self._clock.now():
+        now = self._clock.now()
+        if record.expires_at <= now or self._idle(record, now):
             await self._sessions.delete(token_hash)
             raise SessionExpired()
         admin = await self._directory.get(record.admin_id)
         if admin is None or not admin.is_active:
             await self._sessions.delete(token_hash)
             raise Unauthenticated()
+        if now - record.last_seen_at >= self.TOUCH_EVERY:
+            await self._sessions.touch(token_hash, now)
         return admin
+
+    def _idle(self, record: SessionRecord, now: datetime) -> bool:
+        limit = self._config.session_idle_ttl_s
+        return limit > 0 and now - record.last_seen_at > timedelta(seconds=limit)
+
+    async def list_sessions(self, admin_id: UUID) -> list[SessionRecord]:
+        """The admin's live sessions (expired and idle ones are left out)."""
+        now = self._clock.now()
+        return [
+            r
+            for r in await self._sessions.list_for_admin(admin_id)
+            if r.expires_at > now and not self._idle(r, now)
+        ]
+
+    async def record_for(self, token: str) -> SessionRecord | None:
+        """The stored session behind a token, if there is one."""
+        return await self._sessions.get(self.hash_token(token))
 
     async def revoke(self, token: str) -> None:
         await self._sessions.delete(self.hash_token(token))
 
-    async def revoke_all(self, admin_id: UUID, keep_token: str | None = None) -> None:
+    async def revoke_by_id(self, admin_id: UUID, session_id: UUID) -> bool:
+        """End one of the admin's own sessions; False when it is not theirs or not there."""
+        return await self._sessions.delete_by_id(admin_id, session_id)
+
+    async def revoke_all(self, admin_id: UUID, keep_token: str | None = None) -> int:
         keep = self.hash_token(keep_token) if keep_token else None
-        await self._sessions.delete_for_admin(admin_id, keep)
+        return await self._sessions.delete_for_admin(admin_id, keep)
