@@ -1,6 +1,6 @@
 # Cloudflare setup
 
-The stack uses a token-based **named tunnel**. `cloudflared` sits alone on the `edge` network with `api-public`, so it can reach the public API and nothing else.
+The stack uses a token-based **named tunnel**. The `cloudflared` service runs the connector on your host and forwards visitors to `api-public`. Only the hostname you add to the tunnel is reachable from the internet.
 
 ```mermaid
 flowchart LR
@@ -28,7 +28,7 @@ Add exactly one public hostname to the tunnel:
 | URL | `api-public:8080` |
 
 !!! danger "Do not add any other route"
-    Do not point anything at `api-admin`, `dashboard`, `postgres` or `redis`. They are not reachable from the `edge` network anyway, and the dashboard is meant to stay private.
+    Do not point anything at `api-admin`, `dashboard`, `postgres` or `redis`. All services share one compose network, so the connector could reach them: the hostnames you add are the only thing that keeps them private. The dashboard gets its own tunnel, see [Remote console](remote-console.md).
 
 `CHAT_DOMAIN` must equal this hostname, host only and no scheme: `chat.example.com`.
 
@@ -64,25 +64,15 @@ The server checks that Cloudflare reports the hostname you set here, so the widg
     Use Cloudflare rate limiting rules on `/v1/chat` and `/v1/session/*` as a first line. The app enforces its own limits (20 messages and 5 challenges per 10 minutes per address by default), so keep Cloudflare's slightly looser.
 
 !!! warning "Bans are not pushed to Cloudflare"
-    The app bans addresses itself. It does not create Cloudflare firewall rules automatically in 0.1.0. If an address is clearly hostile, add a WAF rule by hand.
+    The app bans addresses itself. It does not create Cloudflare firewall rules. If an address is clearly hostile, add a WAF rule by hand.
 
-## Optional: dashboard behind Cloudflare Access
+## Optional: the dashboard from anywhere
 
-The dashboard is private by default (published on `DASHBOARD_BIND` only). To reach it from outside:
-
-1. Run a second route to the dashboard. The stack keeps `cloudflared` off the dashboard network on purpose, so run a **separate connector** on a different host or network, or put the dashboard behind a VPN instead.
-2. Create an **Access application** for that hostname with an allow policy for your identity only.
-3. Set `CF_ACCESS_TEAM_DOMAIN` and `CF_ACCESS_AUD` (the application's AUD tag) so the admin API also checks the `Cf-Access-Jwt-Assertion` header.
-4. Local admin login and TOTP still apply on top.
-
-```mermaid
-flowchart LR
-    A["You"] --> ACC["Cloudflare Access<br/>identity check"]
-    ACC --> T2["Second tunnel connector"]
-    T2 --> DSH["dashboard"]
-    DSH --> ADM["api-admin<br/>checks Cf-Access-Jwt-Assertion"]
-    ADM --> LOGIN["Password + TOTP"]
-```
+The dashboard is private by default (published on `DASHBOARD_BIND` only). To
+reach it from outside, don't add it to the chat tunnel. Turn on the
+[remote console](remote-console.md) instead: a second tunnel that the stack runs
+for you, with its own token pasted in the dashboard, optionally behind
+Cloudflare Access.
 
 ## Checklist
 
