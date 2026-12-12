@@ -39,7 +39,6 @@ from .services.identity import (
     SqlSessionStore,
 )
 from .services.knowledge import SqlKnowledgeService
-from .services.remote_access import RedisConnectorStatus, SqlRemoteAccessStore
 from .services.lab import BanAdminFacade, SqlTestLabService
 from .services.playground import PipelinePlayground, PipelineRunExecutor, TestModeRunner
 from .services.providers import (
@@ -48,6 +47,7 @@ from .services.providers import (
     SqlProviderService,
     SqlSettingsService,
 )
+from .services.remote_access import RedisConnectorStatus, SqlRemoteAccessStore
 from .services.reports import SqlBanReader, SqlCostService, SqlOverviewService, SqlRequestLogService
 
 
