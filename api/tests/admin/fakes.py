@@ -89,6 +89,11 @@ class MemoryEphemeral:
         self._data[key] = (str(n), item[1])
         return n
 
+    async def decrement(self, key: str) -> None:  # TEMP LOCAL SHIM (not committed)
+        item = self._live(key)
+        if item is not None and int(item[0]) > 0:
+            self._data[key] = (str(int(item[0]) - 1), item[1])
+
     async def ttl(self, key: str) -> int:
         item = self._live(key)
         return int((item[1] - self._clock.now()).total_seconds()) if item else 0
@@ -175,22 +180,62 @@ class MemoryDirectory:
 
 
 class MemorySessions:
+    """An in-memory `SessionStore` with the same semantics as the SQL one."""
+
     def __init__(self) -> None:
         self.rows: dict[str, SessionRecord] = {}
 
     async def create(
-        self, admin_id: UUID, token_hash: str, expires_at: datetime, ip: str | None, ua: str | None
+        self,
+        admin_id: UUID,
+        token_hash: str,
+        expires_at: datetime,
+        ip: str | None,
+        user_agent: str | None,
+        route: str = "local",
+        now: datetime | None = None,
     ) -> None:
-        self.rows[token_hash] = SessionRecord(admin_id, token_hash, expires_at)
+        at = now or datetime.now(UTC)
+        self.rows[token_hash] = SessionRecord(
+            admin_id=admin_id,
+            token_hash=token_hash,
+            expires_at=expires_at,
+            id=uuid4(),
+            created_at=at,
+            last_seen_at=at,
+            ip=ip,
+            user_agent=user_agent,
+            route=route,
+        )
 
     async def get(self, token_hash: str) -> SessionRecord | None:
-        return self.rows.get(token_hash)
+        row = self.rows.get(token_hash)
+        return replace(row) if row else None
+
+    async def touch(self, token_hash: str, at: datetime) -> None:
+        row = self.rows.get(token_hash)
+        if row is not None and row.last_seen_at < at:
+            row.last_seen_at = at
+
+    async def list_for_admin(self, admin_id: UUID) -> list[SessionRecord]:
+        mine = [replace(r) for r in self.rows.values() if r.admin_id == admin_id]
+        return sorted(mine, key=lambda r: (-r.last_seen_at.timestamp(), str(r.id)))
 
     async def delete(self, token_hash: str) -> None:
         self.rows.pop(token_hash, None)
 
-    async def delete_for_admin(self, admin_id: UUID, keep_hash: str | None = None) -> None:
-        self.rows = {h: r for h, r in self.rows.items() if r.admin_id != admin_id or h == keep_hash}
+    async def delete_by_id(self, admin_id: UUID, session_id: UUID) -> bool:
+        for token_hash, row in list(self.rows.items()):
+            if row.id == session_id and row.admin_id == admin_id:
+                del self.rows[token_hash]
+                return True
+        return False
+
+    async def delete_for_admin(self, admin_id: UUID, keep_hash: str | None = None) -> int:
+        gone = [h for h, r in self.rows.items() if r.admin_id == admin_id and h != keep_hash]
+        for token_hash in gone:
+            del self.rows[token_hash]
+        return len(gone)
 
 
 class RecordingAudit:
