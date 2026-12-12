@@ -1,3 +1,4 @@
+import { solidMark } from "./Brand";
 import { Look } from "./Look";
 import { DiagramRenderer, type DiagramTheme } from "./DiagramRenderer";
 import { MessageRenderer } from "./MessageRenderer";
@@ -16,21 +17,9 @@ const COUNTER_FROM = 0.8;
 // Phones get the full-screen layout; the loader goes full screen there too.
 const COMPACT_SCREEN_PX = 520;
 
-// Small 24x24 icons. "cut" parts take the accent colour so they read as
-// holes; "mark" parts take the marker yellow of the Margin footnote dot.
-type IconPart = { d: string; kind: "fill" | "stroke" | "cut" | "mark" };
-// The Margin mark as drawn on the app icon (64x64): a bubble with a footnote
-// dot on its corner. It is the default launcher icon and the default avatar.
-const MARK: IconPart[] = [
-  { d: "M14 20a6 6 0 0 1 6-6h20a6 6 0 0 1 6 6v16a6 6 0 0 1-6 6H26l-8 7v-7.4A6 6 0 0 1 14 36z", kind: "fill" },
-  { d: "M42 16a6 6 0 1 0 12 0a6 6 0 1 0-12 0Z", kind: "mark" },
-];
-// The launcher crops the mark to its drawing; the avatar keeps the full tile.
-const MARK_VIEWBOX = "10 8 48 48";
-const TILE_VIEWBOX = "0 0 64 64";
-const VIEWBOXES: Partial<Record<keyof typeof ICONS, string>> = { chat: MARK_VIEWBOX };
-const ICONS: Record<LauncherIcon | "close" | "send", IconPart[]> = {
-  chat: MARK,
+// Small 24x24 icons. The "chat" icon is the Margin mark from Brand.ts.
+type IconPart = { d: string; kind: "fill" | "stroke" };
+const ICONS: Record<Exclude<LauncherIcon, "chat"> | "close" | "send", IconPart[]> = {
   sparkle: [
     {
       d: "M10.5 4l1.6 4.6a3 3 0 0 0 1.8 1.8l4.6 1.6-4.6 1.6a3 3 0 0 0-1.8 1.8L10.5 20l-1.6-4.6a3 3 0 0 0-1.8-1.8L2.5 12l4.6-1.6a3 3 0 0 0 1.8-1.8Z",
@@ -268,9 +257,14 @@ export class ChatPanel {
     return typeof icon === "string" && icon ? this.renderer.safeUrl(icon) : null;
   }
 
-  private icon(name: keyof typeof ICONS, className: string, viewBox: string = VIEWBOXES[name] ?? "0 0 24 24"): SVGSVGElement {
+  private icon(name: keyof typeof ICONS | "chat", className: string): SVGSVGElement {
+    if (name === "chat") {
+      const mark = solidMark(this.doc, className);
+      mark.dataset.icon = name;
+      return mark;
+    }
     const svg = this.doc.createElementNS(SVG_NS, "svg");
-    svg.setAttribute("viewBox", viewBox);
+    svg.setAttribute("viewBox", "0 0 24 24");
     svg.setAttribute("aria-hidden", "true");
     svg.setAttribute("focusable", "false");
     svg.setAttribute("class", className);
@@ -284,18 +278,18 @@ export class ChatPanel {
     return svg;
   }
 
-  // The bot's logo, or the Margin mark on an accent tile.
+  // The bot's logo, or the Margin solid mark drawn straight on the panel.
   private avatar(large: boolean): HTMLElement {
-    const box = this.el("span", large ? "scb-avatar scb-avatar-lg" : "scb-avatar");
-    box.setAttribute("aria-hidden", "true");
     const logo = this.logoUrl();
+    const box = this.el("span", `scb-avatar${large ? " scb-avatar-lg" : ""}${logo ? "" : " scb-avatar-brand"}`);
+    box.setAttribute("aria-hidden", "true");
     if (logo) {
       const img = this.el("img", large ? "scb-logo" : undefined);
       img.src = logo;
       img.alt = "";
       box.appendChild(img);
     } else {
-      box.appendChild(this.icon("chat", "scb-avatar-mark", TILE_VIEWBOX));
+      box.appendChild(this.icon("chat", "scb-avatar-mark"));
     }
     return box;
   }

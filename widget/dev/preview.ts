@@ -5,6 +5,11 @@
 // The chat runs in a srcdoc iframe, like the production iframe, so the
 // loader's sizing and the transparent bubble frame are exercised for real.
 //
+// It opens on the default look: Margin, what a bot gets before its owner
+// changes anything (no colours or shape options are sent). Touching any of
+// the look toggles switches to "custom" and sends them. "Phone" shows the chat
+// in a 320px-wide frame, the narrowest phone the widget supports.
+//
 // The "State" toggle makes the stand-in API misbehave on the next message,
 // to show each graceful state: a slow answer, a provider failure, no
 // connection, a failed human check, an expired session and a rate limit.
@@ -16,7 +21,7 @@ import { ChatPanel, type PanelMode } from "../src/widget/ChatPanel";
 import { HostBridge } from "../src/widget/HostBridge";
 import { SessionManager } from "../src/widget/SessionManager";
 import { TurnstileGate } from "../src/widget/TurnstileGate";
-import type { BotLook, FontPreset, ReplyImage, ScbConfig, Theme } from "../src/widget/types";
+import type { BotLook, FontPreset, LauncherIcon, ReplyImage, ScbConfig, Theme } from "../src/widget/types";
 
 // The loader only trusts messages from this origin; the preview fakes them.
 const CHAT_ORIGIN = "https://chat.preview.invalid";
@@ -28,6 +33,9 @@ type LauncherShape = NonNullable<NonNullable<BotLook["launcher"]>["shape"]>;
 type HeaderStyle = NonNullable<NonNullable<BotLook["header"]>["style"]>;
 
 interface Settings {
+  // "default" sends no look options, so the widget shows Margin as is.
+  look: "default" | "custom";
+  viewport: "desktop" | "phone";
   theme: Theme;
   mode: PanelMode;
   accent: string;
@@ -35,6 +43,7 @@ interface Settings {
   side: "left" | "right";
   font: FontPreset;
   launcher: LauncherShape;
+  icon: LauncherIcon;
   header: HeaderStyle;
   messages: NonNullable<Shape["message_style"]>;
   density: NonNullable<Shape["density"]>;
@@ -48,12 +57,15 @@ interface Settings {
 type Scenario = "normal" | "slow" | "provider" | "offline" | "turnstile" | "expired" | "limited";
 
 const CHOICES = {
+  look: ["default", "custom"],
+  viewport: ["desktop", "phone"],
   theme: ["light", "dark", "auto"],
   mode: ["bubble", "panel"],
   side: ["right", "left"],
   host: ["light", "dark"],
   font: ["system", "humanist", "geometric", "serif", "mono", "rounded"],
   launcher: ["circle", "rounded-square", "pill"],
+  icon: ["chat", "sparkle", "help", "headset"],
   header: ["minimal", "solid", "gradient"],
   messages: ["bubbles", "flat"],
   density: ["comfortable", "compact"],
@@ -61,6 +73,9 @@ const CHOICES = {
   chat: ["sample", "empty"],
   state: ["normal", "slow", "provider", "offline", "turnstile", "expired", "limited"],
 } as const satisfies Record<Exclude<keyof Settings, "accent">, readonly string[]>;
+
+// The toggles that are part of a bot's look; changing one leaves the default.
+const LOOK_KEYS: readonly (keyof Settings)[] = ["accent", "font", "launcher", "icon", "header", "messages", "density", "shadow"];
 
 const PORT_DIAGRAM = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300">
 <rect width="400" height="300" fill="#eef2f7"/>
@@ -185,6 +200,8 @@ class PreviewStage {
     const pick = <T extends string>(key: string, allowed: readonly T[], fallback: T): T =>
       allowed.find((v) => v === params.get(key)) ?? fallback;
     this.settings = {
+      look: pick("look", CHOICES.look, "default"),
+      viewport: pick("viewport", CHOICES.viewport, "desktop"),
       theme: pick("theme", CHOICES.theme, "light"),
       mode: pick("mode", CHOICES.mode, "bubble"),
       accent: pick("accent", ACCENTS, ACCENTS[0] ?? "#3341d6"),
@@ -192,6 +209,7 @@ class PreviewStage {
       side: pick("side", CHOICES.side, "right"),
       font: pick("font", CHOICES.font, "system"),
       launcher: pick("launcher", CHOICES.launcher, "circle"),
+      icon: pick("icon", CHOICES.icon, "chat"),
       header: pick("header", CHOICES.header, "minimal"),
       messages: pick("messages", CHOICES.messages, "bubbles"),
       density: pick("density", CHOICES.density, "comfortable"),
@@ -247,6 +265,8 @@ class PreviewStage {
       return box;
     };
     this.controls.replaceChildren(
+      group("Look", "look", CHOICES.look),
+      group("Viewport", "viewport", CHOICES.viewport),
       group("Theme", "theme", CHOICES.theme),
       group("Mode", "mode", CHOICES.mode),
       group("Side", "side", CHOICES.side),
@@ -254,6 +274,7 @@ class PreviewStage {
       group("Accent", "accent", ACCENTS, true),
       group("Font", "font", CHOICES.font),
       group("Launcher", "launcher", CHOICES.launcher),
+      group("Icon", "icon", CHOICES.icon),
       group("Header", "header", CHOICES.header),
       group("Messages", "messages", CHOICES.messages),
       group("Density", "density", CHOICES.density),
@@ -264,7 +285,8 @@ class PreviewStage {
   }
 
   private update(change: Partial<Settings>): void {
-    this.settings = { ...this.settings, ...change };
+    const custom = Object.keys(change).some((key) => LOOK_KEYS.includes(key as keyof Settings));
+    this.settings = { ...this.settings, ...change, ...(custom ? { look: "custom" as const } : {}) };
     const url = new URL(this.doc.location.href);
     for (const [key, value] of Object.entries(this.settings)) url.searchParams.set(key, value);
     try {
@@ -279,8 +301,12 @@ class PreviewStage {
     this.renderControls();
     this.doc.documentElement.dataset.host = this.settings.host;
     this.unmount();
+    // A phone shows the chat full screen in a 320px frame, as the loader does there.
+    const phone = this.settings.viewport === "phone";
     const frame =
-      this.settings.mode === "bubble" ? this.startLoader() : this.slot.appendChild(this.el("iframe", "pv-inline"));
+      this.settings.mode === "bubble" && !phone
+        ? this.startLoader()
+        : this.slot.appendChild(this.el("iframe", phone ? "pv-inline pv-phone" : "pv-inline"));
     frame.title = "Chat assistant";
     frame.addEventListener("load", () => this.mount(frame), { once: true });
     frame.srcdoc = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><style>${widgetCss}</style></head><body></body></html>`;
@@ -296,29 +322,41 @@ class PreviewStage {
     return frame;
   }
 
+  // The default look sends only what any bot has: a title, a placeholder, the
+  // theme and position, and starter questions, so Margin's defaults show.
+  private look(): BotLook {
+    const s = this.settings;
+    const common: BotLook = {
+      title: "Fieldline Assistant",
+      theme: s.theme,
+      bubble_position: s.side,
+      placeholder: "Ask about gateways, protocols or deployment",
+      starter_questions: ["Which protocols are supported?", "Show me the FL-400 ports", "How long is the buffer?"],
+    };
+    if (s.look === "default") return common;
+    return {
+      ...common,
+      colors: { accent: s.accent, background: "#FFFFFF", text: "#1C2030" },
+      typography: { font: s.font },
+      shape: { message_style: s.messages, density: s.density, shadow: s.shadow },
+      header: { style: s.header, subtitle: "Usually replies in seconds" },
+      launcher: {
+        shape: s.launcher,
+        icon: s.icon,
+        label: "Ask Fieldline",
+        teaser: "Sizing a gateway? I can help you pick one.",
+        teaser_delay_s: 2,
+      },
+    };
+  }
+
   private config(): ScbConfig {
     return {
       bot_id: "preview",
       ticket: "preview-ticket",
       allowed_origins: [],
       turnstile_site_key: "preview",
-      look: {
-        title: "Fieldline Assistant",
-        theme: this.settings.theme,
-        bubble_position: this.settings.side,
-        placeholder: "Ask about gateways, protocols or deployment",
-        colors: { accent: this.settings.accent, background: "#FFFFFF", text: "#1C2030" },
-        typography: { font: this.settings.font },
-        shape: { message_style: this.settings.messages, density: this.settings.density, shadow: this.settings.shadow },
-        header: { style: this.settings.header, subtitle: "Usually replies in seconds" },
-        launcher: {
-          shape: this.settings.launcher,
-          label: "Ask Fieldline",
-          teaser: "Sizing a gateway? I can help you pick one.",
-          teaser_delay_s: 2,
-        },
-        starter_questions: ["Which protocols are supported?", "Show me the FL-400 ports", "How long is the buffer?"],
-      },
+      look: this.look(),
       messages: {
         greeting: "Hi! I can answer questions about Fieldline gateways, protocols and deployment.",
         privacy_notice: "Messages and your IP address are logged to run and protect this chat.",
@@ -363,7 +401,7 @@ class PreviewStage {
   // Hands the widget's postMessage calls to the loader as if they came from
   // the chat origin, which a srcdoc frame cannot really be.
   private bridge(frame: HTMLIFrameElement): HostBridge {
-    if (this.settings.mode === "panel") return new HostBridge(null);
+    if (this.settings.mode === "panel" || this.settings.viewport === "phone") return new HostBridge(null);
     const view = this.doc.defaultView;
     const parent = {
       postMessage: (data: unknown) =>
@@ -398,6 +436,7 @@ body { margin: 0; min-height: 100vh; background: var(--pv-bg); color: var(--pv-t
 .pv-kicker { margin: 0; font-weight: 600; color: var(--pv-muted); }
 .pv-lede { margin: 0; color: var(--pv-muted); font-size: 17px; }
 .pv-inline { display: block; width: 380px; max-width: 100%; height: 600px; border: 1px solid var(--pv-line); border-radius: 16px; overflow: hidden; }
+.pv-phone { width: 320px; height: 568px; border-radius: 24px; border-width: 8px; border-color: var(--pv-text); }
 `;
 
 new PreviewStage(document);
