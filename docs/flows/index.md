@@ -33,7 +33,7 @@ flowchart LR
 | Upload or crawl, convert, OCR, chunk, screen, embed, review | [Ingestion](ingestion.md) |
 | Dashboard login with password, TOTP and CSRF | [Admin login](admin-login.md) |
 | From "release published" to images and assets | [Release pipeline](release-pipeline.md) |
-| From Komodo to a running stack | [Komodo deploy](komodo-deploy.md) |
+| From `docker compose up -d` to a running stack | [Compose deploy](compose-deploy.md) |
 
 ## Reading the diagrams
 

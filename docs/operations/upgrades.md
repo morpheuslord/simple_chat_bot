@@ -6,60 +6,84 @@ Upgrading means pointing the stack at a newer image tag. Nothing is built on the
 sequenceDiagram
     autonumber
     actor O as Owner
-    participant K as Komodo
-    participant D as Docker
+    participant D as Docker Compose
     participant G as GHCR
     participant M as api-admin
     participant S as Other services
     O->>O: Read the changelog
-    O->>O: Back up Postgres and media
-    O->>K: Set SCB_VERSION to the new version
-    K->>D: Redeploy
+    O->>O: Back up SCB_DATA_DIR and .env
+    O->>O: Set SCB_VERSION in .env
+    O->>D: docker compose pull, then up -d
     D->>G: Pull new images
     D->>M: Start api-admin (Alembic upgrade head, then serve)
     M-->>D: healthy
-    D->>S: Restart api-public, worker, dashboard
+    D->>S: Restart api-public, worker, dashboard, console-tunnel
     O->>S: Run the verify checklist
 ```
 
 ## Steps
 
 1. Read the [changelog](../changelog.md) for the target version.
-2. [Back up](backup-restore.md) Postgres and the media folder.
-3. Change `SCB_VERSION` in the stack environment, for example `0.1.1` to `0.2.0`.
-4. Redeploy. Images are pulled, `api-admin` migrates the database and turns healthy, then the other services restart.
-5. Check `docker compose -p <project> ps` and the dashboard. Run the [verify checklist](../getting-started/verify.md) if the release changed protection behaviour.
+2. [Back up](backup-restore.md) Postgres and the media folder, or the whole data folder.
+3. Change `SCB_VERSION` in `.env`, for example `1.0.0` to `1.0.1`. If the release's `compose.yaml` or `env.example` changed, take the new `compose.yaml` and add any new variables to your `.env`.
+4. Run `docker compose pull`, then `docker compose up -d`. `api-admin` migrates the database and turns healthy, then the other services restart.
+5. Check `docker compose ps` and the dashboard. Run the [verify checklist](../getting-started/verify.md) if the release changed protection behaviour.
 
 ## Version tags
 
 | Tag | Meaning | Use for |
 |---|---|---|
-| `0.1.1` | Exact release | Production. Fully reproducible. |
-| `0.1` | Latest patch of that minor | Production if you accept patch updates on redeploy |
-| `latest` | Latest non-pre-release | Convenience. Not reproducible. |
-| `edge` | Latest build of `main` | Testing only |
+| `1.0.0` | Exact release | Production. Fully reproducible. |
+| `1.0` | Newest patch of that minor | Only if you accept patch updates on every pull |
+| `edge` | Newest build of `main` | Testing only |
+
+Set an exact version. The registry also carries a floating tag for the newest release, but a stack that follows it can change on any pull, and a rollback has no version to go back to.
 
 All three images (`api`, `worker`, `dashboard`) must run the **same** version. One variable sets all of them.
 
 ## Rolling back
 
-Set `SCB_VERSION` back to the old version and redeploy. If the new version ran a schema migration, the old code may not understand the new schema. **Downgrading across a migration needs a database restore** from the backup taken in step 2. The changelog says when a release contains a migration.
+Set `SCB_VERSION` back to the old version and run `docker compose up -d`. If the new version ran a schema migration, the old code may not understand the new schema. **Downgrading across a migration needs a database restore** from the backup taken in step 2. The changelog says when a release contains a migration.
 
 ```mermaid
 flowchart TD
     P["Problem after upgrade"] --> Q{"Did a migration run?"}
-    Q -->|no| R1["Set SCB_VERSION back<br/>redeploy"]
+    Q -->|no| R1["Set SCB_VERSION back<br/>docker compose up -d"]
     Q -->|yes| R2["Set SCB_VERSION back<br/>restore the pre-upgrade backup"]
 ```
 
+## Upgrading from 0.1.x to 1.0.0
+
+1.0.0 changes the deploy files, not just the images, so take the new
+`compose.yaml` and `env.example` from the release.
+
+1. **Back up** the data folder and your current environment values.
+2. **Keep your data folder.** `SCB_DATA_DIR` no longer has a default, so the
+   compose file stops with `set SCB_DATA_DIR in .env` until you set it. 0.1.x
+   defaulted to `/root/simple_bot_data`. If you never changed it, set
+   `SCB_DATA_DIR=/root/simple_bot_data` in `.env`. Otherwise use the path you
+   had. Pointing it at a new, empty folder starts a fresh install.
+3. **Carry over your values.** Copy your old `CHAT_DOMAIN`, `APP_MASTER_KEY`,
+   `POSTGRES_PASSWORD`, `TUNNEL_TOKEN` and Turnstile keys into the new `.env`.
+   The master key and database password must stay the same.
+4. **Check the service names.** The chat tunnel service is `cloudflared`, and
+   there is a new `console-tunnel` service for the optional
+   [remote console](../getting-started/remote-console.md). Run
+   `docker compose up -d --remove-orphans` so containers from services the new
+   file no longer has are removed.
+5. **Sign in again.** Sessions now end after 30 minutes without a request and
+   12 hours after sign-in. Make [recovery codes](../dashboard/security.md#recovery-codes)
+   once you are in.
+
 ## Upgrading from 0.1.0 to 0.1.1: move named volumes to bind mounts
 
-0.1.0 kept its data in three named Docker volumes. 0.1.1 uses host folders under `SCB_DATA_DIR` (default `/root/simple_bot_data`) and drops the one-shot `migrate` container. Deploying 0.1.1 without moving the data starts on **empty** folders: your bots and knowledge would seem gone (they are still in the old volumes). Move the data first.
+0.1.0 kept its data in three named Docker volumes. 0.1.1 moved to host folders under `SCB_DATA_DIR` and dropped the one-shot `migrate` container. Deploying 0.1.1 or later without moving the data starts on **empty** folders: your bots and knowledge would seem gone (they are still in the old volumes). Move the data first. If you are going straight to 1.0.0, do this first and then follow the section above.
 
-Volume names are `<project>_pgdata`, `<project>_redisdata` and `<project>_media`, where `<project>` is the compose project name. For a Komodo stack named `chatbot` they are `chatbot_pgdata`, `chatbot_redisdata` and `chatbot_media`. Check with:
+Volume names are `<project>_pgdata`, `<project>_redisdata` and `<project>_media`, where `<project>` is the compose project name (`scb` for plain `docker compose`, or your stack name in a compose manager). The commands below use `scb` and a data folder in `DATA`. Check with:
 
 ```bash
-docker volume ls --filter name=chatbot_
+docker volume ls --filter name=scb_
+DATA=/srv/simple-chat-bot/data     # the folder you will set as SCB_DATA_DIR
 ```
 
 Run every step on the Docker host, as root.
@@ -67,48 +91,48 @@ Run every step on the Docker host, as root.
 1. **Back up** Postgres while the old stack still runs:
 
     ```bash
-    docker compose -p chatbot exec -T postgres pg_dump -U scb -Fc scb > scb-before-0.1.1.dump
+    docker compose -p scb exec -T postgres pg_dump -U scb -Fc scb > scb-before-0.1.1.dump
     ```
 
-2. **Stop the stack and remove its containers.** In Komodo press **Destroy** (it runs `docker compose down`, which keeps named volumes), or run `docker compose -p chatbot down`. Never add `-v`: that deletes the volumes. Removing the containers also clears the old `migrate` container.
+2. **Stop the stack and remove its containers** with `docker compose -p scb down`. It keeps named volumes. Never add `-v`: that deletes the volumes. Removing the containers also clears the old `migrate` container.
 
 3. **Create the folders:**
 
     ```bash
-    mkdir -p /root/simple_bot_data/{postgres,redis,media}
+    mkdir -p "$DATA"/{postgres,redis,media}
     ```
 
 4. **Copy each volume into its folder.** `cp -a` keeps owners and modes:
 
     ```bash
-    docker run --rm -v chatbot_pgdata:/from -v /root/simple_bot_data/postgres:/to alpine cp -a /from/. /to/
-    docker run --rm -v chatbot_redisdata:/from -v /root/simple_bot_data/redis:/to alpine cp -a /from/. /to/
-    docker run --rm -v chatbot_media:/from -v /root/simple_bot_data/media:/to alpine cp -a /from/. /to/
+    docker run --rm -v scb_pgdata:/from -v "$DATA/postgres":/to alpine cp -a /from/. /to/
+    docker run --rm -v scb_redisdata:/from -v "$DATA/redis":/to alpine cp -a /from/. /to/
+    docker run --rm -v scb_media:/from -v "$DATA/media":/to alpine cp -a /from/. /to/
     ```
 
     Generic form: `docker run --rm -v <project>_<volume>:/from -v <dir>:/to alpine cp -a /from/. /to/`. On an SELinux host (Fedora, RHEL) write `/to:z` instead of `/to`.
 
-5. **Redeploy at 0.1.1.** Set `SCB_VERSION=0.1.1` in the stack environment. Add `SCB_DATA_DIR=/root/simple_bot_data` too if you want it explicit; it is the default. Press **Deploy**.
+5. **Start the new version.** Set `SCB_DATA_DIR` to the same folder as `DATA` and `SCB_VERSION` to the new version in `.env`, then run `docker compose up -d`.
 
 6. **Verify:**
 
     ```bash
-    docker compose -p chatbot ps                 # 7 services running/healthy, no migrate, nothing exited
-    docker compose -p chatbot logs api-admin | grep "database is up to date"
-    docker inspect chatbot-postgres-1 --format '{{range .Mounts}}{{.Type}} {{.Source}}{{end}}'
-                                                 # bind /root/simple_bot_data/postgres
-    ls -ln /root/simple_bot_data/media           # owned by 10001 10001
+    docker compose -p scb ps                     # every service running, nothing exited
+    docker compose -p scb logs api-admin | grep "database is up to date"
+    docker inspect scb-postgres-1 --format '{{range .Mounts}}{{.Type}} {{.Source}}{{end}}'
+                                                 # bind <your DATA>/postgres
+    ls -ln "$DATA/media"                         # owned by 10001 10001
     ```
 
-    Then sign in to the dashboard and check that your bots, knowledge sources and logos are all there, and ask a test question through the widget. Komodo should now show the stack as healthy.
+    Then sign in to the dashboard and check that your bots, knowledge sources and logos are all there, and ask a test question through the widget.
 
 7. **Optional, once you are sure:** delete the old volumes. This cannot be undone, so keep the step 1 dump until you are confident.
 
     ```bash
-    docker volume rm chatbot_pgdata chatbot_redisdata chatbot_media
+    docker volume rm scb_pgdata scb_redisdata scb_media
     ```
 
-If the new stack comes up empty, stop it, check that step 4 copied into the folders that `SCB_DATA_DIR` points at, and redeploy. The old volumes are untouched until step 7.
+If the new stack comes up empty, stop it, check that step 4 copied into the folders that `SCB_DATA_DIR` points at, and start it again. The old volumes are untouched until step 7.
 
 ## Staying safe
 

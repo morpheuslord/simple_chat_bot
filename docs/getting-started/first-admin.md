@@ -36,7 +36,7 @@ Two-factor is optional, so step 3 also has **Skip for now**. Skipping is fine fo
 After you can sign in:
 
 1. Remove `ADMIN_BOOTSTRAP_PASSWORD` from the environment.
-2. Redeploy the stack.
+2. Run `docker compose up -d` again so `api-admin` restarts without it.
 3. Change your password under **Your account** (click your email at the bottom of the sidebar) if you want one that never lived in an environment file.
 
 ## Add more users
@@ -45,7 +45,9 @@ After you can sign in:
 
 ## Lost your authenticator
 
-An owner (or anyone with `users: edit` and at least your access) can use **Reset two-factor** on your account. If you are the only owner, clear the secret directly in the database, then sign in again and enrol a new device:
+If you made recovery codes, choose **Use a recovery code instead** on the two-factor step and enter one. Each code works once. Then make a new set under **Access and security**. See [Recovery codes](../dashboard/security.md#recovery-codes).
+
+Without a recovery code, an owner (or anyone with `users: edit` and at least your access) can use **Reset two-factor** on your account. If you are the only owner, clear the secret directly in the database, then sign in again and enrol a new device:
 
 ```bash
 docker compose exec postgres psql -U scb -d scb -c "UPDATE admins SET totp_secret = NULL WHERE email = 'you@example.com';"

@@ -32,7 +32,7 @@ flowchart LR
     O --> D
 ```
 
-OCR on a small ARM board is slow. The worker has CPU thread and memory limits (`WORKER_THREADS`, `WORKER_CPUS`, `WORKER_MEMORY`), so a long scan runs for minutes without starving the API.
+OCR on a small ARM board is slow. `WORKER_THREADS` caps the threads OCR uses, so a long scan runs for minutes without taking every CPU from the API.
 
 !!! tip "Improve OCR quality"
     Use 300 dpi scans, upright pages, good contrast. Avoid photos taken at an angle. For important documents, ask for the original digital file.
