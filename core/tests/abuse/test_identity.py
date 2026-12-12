@@ -176,3 +176,70 @@ class TestPeerTrust:
     @pytest.mark.parametrize("peer", [None, "", "not-an-ip", "1" * 100])
     def test_odd_peers_are_not_trusted(self, resolver: IdentityResolver, peer: str | None) -> None:
         assert resolver.is_trusted_peer(peer) is False
+
+
+class TestForwardedFor:
+    """X-Forwarded-For is a fallback for a trusted peer that sent no CF-Connecting-IP."""
+
+    def test_cf_connecting_ip_wins_over_forwarded_for(self, resolver: IdentityResolver) -> None:
+        identity = resolver.resolve_from_peer(
+            "172.18.0.5", ["203.0.113.7"], forwarded_for=["198.51.100.1"]
+        )
+        assert identity.ip == "203.0.113.7"
+
+    def test_trusted_peer_falls_back_to_forwarded_for(self, resolver: IdentityResolver) -> None:
+        identity = resolver.resolve_from_peer(
+            "172.18.0.5", [], "ua", "FR", forwarded_for=["203.0.113.7"]
+        )
+        assert (identity.ip, identity.country) == ("203.0.113.7", "FR")
+
+    def test_right_most_untrusted_hop_is_the_visitor(self, resolver: IdentityResolver) -> None:
+        # The visitor may prepend anything; only hops added by our own proxies count.
+        identity = resolver.resolve_from_peer(
+            "172.18.0.5", [], forwarded_for=["1.2.3.4, 203.0.113.7", "10.0.0.3"]
+        )
+        assert identity.ip == "203.0.113.7"
+
+    def test_all_trusted_hops_use_the_left_most(self, resolver: IdentityResolver) -> None:
+        identity = resolver.resolve_from_peer(
+            "172.18.0.5", [], forwarded_for=["192.168.1.20, 10.0.0.3"]
+        )
+        assert identity.ip == "192.168.1.20"
+
+    def test_untrusted_peer_cannot_use_forwarded_for(self, resolver: IdentityResolver) -> None:
+        identity = resolver.resolve_from_peer(
+            "198.51.100.9", [], "ua", "DE", forwarded_for=["203.0.113.7"]
+        )
+        assert (identity.ip, identity.country) == ("198.51.100.9", None)
+
+    @pytest.mark.parametrize(
+        "values",
+        [
+            [""],
+            ["203.0.113.7,"],
+            ["203.0.113.7, , 10.0.0.3"],
+            ["garbage"],
+            ["203.0.113.7:443"],
+            ["unknown, 10.0.0.3"],
+            [", ".join(["10.0.0.1"] * 40)],
+            ["1" * 2000],
+        ],
+    )
+    def test_hostile_forwarded_for_is_refused(
+        self, resolver: IdentityResolver, values: list[str]
+    ) -> None:
+        with pytest.raises(InvalidClientAddress):
+            resolver.resolve_from_peer("10.0.0.2", [], forwarded_for=values)
+
+    def test_hops_left_of_the_visitor_are_not_inspected(self, resolver: IdentityResolver) -> None:
+        # Junk the visitor wrote before the real hop does not stop the request.
+        identity = resolver.resolve_from_peer(
+            "10.0.0.2", [], forwarded_for=["not-an-ip, 203.0.113.7"]
+        )
+        assert identity.ip == "203.0.113.7"
+
+    def test_default_trusts_docker_private_ranges(self, resolver: IdentityResolver) -> None:
+        for peer in ("172.17.0.2", "172.31.255.1", "10.5.0.4", "192.168.0.9", "127.0.0.1"):
+            assert resolver.is_trusted_peer(peer), peer
+        assert not resolver.is_trusted_peer("172.32.0.1")
+        assert not resolver.is_trusted_peer("203.0.113.7")
