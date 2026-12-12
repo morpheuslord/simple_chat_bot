@@ -10,7 +10,10 @@ from collections.abc import Sequence
 
 from pydantic import BaseModel, ConfigDict
 
+from scb_core.settings import DEFAULT_TRUSTED_PROXIES
+
 type IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
+type IPNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
 
 
 class InvalidClientAddress(Exception):
@@ -35,11 +38,14 @@ class ClientIdentity(BaseModel):
 
 
 class IdentityResolver:
-    """Builds a ClientIdentity from the Cloudflare-provided headers only.
+    """Builds a ClientIdentity from the Cloudflare-provided headers.
 
-    The public app sits behind cloudflared and nothing else, so
-    ``CF-Connecting-IP`` is the only source of truth. Anything that does not
-    look like exactly one plain address is refused rather than guessed at.
+    The public app sits behind cloudflared, which sets ``CF-Connecting-IP``.
+    That header is believed only when the request comes straight from one of
+    ``trusted_proxies`` (the connector on the Docker network); anyone else
+    could send it, so for any other peer the peer's own address is the
+    visitor. Anything that does not look like exactly one plain address is
+    refused rather than guessed at.
     """
 
     MAX_HEADER_LENGTH = 64
@@ -47,10 +53,44 @@ class IdentityResolver:
     _COUNTRY = re.compile(r"^[A-Z0-9]{2}$")
     _ADDRESS_CHARS = re.compile(r"^[0-9A-Fa-f:.]+$")
 
-    def __init__(self, hash_key: bytes) -> None:
+    def __init__(
+        self, hash_key: bytes, trusted_proxies: Sequence[IPNetwork] = DEFAULT_TRUSTED_PROXIES
+    ) -> None:
         if len(hash_key) < 16:
             raise ValueError("hash key must be at least 16 bytes")
         self._key = hash_key
+        self._trusted = tuple(trusted_proxies)
+
+    def resolve_from_peer(
+        self,
+        peer: str | None,
+        connecting_ip: Sequence[str],
+        user_agent: str | None = None,
+        country: str | None = None,
+    ) -> ClientIdentity:
+        """The visitor behind one request, given the address it came from.
+
+        From a trusted proxy the Cloudflare headers decide (and must be
+        present and clean). From anyone else they are ignored: the peer itself
+        is the visitor, and its claimed country means nothing.
+        """
+        if self.is_trusted_peer(peer):
+            return self.resolve(connecting_ip, user_agent, country)
+        if peer is None:
+            raise InvalidClientAddress("the request has no peer address")
+        return self.resolve([peer], user_agent)
+
+    def is_trusted_peer(self, peer: str | None) -> bool:
+        """True when ``peer`` is a plain address inside one of the trusted networks."""
+        if not peer or len(peer) > self.MAX_HEADER_LENGTH:
+            return False
+        try:
+            address = ipaddress.ip_address(peer.strip())
+        except ValueError:
+            return False
+        if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+            address = address.ipv4_mapped
+        return any(address in network for network in self._trusted)
 
     def resolve(
         self,

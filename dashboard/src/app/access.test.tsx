@@ -46,13 +46,14 @@ const navLinks = async () => {
   const nav = await screen.findByRole("navigation", { name: "Main" });
   return within(nav).queryAllByRole("link").map((a) => a.textContent);
 };
-const ALL = ["Overview", "Requests", "Bans", "Bots", "Knowledge", "Playground", "Cost analysis", "Providers & pricing", "Settings", "Users"];
+// Access and security is for everyone signed in, so it ends every list.
+const ALL = ["Overview", "Requests", "Bans", "Bots", "Knowledge", "Playground", "Cost analysis", "Providers & pricing", "Settings", "Users", "Access and security"];
 
 describe("Navigation follows the signed-in role", () => {
   it.each<[Role, string[]]>([
     ["owner", ALL],
-    ["editor", ["Overview", "Requests", "Bans", "Bots", "Knowledge", "Playground", "Cost analysis", "Providers & pricing"]],
-    ["viewer", ["Overview", "Requests", "Bans", "Bots", "Knowledge", "Playground", "Cost analysis"]],
+    ["editor", ["Overview", "Requests", "Bans", "Bots", "Knowledge", "Playground", "Cost analysis", "Providers & pricing", "Access and security"]],
+    ["viewer", ["Overview", "Requests", "Bans", "Bots", "Knowledge", "Playground", "Cost analysis", "Access and security"]],
   ])("shows %s the right links", async (role, links) => {
     renderWithApi(<App />, signedIn(sampleUser(role)));
     await waitFor(async () => expect(await navLinks()).toEqual(links));
@@ -61,7 +62,7 @@ describe("Navigation follows the signed-in role", () => {
 
   it("shows a custom user only their areas and opens the first one", async () => {
     renderWithApi(<App />, signedIn(custom({ cost: "view", settings: "edit" })));
-    await waitFor(async () => expect(await navLinks()).toEqual(["Cost analysis", "Settings"]));
+    await waitFor(async () => expect(await navLinks()).toEqual(["Cost analysis", "Settings", "Access and security"]));
     expect(await screen.findByRole("heading", { name: "Cost analysis" })).toBeInTheDocument();
   });
 
@@ -74,14 +75,14 @@ describe("Navigation follows the signed-in role", () => {
   ])("treats %s as no access and still offers the account page", async (_name, permissions) => {
     renderWithApi(<App />, signedIn({ ...sampleUser("custom"), permissions: permissions as Permissions }));
     expect(await screen.findByRole("heading", { name: "No access yet" })).toBeInTheDocument();
-    expect(await navLinks()).toEqual([]);
+    expect(await navLinks()).toEqual(["Access and security"]);
     expect(screen.getByRole("button", { name: "Sign out" })).toBeInTheDocument();
     expect(screen.getAllByRole("link", { name: /Your account/ }).length).toBeGreaterThan(0);
   });
 
   it("treats an unknown role as custom, using the areas the server listed", async () => {
     renderWithApi(<App />, signedIn({ ...sampleUser("custom"), role: "superuser" as Role, permissions: { ...none, bans: "view" } }));
-    await waitFor(async () => expect(await navLinks()).toEqual(["Bans"]));
+    await waitFor(async () => expect(await navLinks()).toEqual(["Bans", "Access and security"]));
   });
 
   it.each([

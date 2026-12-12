@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Smoke test for a deployed stack. Run it on the lab host, from the repo root.
+# Smoke test for a deployed stack. Run it on the Docker host, from the repo root.
 #
 #   CHAT_URL=https://chat.example.com ./deploy/smoke/smoke.sh
 #   CHAT_URL=https://chat.example.com BOT_ID=b_xxxx ALLOWED_ORIGIN=https://host.example.com \
@@ -84,7 +84,8 @@ SERVICES_JSON="$WORK/ps.json"
 if ! "${COMPOSE[@]}" ps --all --format json >"$SERVICES_JSON" 2>"$WORK/ps.err"; then
   fail "docker compose ps ($(head -n1 "$WORK/ps.err"))"
 else
-  # Prints one "service|state|health|exit|published_ports" line per container.
+  # Prints one "service|state|health|exit|published_ports|published_targets"
+  # line per container (targets are the container ports behind them).
   # Handles both output styles of compose (one JSON per line, or one array).
   python3 -I - "$SERVICES_JSON" >"$WORK/services.txt" <<'PY'
 import json, sys
@@ -99,14 +100,19 @@ for r in rows:
         for p in (r.get("Publishers") or [])
         if p.get("PublishedPort")
     )
+    targets = ",".join(
+        str(p.get("TargetPort"))
+        for p in (r.get("Publishers") or [])
+        if p.get("PublishedPort")
+    )
     print("|".join([
         r.get("Service", ""), r.get("State", ""), r.get("Health", ""),
-        str(r.get("ExitCode", "")), published,
+        str(r.get("ExitCode", "")), published, targets,
     ]))
 PY
 
   # Migrations run inside api-admin, so every service is long-running.
-  EXPECTED="postgres redis api-public api-admin worker dashboard cloudflared"
+  EXPECTED="postgres redis api-public api-admin worker dashboard chat-tunnel console-tunnel"
   for svc in $EXPECTED; do
     line="$(grep "^$svc|" "$WORK/services.txt" || true)"
     if [[ -z "$line" ]]; then
@@ -114,9 +120,11 @@ PY
       continue
     fi
     IFS='|' read -r _ state health code _ <<<"$line"
-    if [[ "$svc" == "cloudflared" ]]; then
-      # The cloudflared image has no healthcheck, so running is the best signal.
-      if [[ "$state" == "running" ]]; then pass "cloudflared running"; else fail "cloudflared: state=$state"; fi
+    if [[ "$svc" == "chat-tunnel" || "$svc" == "console-tunnel" ]]; then
+      # Neither tunnel has a container healthcheck, so running is the best signal.
+      # console-tunnel idles while remote access is off; its connector state is
+      # on the dashboard's Access and security page.
+      if [[ "$state" == "running" ]]; then pass "$svc running"; else fail "$svc: state=$state"; fi
     else
       if [[ "$state" == "running" && "$health" == "healthy" ]]; then
         pass "$svc healthy"
@@ -126,7 +134,8 @@ PY
     fi
   done
 
-  # A leftover one-shot container (like the old migrate service) makes Komodo report UNHEALTHY.
+  # A leftover one-shot container (like the old migrate service) makes compose
+  # managers report the stack as unhealthy.
   exited="$(awk -F'|' '$2 == "exited" {print $1}' "$WORK/services.txt" | tr '\n' ' ')"
   if [[ -z "$exited" ]]; then pass "no exited containers in the stack"; else fail "exited containers: $exited"; fi
 
@@ -135,11 +144,15 @@ PY
     ports="$(grep "^$svc|" "$WORK/services.txt" | cut -d'|' -f5 || true)"
     if [[ -z "$ports" ]]; then pass "$svc publishes no host port"; else fail "$svc publishes host port(s): $ports"; fi
   done
-  for svc in api-public api-admin worker cloudflared; do
+  for svc in api-public api-admin worker chat-tunnel console-tunnel; do
     ports="$(grep "^$svc|" "$WORK/services.txt" | cut -d'|' -f5 || true)"
     if [[ -n "$ports" ]]; then fail "$svc publishes host port(s): $ports (only the dashboard should)"; fi
   done
 fi
+
+# The console listener (8088) is for the console tunnel only, never the host.
+dash_targets="$(grep "^dashboard|" "$WORK/services.txt" 2>/dev/null | cut -d'|' -f6 || true)"
+if [[ ",$dash_targets," == *",8088,"* ]]; then fail "dashboard publishes the console port 8088"; else pass "dashboard does not publish the console port 8088"; fi
 
 check "scb-worker healthcheck inside worker" "${COMPOSE[@]}" exec -T worker scb-worker healthcheck
 check "scb-api healthcheck inside api-public (8080)" "${COMPOSE[@]}" exec -T api-public scb-api healthcheck --port 8080

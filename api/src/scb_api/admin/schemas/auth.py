@@ -46,6 +46,16 @@ class TotpCodeRequest(ApiModel):
     code: Annotated[str, Field(pattern=r"^[0-9]{6}$")]
 
 
+class LoginCodeRequest(ApiModel):
+    """The sign-in code step: a 6-digit TOTP code or a recovery code like `k7m2-9xqp`."""
+
+    code: Annotated[str, Field(pattern=r"^(?:[0-9]{6}|[A-Za-z0-9]{4}-?[A-Za-z0-9]{4})$")]
+
+
+class RecoveryCodesOut(ApiModel):
+    codes: list[str]  # shown once; only hashes are kept
+
+
 class TotpSetupOut(ApiModel):
     secret: str
     otpauth_uri: str
@@ -55,6 +65,31 @@ class SessionOut(ApiModel):
     admin: AdminOut
     csrf_token: str
     insecure_transport: bool
+    recovery_codes_left: int = 0  # unused two-factor recovery codes; 0 when none issued
+
+
+class AdminSessionOut(ApiModel):
+    """One of the caller's own signed-in sessions."""
+
+    id: UUID
+    current: bool  # the session making this request
+    device: str  # e.g. "Firefox on Linux", from the user agent
+    ip: str | None
+    user_agent: str | None
+    route: Literal["console", "local"]
+    created_at: datetime
+    last_seen_at: datetime
+    expires_at: datetime
+
+
+class AdminSessionList(ApiModel):
+    items: list[AdminSessionOut]
+    idle_timeout_s: int
+    absolute_timeout_s: int
+
+
+class RevokedOut(ApiModel):
+    revoked: int
 
 
 class PasswordChange(ApiModel):

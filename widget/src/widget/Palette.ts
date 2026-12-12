@@ -82,11 +82,18 @@ const WHITE = Color.rgb(255, 255, 255);
 const BLACK = Color.rgb(0, 0, 0);
 
 // Tuned defaults for each scheme, used when the bot's own colours do not fit it.
+// The light scheme is the Margin palette: ink #1C2030 on white, warn text
+// #5C4A00 on the soft marker yellow.
 const DEFAULTS: Record<Scheme, { surface: Color; text: Color; warn: Color }> = {
-  light: { surface: WHITE, text: Color.rgb(17, 24, 39), warn: Color.rgb(154, 72, 6) },
+  light: { surface: WHITE, text: Color.rgb(28, 32, 48), warn: Color.rgb(92, 74, 0) },
   dark: { surface: Color.rgb(22, 24, 30), text: Color.rgb(233, 236, 241), warn: Color.rgb(246, 178, 72) },
 };
-const DEFAULT_ACCENT = Color.rgb(37, 99, 235);
+// Margin ultramarine.
+const DEFAULT_ACCENT = Color.rgb(51, 65, 214);
+// Margin's sunken grey: the bot bubble on a plain white panel.
+const SUNKEN = Color.rgb(243, 244, 248);
+// Margin's warning background, a soft wash of the marker yellow.
+const WARN_SOFT = Color.rgb(255, 248, 219);
 
 export interface LookColors {
   accent?: Color | null;
@@ -149,12 +156,14 @@ export class Palette {
     const surface = picked && this.fits(picked) ? picked : dark ? base.surface.mix(accent, 0.05) : base.surface;
     const owned = this.colors.text;
     const text = Palette.ensure(owned && owned.contrast(surface) >= AA_TEXT ? owned : base.text, surface);
-    const bot = this.colors.botBubble ?? surface.mix(text, dark ? 0.09 : 0.055);
-    const user = this.colors.userBubble ?? accent;
+    const bot = this.colors.botBubble ?? this.botBubble(surface, text);
+    // Margin: the visitor's own words sit in ink, the bot's on a sunken grey.
+    // In the dark scheme the ink is light, so the accent carries them instead.
+    const user = this.colors.userBubble ?? (dark ? accent : text);
     const field = dark ? surface.mix(WHITE, 0.045) : surface;
     const muted = Palette.ensure(text.mix(surface, 0.4), surface);
     const head = this.header(surface, accent, text, muted);
-    const warnBg = surface.mix(base.warn, dark ? 0.14 : 0.08);
+    const warnBg = !dark && surface.hex === WHITE.hex ? WARN_SOFT : surface.mix(base.warn, dark ? 0.14 : 0.08);
     return {
       "--scb-accent": accent.hex,
       "--scb-on-accent": Palette.readableOn(accent).hex,
@@ -178,6 +187,13 @@ export class Palette {
       "--scb-warn": Palette.ensure(base.warn, warnBg).hex,
       "--scb-warn-bg": warnBg.hex,
     };
+  }
+
+  // A plain white panel gets Margin's sunken grey; any other surface a faint
+  // wash of its own text colour, so the bubble always belongs to the panel.
+  private botBubble(surface: Color, text: Color): Color {
+    if (this.scheme === "dark") return surface.mix(text, 0.09);
+    return surface.hex === WHITE.hex ? SUNKEN : surface.mix(text, 0.055);
   }
 
   // Without an owner's header colour the header is a light wash of the accent.

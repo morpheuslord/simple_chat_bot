@@ -45,6 +45,7 @@ from scb_core.db.enums import (
     ProviderKind,
     RelationMethod,
     RequestKind,
+    SessionRoute,
     SourceKind,
     SourceStatus,
     TestRunStatus,
@@ -151,6 +152,22 @@ class AdminSession(UuidKey, Base):
     expires_at: Mapped[datetime] = mapped_column(index=True)
     ip: Mapped[IPv4Address | IPv6Address | None] = mapped_column(INET)
     user_agent: Mapped[str | None] = mapped_column(Text)
+    # Moved forward (at most once a minute) by each request; idle sessions end.
+    last_seen_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    route: Mapped[SessionRoute] = mapped_column(
+        Columns.choice(SessionRoute), server_default=text("'local'"), default=SessionRoute.LOCAL
+    )
+
+
+class AdminRecoveryCode(UuidKey, Base):
+    """One single-use two-factor recovery code, stored only as a keyed hash."""
+
+    __tablename__ = "admin_recovery_codes"
+    # Also the index for looking up an admin's codes.
+    __table_args__ = (UniqueConstraint("admin_id", "code_hash"),)
+
+    admin_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("admins.id", ondelete="CASCADE"))
+    code_hash: Mapped[str] = mapped_column(String(64))
 
 
 # Providers and prices -------------------------------------------------------

@@ -4,10 +4,14 @@
 //
 // The chat runs in a srcdoc iframe, like the production iframe, so the
 // loader's sizing and the transparent bubble frame are exercised for real.
+//
+// The "State" toggle makes the stand-in API misbehave on the next message,
+// to show each graceful state: a slow answer, a provider failure, no
+// connection, a failed human check, an expired session and a rate limit.
 import widgetCss from "../src/widget/widget.css?inline";
 import { Loader } from "../src/loader/Loader";
 import { ChatApi } from "../src/widget/ChatApi";
-import { ChatController } from "../src/widget/ChatController";
+import { ChatController, type Connectivity } from "../src/widget/ChatController";
 import { ChatPanel, type PanelMode } from "../src/widget/ChatPanel";
 import { HostBridge } from "../src/widget/HostBridge";
 import { SessionManager } from "../src/widget/SessionManager";
@@ -16,7 +20,8 @@ import type { BotLook, FontPreset, ReplyImage, ScbConfig, Theme } from "../src/w
 
 // The loader only trusts messages from this origin; the preview fakes them.
 const CHAT_ORIGIN = "https://chat.preview.invalid";
-const ACCENTS = ["#2563eb", "#0f766e", "#7c3aed", "#e11d48", "#f59e0b", "#111827"];
+// Margin ultramarine first; the rest show that any brand colour stays readable.
+const ACCENTS = ["#3341d6", "#0f766e", "#7c3aed", "#e11d48", "#f59e0b", "#1c2030"];
 
 type Shape = NonNullable<BotLook["shape"]>;
 type LauncherShape = NonNullable<NonNullable<BotLook["launcher"]>["shape"]>;
@@ -36,7 +41,11 @@ interface Settings {
   shadow: NonNullable<Shape["shadow"]>;
   // "empty" starts closed with no history, to show the teaser and starter questions.
   chat: "sample" | "empty";
+  state: Scenario;
 }
+
+// What the stand-in API does with the next message.
+type Scenario = "normal" | "slow" | "provider" | "offline" | "turnstile" | "expired" | "limited";
 
 const CHOICES = {
   theme: ["light", "dark", "auto"],
@@ -45,11 +54,12 @@ const CHOICES = {
   host: ["light", "dark"],
   font: ["system", "humanist", "geometric", "serif", "mono", "rounded"],
   launcher: ["circle", "rounded-square", "pill"],
-  header: ["gradient", "solid", "minimal"],
+  header: ["minimal", "solid", "gradient"],
   messages: ["bubbles", "flat"],
   density: ["comfortable", "compact"],
   shadow: ["soft", "none", "strong"],
   chat: ["sample", "empty"],
+  state: ["normal", "slow", "provider", "offline", "turnstile", "expired", "limited"],
 } as const satisfies Record<Exclude<keyof Settings, "accent">, readonly string[]>;
 
 const PORT_DIAGRAM = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300">
@@ -61,20 +71,66 @@ const PORT_DIAGRAM = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 3
 <text x="200" y="265" font-family="sans-serif" font-size="16" fill="#334155" text-anchor="middle">FL-400 front panel</text>
 </svg>`;
 
-// Scripted answers for the stand-in API, with a typing delay.
-class MockBackend {
+// Scripted answers for the stand-in API, with a typing delay. The chosen
+// scenario applies to the first message only, so a retry then succeeds.
+class MockBackend implements Connectivity {
   private turn = 0;
+  private armed: boolean;
+  private up = true;
+  private readonly listeners: (() => void)[] = [];
 
-  constructor(private readonly image: ReplyImage) {}
+  constructor(
+    private readonly image: ReplyImage,
+    private readonly scenario: Scenario,
+  ) {
+    this.armed = scenario !== "normal";
+  }
 
   readonly fetch: typeof fetch = async (input, init) => {
     const path = String(input);
     const body = JSON.parse(String(init?.body ?? "{}")) as { message?: string };
-    await MockBackend.wait(path === "/v1/chat" ? 1400 : 250);
+    const misbehave = path === "/v1/chat" && this.armed;
+    if (misbehave) this.armed = false;
+    await MockBackend.wait(path === "/v1/chat" ? (misbehave && this.scenario === "slow" ? 11_000 : 1400) : 250);
     if (path === "/v1/session/challenge") return MockBackend.json({ challenge_id: "c1", nonce: "n1", action: "chat" });
     if (path === "/v1/session/verify") return MockBackend.json({ session_key: "preview", expires_in: 3600, messages_left: 50 });
+    if (misbehave) {
+      const failure = this.failure();
+      if (failure) return failure;
+    }
     return MockBackend.json(this.reply(body.message ?? ""));
   };
+
+  // The response for this scenario, or null to answer normally after all.
+  private failure(): Response | null {
+    switch (this.scenario) {
+      case "provider":
+        return MockBackend.json({ error: "unavailable", request_id: "preview" }, 503);
+      case "expired":
+        // The widget renews its session quietly and sends again.
+        return MockBackend.json({ error: "reverify", request_id: "preview" }, 401);
+      case "limited":
+        return MockBackend.json({ error: "slow_down", request_id: "preview" }, 429, { "Retry-After": "45" });
+      case "offline":
+        // The connection drops; it comes back by itself after 6 seconds.
+        this.up = false;
+        setTimeout(() => {
+          this.up = true;
+          for (const fn of this.listeners) fn();
+        }, 6000);
+        throw new TypeError("Failed to fetch");
+      default:
+        return null;
+    }
+  }
+
+  online(): boolean {
+    return this.up;
+  }
+
+  onOnline(fn: () => void): void {
+    this.listeners.push(fn);
+  }
 
   private reply(message: string): Record<string, unknown> {
     const base = { label: "answered", images: [] as ReplyImage[], messages_left: 40, notice: null };
@@ -92,10 +148,14 @@ class MockBackend {
     return { ...base, reply: answers[this.turn % answers.length] };
   }
 
+  // In the "turnstile" scenario the first check fails, the next one passes.
   installTurnstile(win: Window): void {
+    let failNext = this.scenario === "turnstile";
     (win as Window & { turnstile?: unknown }).turnstile = {
-      render: (_el: HTMLElement, opts: { callback: (t: string) => void }) => {
-        setTimeout(() => opts.callback("preview-token"), 500);
+      render: (_el: HTMLElement, opts: { callback: (t: string) => void; "error-callback": (code?: string) => boolean }) => {
+        const fail = failNext;
+        failNext = false;
+        setTimeout(() => (fail ? opts["error-callback"]("110100") : opts.callback("preview-token")), 500);
         return "preview-widget";
       },
       remove: () => undefined,
@@ -106,8 +166,8 @@ class MockBackend {
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
 
-  private static json(data: unknown): Response {
-    return new Response(JSON.stringify(data), { status: 200, headers: { "Content-Type": "application/json" } });
+  private static json(data: unknown, status = 200, headers: Record<string, string> = {}): Response {
+    return new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json", ...headers } });
   }
 }
 
@@ -127,16 +187,17 @@ class PreviewStage {
     this.settings = {
       theme: pick("theme", CHOICES.theme, "light"),
       mode: pick("mode", CHOICES.mode, "bubble"),
-      accent: pick("accent", ACCENTS, ACCENTS[0] ?? "#2563eb"),
+      accent: pick("accent", ACCENTS, ACCENTS[0] ?? "#3341d6"),
       host: pick("host", CHOICES.host, "light"),
       side: pick("side", CHOICES.side, "right"),
       font: pick("font", CHOICES.font, "system"),
       launcher: pick("launcher", CHOICES.launcher, "circle"),
-      header: pick("header", CHOICES.header, "gradient"),
+      header: pick("header", CHOICES.header, "minimal"),
       messages: pick("messages", CHOICES.messages, "bubbles"),
       density: pick("density", CHOICES.density, "comfortable"),
       shadow: pick("shadow", CHOICES.shadow, "soft"),
       chat: pick("chat", CHOICES.chat, "sample"),
+      state: pick("state", CHOICES.state, "normal"),
     };
     const blob = new Blob([PORT_DIAGRAM], { type: "image/svg+xml" });
     this.image = { url: URL.createObjectURL(blob), caption: "FL-400 front panel and port layout" };
@@ -198,6 +259,7 @@ class PreviewStage {
       group("Density", "density", CHOICES.density),
       group("Shadow", "shadow", CHOICES.shadow),
       group("Conversation", "chat", CHOICES.chat),
+      group("State", "state", CHOICES.state),
     );
   }
 
@@ -245,7 +307,7 @@ class PreviewStage {
         theme: this.settings.theme,
         bubble_position: this.settings.side,
         placeholder: "Ask about gateways, protocols or deployment",
-        colors: { accent: this.settings.accent, background: "#FFFFFF", text: "#111827" },
+        colors: { accent: this.settings.accent, background: "#FFFFFF", text: "#1C2030" },
         typography: { font: this.settings.font },
         shape: { message_style: this.settings.messages, density: this.settings.density, shadow: this.settings.shadow },
         header: { style: this.settings.header, subtitle: "Usually replies in seconds" },
@@ -269,7 +331,7 @@ class PreviewStage {
     const win = frame.contentWindow;
     const doc = frame.contentDocument;
     if (!win || !doc) return;
-    const backend = new MockBackend(this.image);
+    const backend = new MockBackend(this.image, this.settings.state);
     backend.installTurnstile(win);
     const config = this.config();
     const controller = new ChatController(
@@ -278,6 +340,9 @@ class PreviewStage {
       new SessionManager(config.bot_id, null),
       new TurnstileGate(config.turnstile_site_key, doc),
       this.bridge(frame),
+      undefined,
+      undefined,
+      backend,
     );
     const host = doc.body.appendChild(doc.createElement("div"));
     this.panel = new ChatPanel(host, config, this.settings.mode, controller.panelEvents());

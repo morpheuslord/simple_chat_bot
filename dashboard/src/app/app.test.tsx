@@ -81,7 +81,7 @@ describe("Shell navigation", () => {
     const nav = await screen.findByRole("navigation", { name: "Main" });
     const groups = within(nav).getAllByRole("list");
     expect(groups.map((g) => g.getAttribute("aria-labelledby") && document.getElementById(g.getAttribute("aria-labelledby")!)?.textContent)).toEqual(["Operate", "Content", "Spend", "System"]);
-    expect(within(screen.getByRole("list", { name: "System" })).getAllByRole("link").map((a) => a.textContent)).toEqual(["Settings", "Users"]);
+    expect(within(screen.getByRole("list", { name: "System" })).getAllByRole("link").map((a) => a.textContent)).toEqual(["Settings", "Users", "Access and security"]);
     expect(within(nav).queryByRole("link", { name: "Admins" })).toBeNull();
     expect(screen.getByText("me@example.com")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Sign out" })).toBeInTheDocument();

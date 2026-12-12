@@ -24,6 +24,7 @@ from .ports import AdminDirectory, AdminRecord
 from .schemas.auth import AdminCreate, AdminOut, AdminUpdate, TotpSetupOut
 from .security.access import AccessPolicy
 from .security.passwords import PasswordHasher
+from .security.recovery import RecoveryCodes
 from .security.sessions import PendingLogin, SessionManager
 from .security.throttle import LoginThrottle
 from .security.totp import TotpPolicy, TotpService
@@ -57,6 +58,7 @@ class VerifiedLogin:
     admin: AdminRecord
     session_token: str
     enrolled_now: bool = False  # the code also finished setting up two-factor
+    used_recovery_code: bool = False
 
 
 class AuthService:
@@ -78,6 +80,7 @@ class AuthService:
         sessions: SessionManager,
         throttle: LoginThrottle,
         policy: TotpPolicy,
+        recovery: RecoveryCodes,
     ) -> None:
         self._directory = directory
         self._hasher = hasher
@@ -85,18 +88,19 @@ class AuthService:
         self._sessions = sessions
         self._throttle = throttle
         self._policy = policy
+        self._recovery = recovery
 
     async def login(self, email: str, password: str, ip: str | None) -> LoginOutcome:
         ip_key = ip or "unknown"
         email = email.strip().lower()
-        await self._throttle.check(ip_key, email)
+        # Counted before the password is checked, so parallel guesses cannot overshoot.
+        await self._throttle.begin(ip_key, email)
         admin = await self._directory.find_by_email(email)
         # Always runs a full hash check so unknown emails cost the same time.
         password_ok = self._hasher.verify(admin.password_hash if admin else None, password)
         if admin is None or not admin.is_active or not password_ok:
-            await self._throttle.record_failure(ip_key, email)
             raise InvalidCredentials()
-        await self._throttle.clear(ip_key, email)
+        await self._throttle.succeeded(ip_key, email)
         if self._hasher.needs_rehash(admin.password_hash):
             await self._directory.set_password_hash(admin.id, self._hasher.hash(password))
         token = await self._sessions.begin_pending(admin.id)
@@ -121,16 +125,37 @@ class AuthService:
         return TotpSetupOut(secret=secret, otpauth_uri=self._totp.uri(secret, admin.email))
 
     async def verify_totp(
-        self, token: str, pending: PendingLogin, code: str, ip: str | None, user_agent: str | None
+        self,
+        token: str,
+        pending: PendingLogin,
+        code: str,
+        ip: str | None,
+        user_agent: str | None,
+        route: str = "local",
     ) -> VerifiedLogin:
+        """Finish a login with a TOTP code or, for an enrolled admin, a recovery code."""
         admin = await self._active_admin(pending.admin_id)
         enrolling = admin.totp_secret_sealed is None
-        await self._check_code(admin, token, SessionManager.LOGIN, code, pending.setup_secret)
-        session_token = await self._sessions.create_session(admin.id, ip, user_agent)
-        return VerifiedLogin(admin, session_token, enrolled_now=enrolling)
+        recovery = RecoveryCodes.looks_like(code)
+        if recovery:
+            await self._check_recovery_code(admin, token, code)
+        else:
+            await self._check_code(admin, token, SessionManager.LOGIN, code, pending.setup_secret)
+        session_token = await self._sessions.create_session(admin.id, ip, user_agent, route)
+        return VerifiedLogin(
+            admin,
+            session_token,
+            enrolled_now=enrolling and not recovery,
+            used_recovery_code=recovery,
+        )
 
     async def skip_totp(
-        self, token: str, pending: PendingLogin, ip: str | None, user_agent: str | None
+        self,
+        token: str,
+        pending: PendingLogin,
+        ip: str | None,
+        user_agent: str | None,
+        route: str = "local",
     ) -> VerifiedLogin:
         """Finish a login without two-factor, for someone who has none and need not have it."""
         admin = await self._active_admin(pending.admin_id)
@@ -140,7 +165,7 @@ class AuthService:
             raise TotpRequired("Two-factor sign-in is required for this account. Set it up first.")
         # Dropped before the session exists, so the same pending login cannot skip twice.
         await self._sessions.drop_pending(token)
-        session_token = await self._sessions.create_session(admin.id, ip, user_agent)
+        session_token = await self._sessions.create_session(admin.id, ip, user_agent, route)
         return VerifiedLogin(admin, session_token)
 
     async def confirm_enrolment(
@@ -165,11 +190,37 @@ class AuthService:
             )
         await self._check_code(admin, session_token, SessionManager.ENROL, code, None)
         await self._directory.set_totp_secret(admin.id, None)
+        await self._recovery.clear(admin.id)
         await self._sessions.revoke_all(admin.id, keep_token=session_token)
         return await self._active_admin(admin.id)
 
+    async def new_recovery_codes(
+        self, admin: AdminRecord, session_token: str, code: str
+    ) -> list[str]:
+        """A fresh set of recovery codes (the old ones stop working), proven with a TOTP code."""
+        if admin.totp_secret_sealed is None:
+            raise Conflict("Set up two-factor sign-in first.")
+        await self._check_code(admin, session_token, SessionManager.ENROL, code, None)
+        return await self._recovery.issue(admin.id)
+
+    async def recovery_codes_left(self, admin: AdminRecord) -> int:
+        if admin.totp_secret_sealed is None:
+            return 0
+        return await self._recovery.left(admin.id)
+
     async def describe(self, admin: AdminRecord) -> AdminOut:
         return admin_out(admin, await self._policy.required_for_all())
+
+    async def _check_recovery_code(self, admin: AdminRecord, token: str, code: str) -> None:
+        """One recovery code attempt at the login step, counted like a TOTP code."""
+        await self._throttle.check_totp(admin.id)
+        await self._throttle.count_totp_attempt(admin.id)
+        await self._sessions.count_attempt(token, SessionManager.LOGIN)
+        # Someone still setting up two-factor has no codes; theirs is just wrong.
+        if admin.totp_secret_sealed is None or not await self._recovery.use(admin.id, code):
+            raise InvalidCode()
+        await self._throttle.clear_totp(admin.id)
+        await self._sessions.drop_pending(token, SessionManager.LOGIN)
 
     async def _check_code(
         self, admin: AdminRecord, token: str, purpose: str, code: str, setup_secret: str | None
@@ -202,8 +253,11 @@ class AuthService:
     async def change_password(
         self, admin: AdminRecord, current: str, new: str, session_token: str
     ) -> None:
+        """Change the user's own password; wrong current passwords are throttled per admin."""
+        await self._throttle.begin_password_check(admin.id)
         if not self._hasher.verify(admin.password_hash, current):
             raise InvalidCredentials()
+        await self._throttle.password_check_passed(admin.id)
         await self._directory.set_password_hash(admin.id, self._hasher.hash(new))
         await self._sessions.revoke_all(admin.id, keep_token=session_token)
 
@@ -230,11 +284,13 @@ class AdminAccountService:
         hasher: PasswordHasher,
         sessions: SessionManager,
         policy: TotpPolicy,
+        recovery: RecoveryCodes | None = None,
     ) -> None:
         self._directory = directory
         self._hasher = hasher
         self._sessions = sessions
         self._policy = policy
+        self._recovery = recovery
 
     async def list(self) -> list[AdminOut]:
         everyone = await self._policy.required_for_all()
@@ -314,6 +370,8 @@ class AdminAccountService:
     async def reset_totp(self, actor: AdminRecord, admin_id: UUID) -> None:
         await self._get(actor, admin_id)
         await self._directory.set_totp_secret(admin_id, None)
+        if self._recovery is not None:
+            await self._recovery.clear(admin_id)
         await self._sessions.revoke_all(admin_id)
 
     async def delete(self, actor: AdminRecord, admin_id: UUID) -> None:

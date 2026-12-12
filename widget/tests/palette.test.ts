@@ -178,18 +178,37 @@ describe("Palette", () => {
     const tokens = new Palette(colors, scheme).tokens();
     const same = new Palette({ ...colors, userBubble: null, botBubble: null, headerBackground: null }, scheme).tokens();
     expect(same).toEqual(tokens);
-    expect(tokens["--scb-user"]).toBe(tokens["--scb-accent"]);
-    expect(tokens["--scb-user-text"]).toBe(tokens["--scb-on-accent"]);
+    // Margin: the visitor's bubble is ink in light mode, the accent in dark mode.
+    const ink = scheme === "light" ? "--scb-text" : "--scb-accent";
+    expect(tokens["--scb-user"]).toBe(tokens[ink]);
+    if (scheme === "dark") expect(tokens["--scb-user-text"]).toBe(tokens["--scb-on-accent"]);
   });
 
-  it("keeps the original light-scheme shades for the default look", () => {
-    // Pinned so the new options can never shift a bot that does not use them.
-    expect(new Palette({ accent: hex("#2563eb"), background: hex("#ffffff"), text: hex("#111827") }, "light").tokens()).toMatchObject({
-      "--scb-bot": "#f2f2f3",
-      "--scb-tint": "#ecf2fd",
-      "--scb-tint-soft": "#fafbff",
-      "--scb-head-text": "#111827",
+  it("pins the Margin shades for a look with no colours", () => {
+    // Pinned so a change to the derivation never shifts the default look by accident.
+    expect(new Palette({}, "light").tokens()).toMatchObject({
+      "--scb-accent": "#3341d6",
+      "--scb-on-accent": "#ffffff",
+      "--scb-bg": "#ffffff",
+      "--scb-text": "#1c2030",
+      "--scb-bot": "#f3f4f8",
+      "--scb-bot-text": "#1c2030",
+      "--scb-user": "#1c2030",
+      "--scb-user-text": "#ffffff",
+      "--scb-warn": "#5c4a00",
+      "--scb-warn-bg": "#fff8db",
     });
+  });
+
+  it("a white panel gets the sunken bot bubble whatever the text colour", () => {
+    const tokens = new Palette({ accent: hex("#2563eb"), background: hex("#ffffff"), text: hex("#111827") }, "light").tokens();
+    expect(tokens["--scb-bot"]).toBe("#f3f4f8");
+    expect(tokens["--scb-user"]).toBe("#111827");
+    // A tinted panel keeps a wash of its own text colour instead.
+    const cream = new Palette({ background: hex("#fdf8ee"), text: hex("#111827") }, "light").tokens();
+    expect(cream["--scb-bot"]).not.toBe("#f3f4f8");
+    checkReadable(tokens);
+    checkReadable(cream);
   });
 
   it("uses the owner's bubble and header colours and keeps text readable on them", () => {

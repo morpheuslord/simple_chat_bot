@@ -9,6 +9,8 @@ from typing import Literal
 from fastapi import Request, Response
 
 from ..config import AdminConfig
+from .client import ClientIp
+from .remote import RemoteAccessView
 
 log = logging.getLogger(__name__)
 
@@ -24,19 +26,32 @@ class CookieNames:
 
 
 class CookiePolicy:
-    """Uses `__Host-` + Secure cookies on secure transport, plain ones on a LAN http bind."""
+    """Uses `__Host-` + Secure cookies on secure transport, plain ones on a LAN http bind.
 
-    def __init__(self, config: AdminConfig) -> None:
+    A request counts as secure when it reached us over https, when a trusted
+    proxy (the dashboard's nginx) says the browser used https, when it was
+    sent to the console domain (only ever served over https, through the
+    tunnel), when Cloudflare Access is set in the environment (everything then
+    comes through Cloudflare), or when it is for localhost.
+    """
+
+    def __init__(self, config: AdminConfig, client_ip: ClientIp | None = None) -> None:
         self._config = config
+        self._client_ip = client_ip or ClientIp(config)
         self._warned = False
 
     def is_secure(self, request: Request) -> bool:
+        if request.url.scheme == "https":
+            return True
         proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
-        if request.url.scheme == "https" or proto == "https":
+        if proto == "https" and self._client_ip.from_trusted_proxy(request):
+            return True
+        host = (request.url.hostname or "").lower()
+        remote: RemoteAccessView | None = getattr(request.state, "remote_access", None)
+        if remote is not None and remote.is_console_host(host):
             return True
         if self._config.cloudflare_access_enabled:
             return True
-        host = (request.url.hostname or "").lower()
         return host in _LOCAL_HOSTS
 
     def insecure_transport(self, request: Request) -> bool:

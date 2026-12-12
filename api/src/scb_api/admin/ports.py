@@ -101,9 +101,17 @@ class AdminRecord:
 
 @dataclass
 class SessionRecord:
+    """A signed-in session. Only the hash of its token is ever stored."""
+
     admin_id: UUID
     token_hash: str
     expires_at: datetime
+    id: UUID
+    created_at: datetime
+    last_seen_at: datetime
+    ip: str | None = None
+    user_agent: str | None = None
+    route: str = "local"  # "local" (LAN listener) or "console" (the console tunnel)
 
 
 class AdminDirectory(Protocol):
@@ -141,10 +149,91 @@ class SessionStore(Protocol):
         expires_at: datetime,
         ip: str | None,
         user_agent: str | None,
-    ) -> None: ...
+        route: str = "local",
+        now: datetime | None = None,
+    ) -> None:
+        """Store a new session. `now` (the app clock) fills created_at and last_seen_at."""
+        ...
+
     async def get(self, token_hash: str) -> SessionRecord | None: ...
+    async def touch(self, token_hash: str, at: datetime) -> None:
+        """Record that the session was used at `at`."""
+        ...
+
+    async def list_for_admin(self, admin_id: UUID) -> list[SessionRecord]:
+        """The admin's sessions, newest activity first."""
+        ...
+
     async def delete(self, token_hash: str) -> None: ...
-    async def delete_for_admin(self, admin_id: UUID, keep_hash: str | None = None) -> None: ...
+    async def delete_by_id(self, admin_id: UUID, session_id: UUID) -> bool:
+        """Delete one of this admin's sessions. False when they have none with that id."""
+        ...
+
+    async def delete_for_admin(self, admin_id: UUID, keep_hash: str | None = None) -> int:
+        """Delete the admin's sessions (all but `keep_hash`); returns how many went."""
+        ...
+
+
+class RecoveryCodeStore(Protocol):
+    """Keyed hashes of an admin's unused two-factor recovery codes."""
+
+    async def replace(self, admin_id: UUID, code_hashes: Sequence[str]) -> None:
+        """Swap the admin's whole set for these hashes."""
+        ...
+
+    async def consume(self, admin_id: UUID, code_hash: str) -> bool:
+        """Remove one matching code; True only for the one caller that removed it."""
+        ...
+
+    async def count(self, admin_id: UUID) -> int: ...
+    async def clear(self, admin_id: UUID) -> None: ...
+
+
+@dataclass
+class RemoteAccessRecord:
+    """The stored remote access settings (the `remote_access` row in `settings`)."""
+
+    enabled: bool = False
+    console_domain: str | None = None
+    tunnel_token_sealed: bytes | None = None
+    access_team_domain: str | None = None
+    access_aud: str | None = None
+
+
+class RemoteAccessStore(Protocol):
+    async def load(self) -> RemoteAccessRecord: ...
+    async def save(self, record: RemoteAccessRecord) -> None: ...
+
+
+@dataclass
+class ConnectorStatus:
+    """What the console-tunnel supervisor last reported."""
+
+    state: str  # stopped | starting | connected | error
+    connections: int
+    detail: str | None
+    updated_at: datetime | None
+
+
+class ConnectorStatusSource(Protocol):
+    async def read(self) -> ConnectorStatus | None:
+        """The latest report, or None when no supervisor has reported lately."""
+        ...
+
+
+@dataclass
+class DomainProbeResult:
+    """One HTTPS request to the console domain: the status, a short body, or the failure."""
+
+    status: int | None
+    body: str = ""
+    location: str | None = None
+    cf_ray: bool = False  # the answer came through Cloudflare
+    error: str | None = None
+
+
+class DomainProbe(Protocol):
+    async def probe(self, domain: str) -> DomainProbeResult: ...
 
 
 class EphemeralStore(Protocol):
@@ -156,6 +245,10 @@ class EphemeralStore(Protocol):
     async def put_if_absent(self, key: str, value: str, ttl_s: int) -> bool: ...
     async def increment(self, key: str, ttl_s: int) -> int:
         """Add one; the expiry is set when the key is created."""
+        ...
+
+    async def decrement(self, key: str) -> None:
+        """Take one back; never below zero, and a missing key stays missing."""
         ...
 
     async def ttl(self, key: str) -> int:

@@ -112,3 +112,22 @@ jobs:
       - name: Build
         if: hashFiles(format('{0}/package.json', matrix.project)) != ''
         run: npm run build
+
+  audit:
+    # Known vulnerabilities in the locked dependencies (uv.lock and both
+    # package-lock.json files). Fails on HIGH or CRITICAL issues that have a
+    # fix; unfixed ones are reported but do not block. The release workflow
+    # scans the built images the same way before tagging them.
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Scan lock files with Trivy
+        env:
+          TRIVY_IMAGE: aquasec/trivy:0.67.2
+        run: |
+          docker run --rm -v "$PWD:/src:ro" "$TRIVY_IMAGE" fs \
+            --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --no-progress \
+            /src

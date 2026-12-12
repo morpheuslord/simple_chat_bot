@@ -71,9 +71,14 @@ class PublicGateway:
         return await self._policies.current()
 
     def identify(self, request: Request) -> ClientIdentity:
-        """Resolve the visitor from CF-Connecting-IP or refuse the request."""
+        """Resolve the visitor or refuse the request.
+
+        CF-Connecting-IP counts only when the request came straight from a
+        trusted proxy (the cloudflared connector); otherwise the peer is the visitor.
+        """
         try:
-            identity = self._identities.resolve(
+            identity = self._identities.resolve_from_peer(
+                request.client.host if request.client else None,
                 request.headers.getlist("cf-connecting-ip"),
                 request.headers.get("user-agent"),
                 request.headers.get("cf-ipcountry"),

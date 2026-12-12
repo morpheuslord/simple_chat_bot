@@ -3,65 +3,21 @@
 from __future__ import annotations
 
 import hmac
-from ipaddress import IPv4Address, IPv6Address, ip_address
 from typing import ClassVar
 from urllib.parse import urlsplit
 
 from fastapi import Request
 from scb_core.db.enums import AccessLevel, AdminArea
 
-from ..config import AdminConfig
 from ..errors import CsrfFailed, MissingAccess, Unauthenticated
 from ..ports import AdminRecord
 from .access import AccessPolicy
+from .client import ClientIp as ClientIp  # re-exported: routes and tests import it from here
 from .cookies import CookiePolicy
+from .remote import RemoteAccessView
 from .sessions import PendingLogin, SessionManager
 
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
-
-
-class ClientIp:
-    """Finds the caller's address for throttling and the audit trail.
-
-    The direct peer is normally the dashboard's nginx, so every admin would
-    share one address. When (and only when) the peer is a trusted proxy, the
-    address it reports is used instead: `Cf-Connecting-IP` first if Cloudflare
-    Access is on, then `client_ip_header` (X-Forwarded-For). From any other
-    peer those headers are ignored, because anyone can send them.
-    """
-
-    MAX_HEADER_LENGTH = 256
-
-    def __init__(self, config: AdminConfig) -> None:
-        headers = ["cf-connecting-ip"] if config.cloudflare_access_enabled else []
-        if config.client_ip_header:
-            headers.append(config.client_ip_header.lower())
-        self._headers = tuple(headers)
-        self._trusted = config.trusted_proxies
-
-    def of(self, request: Request) -> str | None:
-        """A valid IP address string, or None when the caller's address is unknown."""
-        peer = self._parse(request.client.host if request.client else None)
-        if peer is None or not any(peer in net for net in self._trusted):
-            return str(peer) if peer else None
-        for header in self._headers:
-            # The trusted proxy sets this header; its value is the last entry.
-            reported = self._parse(request.headers.get(header, "").split(",")[-1])
-            if reported is not None:
-                return str(reported)
-        return str(peer)
-
-    @classmethod
-    def _parse(cls, value: str | None) -> IPv4Address | IPv6Address | None:
-        if not value or len(value) > cls.MAX_HEADER_LENGTH:
-            return None
-        try:
-            address = ip_address(value.strip())
-        except ValueError:
-            return None
-        if isinstance(address, IPv6Address) and address.ipv4_mapped is not None:
-            return address.ipv4_mapped
-        return address
 
 
 class AccessRequirement:
@@ -140,7 +96,8 @@ class AuthGuard:
         `Origin: null` or no Origin at all proves nothing either way (browsers
         send `null` for same-origin posts under a strict referrer policy), so
         those fall through to the CSRF token check. An Origin that is present
-        must name the host the request was sent to, port included.
+        must name the host the request was sent to, port included, or be the
+        configured console domain on https.
         """
         site = request.headers.get("sec-fetch-site")
         if site is not None and site.lower() not in cls._ALLOWED_FETCH_SITES:
@@ -156,6 +113,11 @@ class AuthGuard:
         for header in ("host", "x-forwarded-host"):
             host = request.headers.get(header, "").split(",")[0].strip()
             if host and cls._host_and_port(host, default_port) == claimed:
+                return
+        # The console domain is ours too (served only over https through the tunnel).
+        remote: RemoteAccessView | None = getattr(request.state, "remote_access", None)
+        if scheme.lower() == "https" and claimed[1] == 443 and remote is not None:
+            if remote.is_console_host(claimed[0]):
                 return
         raise CsrfFailed()
 

@@ -2,8 +2,8 @@
 #
 #   docker compose -f deploy/compose.yaml -f deploy/compose.build.yaml up -d --build
 #
-# The api image is built once (on api-public) and reused by api-admin through
-# the same local tag. The worker image bakes in the OCR and
+# The api image is built once (on api-public) and reused by api-admin and
+# console-tunnel through the same local tag. The worker image bakes in the OCR and
 # embedding models, so its first build is slow and large.
 # Paths in `build:` are relative to the first compose file (deploy/), so ".."
 # is the repository root, which is what all three Dockerfiles expect.
@@ -17,6 +17,10 @@ services:
     pull_policy: never
 
   api-admin:
+    image: scb-api:local
+    pull_policy: never
+
+  console-tunnel:
     image: scb-api:local
     pull_policy: never
 

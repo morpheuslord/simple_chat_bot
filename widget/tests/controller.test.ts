@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { FakeServer, type Harness, buildHarness, jsonResponse, settle } from "./support";
+import { inTime } from "../src/widget/ChatController";
+import { FakeNetwork, FakeServer, type Harness, buildHarness, installTurnstile, jsonResponse, settle } from "./support";
 
 const reply = (text: string, extra: Record<string, unknown> = {}) =>
   jsonResponse({ reply: text, label: "answered", images: [], messages_left: 8, notice: null, ...extra });
@@ -442,11 +443,11 @@ describe("error codes", () => {
     h.timers.forEach((t) => t());
     h.server.queueChat(() => err("slow_down", 429, { "Retry-After": "999999" }));
     await h.send("b");
-    expect(h.texts().at(-1)).toContain("300 seconds");
+    expect(h.texts().at(-1)).toContain("in about 5 minutes");
     h.timers.forEach((t) => t());
     h.server.queueChat(() => err("slow_down", 429, { "Retry-After": "0" }));
     await h.send("c");
-    expect(h.texts().at(-1)).toContain("1 seconds");
+    expect(h.texts().at(-1)).toContain("in 1 second.");
   });
 
   it("blocked: friendly message and input disabled for good", async () => {
@@ -478,10 +479,10 @@ describe("error codes", () => {
     expect(h.texts().at(-1)).toMatch(/rephrase/i);
   });
 
-  it("network failure and garbage responses read as unavailable", async () => {
+  it("garbage responses read as unavailable", async () => {
     const h = buildHarness();
     await settle();
-    h.server.queueChat(() => Promise.reject(new TypeError("offline")));
+    h.server.queueChat(() => new Response("<html>oops</html>", { status: 502 }));
     await h.send("a");
     expect(h.texts().at(-1)).toMatch(/unavailable/i);
     h.server.queueChat(() => new Response("<html>oops</html>", { status: 502 }));
@@ -654,5 +655,200 @@ describe("teaser", () => {
     h.host.querySelector<HTMLButtonElement>(".scb-teaser-close")?.click();
     expect(h.host.querySelector(".scb-teaser")).toBeNull();
     expect(h.session.teaserSeen()).toBe(false);
+  });
+});
+
+describe("graceful states", () => {
+  const notices = (h: Harness) => Array.from(h.host.querySelectorAll<HTMLElement>(".scb-notice"));
+  const action = (h: Harness) => h.host.querySelector<HTMLButtonElement>(".scb-notice-action");
+  const userTurns = (h: Harness, text: string) =>
+    Array.from(h.host.querySelectorAll(".scb-user")).filter((m) => m.textContent === text).length;
+
+  it("a slow reply gets a calm line after 8 seconds, gone once the answer arrives", async () => {
+    const h = buildHarness();
+    await settle();
+    let release: () => void = () => undefined;
+    h.server.queueChat(() => new Promise((resolve) => (release = () => resolve(reply("finally")))));
+    const sent = h.send("big question");
+    await settle();
+    expect(h.delays).toContain(8000);
+    expect(h.host.querySelector(".scb-slow")).toBeNull();
+    h.fire(8000);
+    expect(h.host.querySelector(".scb-slow")?.textContent).toMatch(/longer than usual/i);
+    expect(h.host.querySelector(".scb-typing")).not.toBeNull();
+    release();
+    await sent;
+    expect(h.host.querySelector(".scb-slow")).toBeNull();
+    expect(h.texts().at(-1)).toBe("finally");
+  });
+
+  it("a fast reply never shows the slow line, even if its timer fires late", async () => {
+    const h = buildHarness();
+    await settle();
+    await h.send("quick");
+    h.fire(8000);
+    expect(h.host.querySelector(".scb-slow")).toBeNull();
+  });
+
+  it("provider failure: says so, and Try again resends the same message once", async () => {
+    const h = buildHarness();
+    await settle();
+    h.server.queueChat(() => err("unavailable", 503));
+    await h.send("pricing?");
+    expect(notices(h)).toHaveLength(1);
+    expect(h.texts().at(-1)).toMatch(/unavailable right now/i);
+    expect(action(h)?.textContent).toBe("Try again");
+    action(h)?.click();
+    await settle();
+    const chats = h.server.calls.filter((c) => c.path === "/v1/chat");
+    expect(chats.map((c) => c.body.message)).toEqual(["pricing?", "pricing?"]);
+    expect(userTurns(h, "pricing?")).toBe(1);
+    expect(notices(h)).toHaveLength(0);
+    expect(h.texts().at(-1)).toBe("Sure.");
+  });
+
+  it("server unreachable: queues the message and sends it again by itself", async () => {
+    const h = buildHarness();
+    await settle();
+    h.server.queueChat(() => Promise.reject(new TypeError("Failed to fetch")));
+    await h.send("are you there?");
+    expect(h.texts().at(-1)).toMatch(/could not reach the assistant\. Trying again in 5 seconds/i);
+    expect(action(h)?.textContent).toBe("Try now");
+    // While it waits, nothing else can be sent.
+    expect(h.host.querySelector<HTMLButtonElement>(".scb-send")?.disabled).toBe(true);
+    await h.send("another");
+    expect(h.server.count("/v1/chat")).toBe(1);
+    h.fire(5000);
+    await settle();
+    expect(h.server.count("/v1/chat")).toBe(2);
+    expect(h.server.calls.at(-1)?.body).toEqual({ message: "are you there?" });
+    expect(userTurns(h, "are you there?")).toBe(1);
+    expect(notices(h)).toHaveLength(0);
+    expect(h.texts().at(-1)).toBe("Sure.");
+  });
+
+  it("waits longer after each failed try", async () => {
+    const h = buildHarness();
+    await settle();
+    const down = () => Promise.reject(new TypeError("Failed to fetch"));
+    h.server.queueChat(down, down);
+    await h.send("hello?");
+    h.fire(5000);
+    await settle();
+    expect(h.texts().at(-1)).toMatch(/in 10 seconds/);
+    expect(notices(h)).toHaveLength(1);
+  });
+
+  it("offline: holds the message without trying, then sends it when the connection is back", async () => {
+    const h = buildHarness();
+    await settle();
+    h.net.up = false;
+    await h.send("still there?");
+    expect(h.server.count("/v1/chat")).toBe(0);
+    expect(h.texts().at(-1)).toMatch(/you are offline/i);
+    h.net.restore();
+    await settle();
+    expect(h.server.count("/v1/chat")).toBe(1);
+    expect(h.texts().at(-1)).toBe("Sure.");
+    // The retry timer it had set does nothing now.
+    h.fire(5000);
+    await settle();
+    expect(h.server.count("/v1/chat")).toBe(1);
+  });
+
+  it("offline: Try now sends at once", async () => {
+    const h = buildHarness();
+    await settle();
+    h.net.up = false;
+    await h.send("hi");
+    h.net.up = true;
+    action(h)?.click();
+    await settle();
+    expect(h.server.count("/v1/chat")).toBe(1);
+    expect(h.cleared.size).toBeGreaterThan(0);
+    expect(h.texts().at(-1)).toBe("Sure.");
+  });
+
+  it("offline before verifying: says so and connects when the connection is back", async () => {
+    const net = new FakeNetwork();
+    net.up = false;
+    const h = buildHarness({ net });
+    await settle();
+    expect(h.server.count("/v1/session/challenge")).toBe(0);
+    expect(h.texts().at(-1)).toMatch(/offline/i);
+    net.restore();
+    await settle();
+    expect(h.server.count("/v1/session/challenge")).toBe(1);
+    expect(notices(h)).toHaveLength(0);
+  });
+
+  it("Turnstile failure: Try again runs the check again and sends the waiting message", async () => {
+    const h = buildHarness({ turnstile: "fail" });
+    await settle();
+    expect(action(h)?.textContent).toBe("Try again");
+    await h.send("hello");
+    expect(h.texts().at(-1)).toMatch(/could not confirm you are human/i);
+    expect(notices(h)).toHaveLength(1);
+    installTurnstile("pass");
+    action(h)?.click();
+    await settle();
+    expect(h.server.calls.find((c) => c.path === "/v1/chat")?.body).toEqual({ message: "hello" });
+    expect(userTurns(h, "hello")).toBe(1);
+    expect(h.texts().at(-1)).toBe("Sure.");
+  });
+
+  it("session expired: renews quietly and retries once, with no notice", async () => {
+    const h = buildHarness();
+    await settle();
+    await h.send("first");
+    const statuses: string[] = [];
+    const status = h.host.querySelector(".scb-status")!;
+    new MutationObserver(() => statuses.push(status.textContent ?? "")).observe(status, {
+      childList: true,
+      characterData: true,
+      subtree: true,
+    });
+    h.server.queueChat(() => err("reverify", 401), () => reply("renewed"));
+    await h.send("second");
+    await settle();
+    expect(h.server.count("/v1/session/challenge")).toBe(2);
+    expect(h.texts().at(-1)).toBe("renewed");
+    expect(statuses.some((t) => /checking/i.test(t))).toBe(false);
+    expect(h.texts().some((t) => /expired/i.test(t))).toBe(false);
+  });
+
+  it("rate limited: tells the visitor when the next message can go", async () => {
+    const h = buildHarness();
+    await settle();
+    h.server.queueChat(() => err("slow_down", 429, { "Retry-After": "45" }));
+    await h.send("a");
+    expect(h.texts().at(-1)).toBe(
+      "You are sending messages faster than this chat allows. You can send again in 45 seconds.",
+    );
+  });
+
+  it("blocked for a while: says when to come back", async () => {
+    const h = buildHarness();
+    await settle();
+    h.server.queueChat(() => err("blocked", 403, { "Retry-After": "7200" }));
+    await h.send("a");
+    expect(h.texts().at(-1)).toMatch(/try again in about 2 hours/i);
+    expect(h.host.querySelector<HTMLTextAreaElement>("textarea")?.disabled).toBe(true);
+  });
+});
+
+describe("inTime", () => {
+  it.each([
+    [0, "in 1 second"],
+    [1, "in 1 second"],
+    [45, "in 45 seconds"],
+    [89, "in 89 seconds"],
+    [90, "in about 2 minutes"],
+    [300, "in about 5 minutes"],
+    [3600, "in about 60 minutes"],
+    [5400, "in about 2 hours"],
+    [3 * 86400, "in about 72 hours"],
+  ])("%i seconds reads %j", (seconds, text) => {
+    expect(inTime(seconds)).toBe(text);
   });
 });

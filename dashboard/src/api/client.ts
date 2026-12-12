@@ -3,6 +3,18 @@ export interface FieldError {
   message: string;
 }
 
+/** What the person sees when the server sent no message of its own (a proxy page, no answer at all). */
+function fallbackMessage(status: number, code: string): string {
+  if (status === 0) return "Cannot reach the console's server.";
+  if (status === 502 || status === 503 || status === 504) return "The server is not answering right now.";
+  if (status >= 500) return "The server ran into a problem.";
+  if (status === 401) return "Your session ended.";
+  if (status === 403) return "This was refused.";
+  if (status === 404) return "Not found.";
+  if (status === 429) return "Too many requests. Wait a moment.";
+  return code;
+}
+
 /** Error raised for any non-2xx answer or network failure. */
 export class ApiError extends Error {
   readonly status: number;
@@ -19,7 +31,7 @@ export class ApiError extends Error {
     fields: FieldError[] = [],
     retryAfter: number | null = null,
   ) {
-    super(message || code);
+    super(message || fallbackMessage(status, code));
     this.name = "ApiError";
     this.status = status;
     this.code = code;
@@ -33,7 +45,7 @@ export interface RequestOptions {
   query?: Record<string, string | number | boolean | null | undefined>;
   body?: unknown;
   form?: FormData;
-  /** Do not treat a 401 as "session expired" (used by the login call). */
+  /** Do not treat a 401 as "session expired" (used by the login call and code checks). */
   skipAuthRedirect?: boolean;
   signal?: AbortSignal;
 }
