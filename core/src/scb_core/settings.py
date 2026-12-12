@@ -105,6 +105,10 @@ class AppSettings(BaseSettings):
     # Docker hands out. Env PUBLIC_TRUSTED_PROXIES, same format as above.
     public_trusted_proxies: Annotated[tuple[IPvAnyNetwork, ...], NoDecode] = DEFAULT_TRUSTED_PROXIES
     otel_exporter_otlp_endpoint: str | None = None
+    # Remote access: the console-tunnel service re-reads its settings this often
+    # (seconds) and runs this cloudflared binary. The token itself is in the database.
+    console_tunnel_poll_s: float = Field(default=10.0, ge=1, le=300)
+    cloudflared_path: str = "cloudflared"
 
     @field_validator("environment", mode="before")
     @classmethod
