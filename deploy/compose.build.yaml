@@ -7,6 +7,7 @@
 # embedding models, so its first build is slow and large.
 # Paths in `build:` are relative to the first compose file (deploy/), so ".."
 # is the repository root, which is what all three Dockerfiles expect.
+# Run it from the repository root, or from deploy/ with the same -f order.
 
 services:
   api-public:

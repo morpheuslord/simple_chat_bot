@@ -112,7 +112,7 @@ for r in rows:
 PY
 
   # Migrations run inside api-admin, so every service is long-running.
-  EXPECTED="postgres redis api-public api-admin worker dashboard chat-tunnel console-tunnel"
+  EXPECTED="postgres redis api-public api-admin worker dashboard cloudflared console-tunnel"
   for svc in $EXPECTED; do
     line="$(grep "^$svc|" "$WORK/services.txt" || true)"
     if [[ -z "$line" ]]; then
@@ -120,7 +120,7 @@ PY
       continue
     fi
     IFS='|' read -r _ state health code _ <<<"$line"
-    if [[ "$svc" == "chat-tunnel" || "$svc" == "console-tunnel" ]]; then
+    if [[ "$svc" == "cloudflared" || "$svc" == "console-tunnel" ]]; then
       # Neither tunnel has a container healthcheck, so running is the best signal.
       # console-tunnel idles while remote access is off; its connector state is
       # on the dashboard's Access and security page.
@@ -139,20 +139,33 @@ PY
   exited="$(awk -F'|' '$2 == "exited" {print $1}' "$WORK/services.txt" | tr '\n' ' ')"
   if [[ -z "$exited" ]]; then pass "no exited containers in the stack"; else fail "exited containers: $exited"; fi
 
-  # Nothing but the dashboard may publish a host port.
+  # Only the dashboard (DASHBOARD_PORT) and api-public (PUBLIC_API_PORT) publish
+  # host ports.
   for svc in postgres redis; do
     ports="$(grep "^$svc|" "$WORK/services.txt" | cut -d'|' -f5 || true)"
     if [[ -z "$ports" ]]; then pass "$svc publishes no host port"; else fail "$svc publishes host port(s): $ports"; fi
   done
-  for svc in api-public api-admin worker chat-tunnel console-tunnel; do
+  for svc in api-admin worker cloudflared console-tunnel; do
     ports="$(grep "^$svc|" "$WORK/services.txt" | cut -d'|' -f5 || true)"
-    if [[ -n "$ports" ]]; then fail "$svc publishes host port(s): $ports (only the dashboard should)"; fi
+    if [[ -n "$ports" ]]; then fail "$svc publishes host port(s): $ports (it should not)"; fi
   done
 fi
 
 # The console listener (8088) is for the console tunnel only, never the host.
 dash_targets="$(grep "^dashboard|" "$WORK/services.txt" 2>/dev/null | cut -d'|' -f6 || true)"
 if [[ ",$dash_targets," == *",8088,"* ]]; then fail "dashboard publishes the console port 8088"; else pass "dashboard does not publish the console port 8088"; fi
+
+# Both tunnel targets must answer on the shared compose network: the chat
+# tunnel's service is http://api-public:8080, the console tunnel's is
+# http://dashboard:8088. Probed from console-tunnel (api image, has Python);
+# any HTTP status counts, only a failed connection fails.
+NET_PROBE='import sys, urllib.request, urllib.error
+try:
+    urllib.request.urlopen(sys.argv[1], timeout=5)
+except urllib.error.HTTPError:
+    pass'
+check "api-public:8080 reachable on the compose network" "${COMPOSE[@]}" exec -T console-tunnel python -c "$NET_PROBE" http://api-public:8080/loader.js
+check "dashboard:8088 reachable on the compose network" "${COMPOSE[@]}" exec -T console-tunnel python -c "$NET_PROBE" http://dashboard:8088/
 
 check "scb-worker healthcheck inside worker" "${COMPOSE[@]}" exec -T worker scb-worker healthcheck
 check "scb-api healthcheck inside api-public (8080)" "${COMPOSE[@]}" exec -T api-public scb-api healthcheck --port 8080

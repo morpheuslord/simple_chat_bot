@@ -1,24 +1,23 @@
 # Cloudflare setup
 
-The stack can use two Cloudflare Tunnels. Each has its own token and its own
-single route, so neither can reach what the other serves.
+The stack uses two Cloudflare Tunnels, each with its own token and its own
+public hostname.
 
-| Tunnel | Compose service | Token lives in | Public hostname | Service |
+| Tunnel | Compose service | Token lives in | Public hostname | Service URL |
 |---|---|---|---|---|
-| Chat (required) | `chat-tunnel` | `TUNNEL_TOKEN` in `.env` | `chat.example.com` | `http://api-public:8080` |
-| Console (optional) | `console-tunnel` | the dashboard, stored sealed | `console.example.com` | `http://dashboard:8088` |
+| Chat (required) | `cloudflared` | `TUNNEL_TOKEN` in `.env` | `chat.example.com` | `http://api-public:8080` |
+| Console (optional) | `console-tunnel` | pasted in the dashboard, stored sealed | `console.example.com` | `http://dashboard:8088` |
 
-`chat-tunnel` sits alone on the `edge` network with `api-public`, so it can
-reach the public API and nothing else. `console-tunnel` reaches only the
-dashboard's console listener on port 8088, which is never published on the
-host.
+Both run on the stack's default compose network, so Cloudflare reaches each
+service by its compose name (`api-public`, `dashboard`). The dashboard's port
+8088 is never published on the host; only the console tunnel uses it.
 
 ## 1. Create the chat tunnel
 
 1. Zero Trust dashboard, Networks, Tunnels, Create a tunnel, type Cloudflared.
 2. Name it (for example `scb-chat`). Copy the token from the install command
    (the long string after `--token`) into `TUNNEL_TOKEN` in your `.env`.
-3. Skip the connector install step: the `chat-tunnel` service runs it for you.
+3. Skip the connector install step: the `cloudflared` service runs it for you.
 
 ## 2. Public hostname for the chat tunnel
 
@@ -31,8 +30,8 @@ Add one public hostname to the chat tunnel:
 | URL | `api-public:8080` |
 
 Do not add any other route to this tunnel. In particular, do not point it at
-`api-admin`, `dashboard`, `postgres` or `redis`. Those are not reachable from
-the `edge` network anyway.
+`api-admin`, `dashboard`, `postgres` or `redis`: all of them share the compose
+network, so a wrong route would put them on the internet.
 
 `CHAT_DOMAIN` must equal this hostname (`chat.example.com`).
 
@@ -75,12 +74,15 @@ that port:
 
 1. Create a second tunnel (for example `scb-console`) and copy its token.
 2. Give it one public hostname, for example `console.example.com`, with
-   service type HTTP and URL `dashboard:8088`.
+   service type HTTP and URL `dashboard:8088` (that is, `http://dashboard:8088`).
+   Skip the connector install step: the `console-tunnel` service runs
+   cloudflared with the token you paste in step 4.
 3. Create a Cloudflare Access application for that hostname with an allow
    policy for your own identity only.
 4. In the dashboard, open Settings, Access and security. Paste the console
    domain, the tunnel token, the Access team domain and the application's
-   audience (AUD) tag, turn remote access on and save.
+   audience (AUD) tag, turn remote access on and save. The connector check on that page shows
+   whether the tunnel connected.
 
 The full walk-through, including what each status check means, is in
 `docs/getting-started/remote-console.md`.
