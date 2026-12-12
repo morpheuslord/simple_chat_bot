@@ -30,6 +30,20 @@ const MAX_ERRORS = 3;
 // wrong visitor clock.
 const FATAL_ERRORS = new Set(["110100", "110110", "110200", "200100", "400020", "400021", "400070"]);
 
+// Why the human check could not give a token. "unavailable": the Turnstile
+// script never loaded (blocked or offline). "failed": the check itself failed
+// or ran out of time.
+export type TurnstileFailure = "unavailable" | "failed";
+
+// The only error solve() rejects with, so callers can tell a failed human
+// check apart from anything else that went wrong.
+export class TurnstileError extends Error {
+  constructor(public readonly reason: TurnstileFailure) {
+    super(reason === "unavailable" ? "turnstile unavailable" : "turnstile failed");
+    this.name = "TurnstileError";
+  }
+}
+
 declare global {
   interface Window {
     turnstile?: TurnstileApi;
@@ -69,7 +83,7 @@ export class TurnstileGate {
 
   private fail(reject: (e: Error) => void): void {
     this.loading = null;
-    reject(new Error("turnstile unavailable"));
+    reject(new TurnstileError("unavailable"));
   }
 
   // Resolves with a token bound to this nonce. Rejects on a fatal error, after
@@ -96,7 +110,7 @@ export class TurnstileGate {
         remove();
         action();
       };
-      const fail = (): void => finish(() => reject(new Error("turnstile failed")));
+      const fail = (): void => finish(() => reject(new TurnstileError("failed")));
       const timer = setTimeout(fail, this.deadlineMs);
       try {
         id = api.render(container, {
