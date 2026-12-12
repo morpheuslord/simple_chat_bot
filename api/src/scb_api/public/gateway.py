@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
@@ -27,6 +28,8 @@ if TYPE_CHECKING:
     from scb_core.clock import Clock
     from scb_core.request_log import RequestLog
 
+logger = logging.getLogger(__name__)
+
 
 class PublicGateway:
     """Shared per-request checks for the public routes.
@@ -36,6 +39,7 @@ class PublicGateway:
     JSON error. Raw reasons stay in the log, never in the response.
     """
 
+    DEFAULT_RETRY_AFTER_S = 60
     _JSON_TYPE = re.compile(r"^application/json\s*(;\s*charset=(\"?)utf-8\2\s*)?$", re.IGNORECASE)
 
     def __init__(
@@ -73,8 +77,9 @@ class PublicGateway:
     def identify(self, request: Request) -> ClientIdentity:
         """Resolve the visitor or refuse the request.
 
-        CF-Connecting-IP counts only when the request came straight from a
-        trusted proxy (the cloudflared connector); otherwise the peer is the visitor.
+        CF-Connecting-IP (else X-Forwarded-For) counts only when the request
+        came straight from a trusted proxy (the cloudflared connector);
+        otherwise the peer is the visitor.
         """
         try:
             identity = self._identities.resolve_from_peer(
@@ -82,6 +87,7 @@ class PublicGateway:
                 request.headers.getlist("cf-connecting-ip"),
                 request.headers.get("user-agent"),
                 request.headers.get("cf-ipcountry"),
+                forwarded_for=request.headers.getlist("x-forwarded-for"),
             )
         except InvalidClientAddress as exc:
             raise GatewayRejection(ErrorCode.BAD_REQUEST, "client-ip") from exc
@@ -200,8 +206,21 @@ class PublicGateway:
         return outcome
 
     async def reject(self, request: Request, rejection: GatewayRejection) -> JSONResponse:
-        """Turn a refusal into the contract's JSON error, after reporting it."""
-        outcome = await self.report(request, rejection)
+        """Turn a refusal into the contract's JSON error, after reporting it.
+
+        A refusal is answered even when it cannot be recorded (Redis or
+        Postgres down): the caller still gets its coarse error, and the failure
+        to record it is logged with its traceback.
+        """
+        try:
+            outcome = await self.report(request, rejection)
+        except Exception:
+            logger.exception(
+                "could not record refusal %s (request %s)",
+                rejection.reason,
+                self.request_id(request),
+            )
+            outcome = None
         code = rejection.code
         retry_after = rejection.retry_after_s
         if outcome is not None and outcome.ban is not None:
@@ -212,11 +231,26 @@ class PublicGateway:
     def error_response(
         self, request: Request, code: ErrorCode, retry_after_s: int | None = None
     ) -> JSONResponse:
-        body = ErrorBody(error=code.value, request_id=self.request_id(request))
-        headers = {}
-        if code in (ErrorCode.SLOW_DOWN, ErrorCode.BLOCKED) and retry_after_s is not None:
-            headers["Retry-After"] = str(retry_after_s)
-        return JSONResponse(body.model_dump(), status_code=code.status, headers=headers)
+        return self.json_error(
+            request, code.value, code.status, self._retry_after(code, retry_after_s)
+        )
+
+    def json_error(
+        self, request: Request, error: str, status: int, retry_after_s: int | None = None
+    ) -> JSONResponse:
+        """The one JSON error envelope every public failure uses."""
+        body = ErrorBody(error=error, request_id=self.request_id(request))
+        headers = {} if retry_after_s is None else {"Retry-After": str(retry_after_s)}
+        return JSONResponse(body.model_dump(), status_code=status, headers=headers)
+
+    @classmethod
+    def _retry_after(cls, code: ErrorCode, retry_after_s: int | None) -> int | None:
+        """Seconds to wait: always set on 429, on 403 only for a ban that ends."""
+        if code is ErrorCode.SLOW_DOWN:
+            return max(1, retry_after_s if retry_after_s is not None else cls.DEFAULT_RETRY_AFTER_S)
+        if code is ErrorCode.BLOCKED and retry_after_s is not None:
+            return max(1, retry_after_s)
+        return None
 
     @staticmethod
     def request_id(request: Request) -> str:
