@@ -197,6 +197,9 @@ describe("Palette", () => {
       "--scb-user-text": "#ffffff",
       "--scb-warn": "#5c4a00",
       "--scb-warn-bg": "#fff8db",
+      "--scb-focus": "#3341d6",
+      "--scb-head-mark": "#3341d6",
+      "--scb-launcher-dot": "#ffe27a",
     });
   });
 
@@ -278,7 +281,38 @@ describe("Palette", () => {
 
   it("picks the text colour on the accent by contrast", () => {
     expect(new Palette({ accent: hex("#1d4ed8") }, "light").tokens()["--scb-on-accent"]).toBe("#ffffff");
-    expect(new Palette({ accent: hex("#fde047") }, "light").tokens()["--scb-on-accent"]).toBe("#111827");
+    // Margin ink on a light accent.
+    expect(new Palette({ accent: hex("#fde047") }, "light").tokens()["--scb-on-accent"]).toBe("#1c2030");
+  });
+
+  it("keeps the mark's footnote dot apart from what it sits on", () => {
+    const check = (tokens: Record<string, string>): void => {
+      const dot = hex(tokens["--scb-launcher-dot"]!);
+      expect(dot.contrast(hex(tokens["--scb-accent"]!))).toBeGreaterThanOrEqual(AA_UI);
+      const mark = hex(tokens["--scb-head-mark"]!);
+      expect(mark.contrast(hex(tokens["--scb-tint"]!))).toBeGreaterThanOrEqual(AA_UI);
+      expect(mark.contrast(hex(tokens["--scb-tint-soft"]!))).toBeGreaterThanOrEqual(AA_UI);
+    };
+    // The default launcher carries the marker yellow dot, like the app icon.
+    expect(new Palette({}, "light").tokens()["--scb-launcher-dot"]).toBe("#ffe27a");
+    // On a yellow accent the dot falls back to the ink drawn on the accent.
+    const amber = new Palette({ accent: hex("#f59e0b") }, "light").tokens();
+    expect(amber["--scb-launcher-dot"]).toBe(amber["--scb-on-accent"]);
+    for (const scheme of schemes) {
+      check(new Palette({}, scheme).tokens());
+      const pool = Array.from(colours(300));
+      for (let i = 0; i + 2 < pool.length; i += 3) {
+        check(new Palette({ accent: pool[i], background: pool[i + 1], headerBackground: pool[i + 2] }, scheme).tokens());
+        check(new Palette({ accent: pool[i], background: pool[i + 1] }, scheme).tokens());
+      }
+    }
+  });
+
+  it.each(schemes)("the default mark reads on the panel in the %s scheme", (scheme) => {
+    // The avatar's bubble is the text colour and its dot the focus colour.
+    const tokens = new Palette({}, scheme).tokens();
+    expect(hex(tokens["--scb-text"]!).contrast(hex(tokens["--scb-bg"]!))).toBeGreaterThanOrEqual(AA_TEXT);
+    expect(hex(tokens["--scb-focus"]!).contrast(hex(tokens["--scb-bg"]!))).toBeGreaterThanOrEqual(AA_UI);
   });
 
   it("only emits hex values, so nothing else can reach the stylesheet", () => {

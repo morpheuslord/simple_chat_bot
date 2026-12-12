@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { MARK_BUBBLE, MARK_DOT, MARK_VIEWBOX } from "../src/widget/Brand";
 import { ChatPanel, type PanelEvents, type PanelMode } from "../src/widget/ChatPanel";
 import type { BotLook } from "../src/widget/types";
 import { buildHarness, makeConfig, settle } from "./support";
@@ -150,13 +151,15 @@ describe("composer", () => {
 });
 
 describe("header and messages", () => {
-  it("without a logo both avatars carry the Margin mark, outside the message text", async () => {
+  it("without a logo both avatars are the Margin solid mark, outside the message text", async () => {
     const h = buildHarness({ config: { look: { title: "Fieldline Sales Assistant" } } });
     await settle();
-    const header = h.host.querySelector(".scb-avatar-lg svg.scb-avatar-mark");
-    expect(header?.getAttribute("viewBox")).toBe("0 0 64 64");
-    expect(header?.querySelector("path.scb-i-mark")).not.toBeNull();
-    expect(h.host.querySelector(".scb-bot .scb-avatar svg.scb-avatar-mark")).not.toBeNull();
+    const header = h.host.querySelector(".scb-avatar-lg.scb-avatar-brand svg.scb-avatar-mark");
+    expect(header?.getAttribute("viewBox")).toBe(MARK_VIEWBOX);
+    expect(header?.querySelector("path.scb-mark-bubble")?.getAttribute("d")).toBe(MARK_BUBBLE);
+    expect(header?.querySelector("circle.scb-mark-dot")?.getAttribute("r")).toBe(String(MARK_DOT.r));
+    expect(header?.getAttribute("aria-hidden")).toBe("true");
+    expect(h.host.querySelector(".scb-bot .scb-avatar.scb-avatar-brand svg.scb-avatar-mark")).not.toBeNull();
     expect(h.texts()[0]).toBe("Hello there");
     expect(h.host.querySelector(".scb-presence")?.textContent).toBe("Usually replies instantly");
   });
@@ -166,6 +169,8 @@ describe("header and messages", () => {
     panel.addMessage("bot", "hi");
     expect(q(".scb-avatar-lg img.scb-logo")).not.toBeNull();
     expect(q(".scb-bot .scb-avatar img")?.getAttribute("alt")).toBe("");
+    expect(q(".scb-avatar-brand")).toBeNull();
+    expect(q(".scb-avatar svg")).toBeNull();
   });
 
   it("puts avatars only beside bot messages, and the typing dots too", () => {
@@ -342,7 +347,8 @@ describe("look options", () => {
     expect(root.style.getPropertyValue("--scb-user")).toBe("#1c2030");
     expect(root.style.getPropertyValue("--scb-bot")).toBe("#f3f4f8");
     expect(q("svg.scb-launcher-open")?.getAttribute("data-icon")).toBe("chat");
-    expect(q("svg.scb-launcher-open path.scb-i-mark")).not.toBeNull();
+    expect(q("svg.scb-launcher-open path.scb-mark-bubble")?.getAttribute("d")).toBe(MARK_BUBBLE);
+    expect(q("svg.scb-launcher-open circle.scb-mark-dot")).not.toBeNull();
     expect(q(".scb-presence")?.textContent).toBe("Usually replies instantly");
     expect(q(".scb-header > .scb-avatar-lg")).not.toBeNull();
     expect(q(".scb-launcher-label")).toBeNull();
@@ -416,6 +422,16 @@ describe("look options", () => {
     expect(drawn.length).toBeGreaterThan(0);
     const other = mountPanel("bubble", { launcher: { icon: icon === "chat" ? "help" : "chat" } });
     expect(paths(other.q("svg.scb-launcher-open"))).not.toEqual(drawn);
+  });
+
+  it("builds the mark from SVG elements, never from markup", () => {
+    const { q } = mountPanel("bubble", {});
+    const mark = q<SVGSVGElement>("svg.scb-launcher-open");
+    expect(mark.namespaceURI).toBe("http://www.w3.org/2000/svg");
+    expect(Array.from(mark.children, (c) => c.localName)).toEqual(["path", "circle"]);
+    for (const child of Array.from(mark.children)) expect(child.namespaceURI).toBe("http://www.w3.org/2000/svg");
+    // The close icon is still there for the open state.
+    expect(q("svg.scb-launcher-close")).not.toBeNull();
   });
 
   it("an uploaded bubble icon wins over the icon preset", () => {

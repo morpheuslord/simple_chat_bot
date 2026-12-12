@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import widgetCss from "../src/widget/widget.css?raw";
 import { Look } from "../src/widget/Look";
+import { Color, Palette } from "../src/widget/Palette";
 import type { BotLook } from "../src/widget/types";
 
 // The frame the loader used before looks could change it.
@@ -46,6 +47,42 @@ describe("Look defaults", () => {
     const root = /\.scb-root \{([^}]*)\}/.exec(widgetCss)?.[1] ?? "";
     for (const [name, value] of Object.entries(new Look({}).vars())) {
       expect(root, name).toContain(`${name}: ${value};`);
+    }
+  });
+
+  it("the stylesheet's fallback colours are the Margin palette Palette derives", () => {
+    const root = /\.scb-root \{([^}]*)\}/.exec(widgetCss)?.[1] ?? "";
+    const declared = new Map(Array.from(root.matchAll(/(--scb-[a-z-]+):\s*(#[0-9a-f]{3,6});/gi), (m) => [m[1]!, m[2]!]));
+    const tokens = new Palette({}, "light").tokens();
+    for (const name of ["--scb-accent", "--scb-on-accent", "--scb-bg", "--scb-text", "--scb-bot", "--scb-user", "--scb-user-text", "--scb-focus", "--scb-head-mark", "--scb-launcher-dot"]) {
+      expect(declared.has(name), name).toBe(true);
+      expect(Color.parse(declared.get(name))?.hex, name).toBe(tokens[name]);
+    }
+    expect(Color.parse(declared.get("--scb-accent"))?.hex).toBe("#3341d6");
+    expect(Color.parse(declared.get("--scb-user"))?.hex).toBe("#1c2030");
+    expect(Color.parse(declared.get("--scb-bot"))?.hex).toBe("#f3f4f8");
+  });
+
+  it("the stylesheet keeps the Margin shape, a system font and quiet motion", () => {
+    // 16px bubbles with a 4px corner on the speaker's side.
+    expect(widgetCss).toMatch(/\.scb-bot \.scb-bubble \{[^}]*border-bottom-left-radius: min\(4px, var\(--scb-bubble-radius\)\)/);
+    expect(widgetCss).toMatch(/\.scb-user \.scb-bubble \{[^}]*border-bottom-right-radius: min\(4px, var\(--scb-bubble-radius\)\)/);
+    // Hairline panel border.
+    expect(widgetCss).toMatch(/\.scb-panel \{[^}]*border: 1px solid var\(--scb-line\)/);
+    // No web font is fetched: the default stack is the system's own.
+    expect(widgetCss).toMatch(/--scb-font: ui-sans-serif, system-ui/);
+    expect(widgetCss).not.toMatch(/@font-face|@import|url\(/);
+    // Reduced motion turns animations and transitions off.
+    expect(widgetCss).toMatch(/@media \(prefers-reduced-motion: reduce\) \{[^@]*animation: none !important;[^@]*transition: none !important;/);
+    // No gradients in the default look: the minimal header paints a flat surface.
+    expect(widgetCss).toMatch(/\.scb-root\[data-header="minimal"\] \.scb-header \{[^}]*background: var\(--scb-bg\)/);
+  });
+
+  it("nothing in the stylesheet is wider than a 320px phone", () => {
+    // The diagram stage is off screen on purpose, where mermaid measures labels.
+    const onScreen = widgetCss.replace(/\.scb-diagram-stage \{[^}]*\}/, "");
+    for (const m of onScreen.matchAll(/(?:^|[^-])(?:min-)?width:\s*(\d+)px/g)) {
+      expect(Number(m[1]), m[0]).toBeLessThanOrEqual(320);
     }
   });
 
