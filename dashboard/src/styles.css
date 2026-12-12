@@ -127,7 +127,7 @@ details[open] > summary { margin-bottom: 8px; }
 .who-role { font-size: 13px; line-height: 18px; color: var(--muted); }
 
 .main { min-width: 0; padding: 32px clamp(16px, 4vw, 56px) 80px; }
-.main-inner { max-width: 1280px; margin: 0 auto; }
+.main-inner { max-width: 1280px; margin: 0 auto; container: shell-main / inline-size; }
 .main:focus { outline: none; }
 .page-loading { padding: 32px; }
 
@@ -190,7 +190,19 @@ details[open] > summary { margin-bottom: 8px; }
 .stat[data-tone="warn"] .l::before { background: var(--warn); }
 .stat[data-tone="bad"] .l::before { background: var(--bad); }
 .stat[data-tone="info"] .l::before { background: var(--accent); }
-.readouts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(160px, 100%), 1fr)); overflow: hidden; border-block: 1px solid var(--line); margin-bottom: 28px; }
+.readouts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); overflow: hidden; border-block: 1px solid var(--line); margin-bottom: 28px; }
+/* Even rows, never a lone figure on the last line: six figures go 6, 3 or 2 across; four or eight go 4 or 2. */
+.readouts:has(> :nth-child(6):last-child) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.readouts:is(:has(> :nth-child(4):last-child), :has(> :nth-child(8):last-child)) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@container shell-main (min-width: 600px) {
+  .readouts:is(:has(> :nth-child(4):last-child), :has(> :nth-child(8):last-child)) { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@container shell-main (min-width: 880px) {
+  .readouts:has(> :nth-child(6):last-child) { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+}
+@container shell-main (max-width: 479px) {
+  .readouts:has(> :nth-child(6):last-child) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 .readouts > .stat { background: none; border: 0; border-radius: 0; box-shadow: -1px 0 0 var(--line), 0 -1px 0 var(--line); padding: 16px 20px 18px; }
 
 /* ---- Buttons ---- */

@@ -5,6 +5,7 @@ export interface FieldError {
 
 /** What the person sees when the server sent no message of its own (a proxy page, no answer at all). */
 function fallbackMessage(status: number, code: string): string {
+  if (code === "offline") return "You are offline.";
   if (status === 0) return "Cannot reach the console's server.";
   if (status === 502 || status === 503 || status === 504) return "The server is not answering right now.";
   if (status >= 500) return "The server ran into a problem.";
@@ -58,6 +59,8 @@ export interface ApiClientOptions {
   onForbidden?: (error: ApiError) => void;
   /** Reads the CSRF cookie when no token was set explicitly. */
   cookieSource?: () => string;
+  /** Whether the browser thinks it is online; a failed call while offline says so instead of blaming the server. */
+  onlineSource?: () => boolean;
 }
 
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
@@ -75,6 +78,7 @@ export class ApiClient {
   private readonly onUnauthorized: () => void;
   private readonly onForbidden: (error: ApiError) => void;
   private readonly cookieSource: () => string;
+  private readonly onlineSource: () => boolean;
   private csrfToken: string | null = null;
 
   constructor(options: ApiClientOptions = {}) {
@@ -83,6 +87,7 @@ export class ApiClient {
     this.onUnauthorized = options.onUnauthorized ?? (() => undefined);
     this.onForbidden = options.onForbidden ?? (() => undefined);
     this.cookieSource = options.cookieSource ?? (() => (typeof document === "undefined" ? "" : document.cookie));
+    this.onlineSource = options.onlineSource ?? (() => typeof navigator === "undefined" || navigator.onLine !== false);
   }
 
   setCsrfToken(token: string | null): void {
@@ -134,7 +139,7 @@ export class ApiClient {
       });
     } catch (cause) {
       if (cause instanceof DOMException && cause.name === "AbortError") throw cause;
-      throw new ApiError(0, "network_error", null);
+      throw new ApiError(0, this.onlineSource() ? "network_error" : "offline", null);
     }
 
     if (response.status === 401 && !options.skipAuthRedirect) {

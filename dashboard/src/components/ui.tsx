@@ -142,6 +142,7 @@ export function Empty({ children, action }: { children: ReactNode; action?: Reac
 
 /** What to do next for a failed call, in one line, or null when the message says enough. */
 export function nextStep(error: ApiError): string | null {
+  if (error.code === "offline") return "Nothing was sent. Reconnect, then try again.";
   if (error.status === 0) return "Check your connection and that the console's server is running, then try again.";
   if (error.status === 502 || error.status === 503 || error.status === 504) return "The admin API may be restarting. Wait a moment and try again.";
   if (error.status >= 500) return "Try again in a moment. If it keeps happening, look up the request id below in the server logs.";
