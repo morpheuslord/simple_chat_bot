@@ -16,7 +16,7 @@ knowledge, hallucinate, and cost money per seat. We want a self-hosted platform
 where anyone can spin up a chatbot that answers **only** from a knowledge base
 they load, using the cheapest available models from any provider.
 
-The first deployment is personal: the owner runs it on their homelab and
+The first deployment is personal: the owner runs it on their own server and
 embeds a bot in their employer's public website. The bot is a **technical
 salesperson**: it explains the product, how it works, and how it keeps
 customers secure, using text and images from the knowledge base, and nudges
@@ -62,7 +62,7 @@ scored, and bannable from a private dashboard).
   the generic Chat Completions API where a native one exists.
 - Private management dashboard, optionally exposable.
 - Deployable by pulling prebuilt images from GitHub Container Registry (GHCR)
-  with a compose file usable directly by Komodo. No building on the homelab.
+  with a compose file usable directly by any compose tool. No building on the host.
 
 ### Non-goals (v1)
 - Hosting the platform as a multi-customer SaaS (one owner per installation;
@@ -97,8 +97,8 @@ scored, and bannable from a private dashboard).
 
 - Host site: static Vercel, no server code. It adds only a `<script src>`
   loader tag (an `<iframe>`-only fallback is also supported).
-- Runs on the owner's homelab via Komodo; images from GHCR; multi-arch
-  (`linux/amd64`, `linux/arm64`) **[call]** since homelab hardware varies.
+- Runs on the owner's own Docker host; images from GHCR; multi-arch
+  (`linux/amd64`, `linux/arm64`) **[call]** since self-hosted hardware varies.
   CPU only, no GPU assumed.
 - Public ingress only through a named Cloudflare Tunnel on the owner's domain.
 - Python ≥ 3.12; Pydantic for all data models and settings
@@ -169,7 +169,7 @@ example uses.
                    Cloudflare (Turnstile, optional WAF rules)
                             │  named tunnel: chat.<domain> only
                             ▼
- ┌──────────────────────── homelab (compose stack) ────────────────────────┐
+ ┌──────────────────────── your host (compose stack) ──────────────────────┐
  │  cloudflared ──▶ api-public :8080   (loader, embed page, widget assets, │
  │                     │                session, chat, signed media)        │
  │                     ├──▶ Redis      (sessions, challenges, counters,     │
@@ -697,13 +697,13 @@ Redis (all with TTLs except where noted):
   create a GitHub Release with notes and the compose file attached.
 - `edge` tag from `main` **[call]** for testing before a release.
 
-### 15.3 Compose stack (for Komodo)
+### 15.3 Compose stack
 `deploy/compose.yaml` + `deploy/.env.example`, services: `migrate` (one-shot),
 `api-public`, `api-admin`, `worker`, `dashboard`, `postgres` (pgvector image,
 named volume), `redis`, `cloudflared` (token-based named tunnel), and a shared
 `media` volume. Only `dashboard` publishes a host port (per `DASHBOARD_BIND`).
-Komodo points at this compose file and pulls images; no source checkout or
-build on the homelab.
+A compose tool points at this compose file and pulls images; no source
+checkout or build on the host.
 
 ### 15.4 Tunnel
 Named tunnel on the owner's domain; ingress maps `chat.<domain>` →

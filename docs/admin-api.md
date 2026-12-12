@@ -33,7 +33,7 @@ server logs a warning once. Every login and `/auth/me` response has
 | Cookie (secure / plain-http name) | Flags | Purpose |
 |---|---|---|
 | `__Host-scb_pending` / `scb_pending` | HttpOnly, SameSite=Strict, 5 min | after password step, before TOTP |
-| `__Host-scb_session` / `scb_session` | HttpOnly, SameSite=Strict, 12 h absolute | the signed-in session |
+| `__Host-scb_session` / `scb_session` | HttpOnly, SameSite=Strict, 12 h absolute, 30 min idle | the signed-in session |
 | `__Host-scb_csrf` / `scb_csrf` | SameSite=Strict, readable by JS | CSRF token (also returned in JSON) |
 
 The CSRF token is also in the JSON of `POST /auth/login`, `POST /auth/totp/verify` and
@@ -163,8 +163,13 @@ are audited (`admin.auth.totp_failed`, `admin.auth.totp_locked`). Success sets t
 cookie, rotates the CSRF cookie, clears pending:
 
 ```ts
-type SessionResponse = { admin: Admin; csrf_token: string; insecure_transport: boolean };
+type SessionResponse = { admin: Admin; csrf_token: string; insecure_transport: boolean;
+                         recovery_codes_left: number };   // 0 when none were made
 ```
+
+The `code` field also takes a two-factor recovery code (such as `k7m2-9xqp`) in place of
+the 6-digit code. Each recovery code works once. Using one is audited as
+`admin.auth.recovery_code_used` with the number left.
 
 ### `POST /auth/totp/setup`
 Needs the pending cookie of an admin with no TOTP yet (else `409`; `429` while the
@@ -210,6 +215,31 @@ Body `{ code }`: a current code. Turns the caller's two-factor off. `409` when i
 set up; `403 totp_required` when it is required for the caller (checked before the
 code); `401 invalid_code` for a wrong or reused code. Ends the caller's other sessions.
 Audited as `admin.auth.totp_disabled` (refusals `admin.auth.totp_disable_refused`).
+
+### `POST /auth/totp/recovery-codes` -> `{ codes: string[] }`
+Body `{ code }`: a current 6-digit code. Makes 10 new recovery codes and returns them
+once. The old set stops working at once. `409` when two-factor is not set up, `401
+invalid_code` for a wrong code. Audited as `admin.auth.recovery_codes_new`.
+
+### Sessions
+
+Any signed-in user, own sessions only.
+
+```ts
+type AdminSession = { id: UUID; current: boolean;
+                      device: string;            // "Firefox on Linux", "Unknown browser"
+                      ip: string | null; user_agent: string | null;
+                      route: "console" | "local";
+                      created_at: string; last_seen_at: string; expires_at: string };
+```
+
+- `GET /auth/sessions` -> `{ items: AdminSession[]; idle_timeout_s: number;
+  absolute_timeout_s: number }`. A session ends after `idle_timeout_s` (30 min) without
+  a request, or `absolute_timeout_s` (12 h) after sign-in.
+- `DELETE /auth/sessions/{id}` -> `204`. Revoking the current session signs you out and
+  clears the cookies. Audited as `admin.auth.session_revoked`.
+- `POST /auth/sessions/revoke-others` -> `{ revoked: number }`. Ends every other session
+  of the caller. Audited as `admin.auth.sessions_revoked`.
 
 ## 3. Bots
 
@@ -435,6 +465,32 @@ type Settings = {
 - `auto_price_updates` (boolean, default `true`) in `Settings`/`PATCH /settings` turns the worker's daily
   genai-prices refresh on or off (off for installs without internet)
 - `POST /settings/signing-keys/rotate` -> `{ rotated_at: string }`
+
+### Remote access
+
+The [remote console](getting-started/remote-console.md): the dashboard on its own domain
+through its own Cloudflare tunnel.
+
+```ts
+type RemoteAccess = {
+  enabled: boolean; console_domain: string | null; chat_domain: string;
+  token_set: boolean;                         // the tunnel token is write-only
+  access_team_domain: string | null; access_aud: string | null;
+  access_from_environment: boolean;           // CF_ACCESS_* set in the environment win
+  connector: { state: "not_deployed" | "stopped" | "starting" | "connected" | "error";
+               connections: number; detail: string | null; updated_at: string | null };
+  checks: { id: "connector" | "domain" | "access" | "cookies";
+            state: "ok" | "warn" | "fail" | "unknown"; title: string; detail: string }[];
+  checked_at: string | null;
+};
+```
+
+- `GET /system/remote-access` (`settings: view`) -> `RemoteAccess`
+- `PUT /system/remote-access` (owner only) body `{ enabled; console_domain;
+  tunnel_token?; access_team_domain; access_aud }` -> `RemoteAccess`. `tunnel_token` is
+  stored sealed: `null` or absent keeps the stored one, `""` clears it.
+- `POST /system/remote-access/check` (`settings: view`) -> `RemoteAccess` with fresh
+  checks.
 
 ## 9. Users and access
 

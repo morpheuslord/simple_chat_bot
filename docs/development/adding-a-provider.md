@@ -27,6 +27,6 @@ flowchart TD
 - [ ] No secrets in logs, errors or API responses
 - [ ] Provider test button works with a tiny call
 - [ ] Credentials remain write-only in the admin API
-- [ ] `egress` network is enough for the provider's host
+- [ ] Outbound HTTPS to the provider's host is all it needs (no extra ports or services in `compose.yaml`)
 - [ ] A refused (always-thinking) model is rejected when a bot is saved, and gives the `unavailable` reply if it ever reaches the pipeline
 - [ ] Docs updated
