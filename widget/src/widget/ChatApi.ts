@@ -14,6 +14,7 @@ export class ChatApi {
   constructor(
     private readonly baseUrl: string = "",
     private readonly fetchFn: typeof fetch = (...args) => fetch(...args),
+    private readonly now: () => number = () => Date.now(),
   ) {}
 
   challenge(ticket: string): Promise<ChallengeResponse> {
@@ -96,14 +97,29 @@ export class ChatApi {
     } catch {
       data = null;
     }
-    if (!response.ok) throw ChatApi.toError(response, data);
+    if (!response.ok) throw this.toError(response, data);
     if (typeof data !== "object" || data === null) throw new ApiError("unavailable", response.status);
     const parsed = parse(data);
     if (parsed === null) throw new ApiError("unavailable", response.status);
     return parsed;
   }
 
-  private static toError(response: Response, data: unknown): ApiError {
+  // Retry-After is either whole seconds or an HTTP date; anything else is ignored.
+  private retryAfter(value: string | null): number | null {
+    const raw = value?.trim() ?? "";
+    if (raw === "") return null;
+    if (/^\d+$/.test(raw)) {
+      const seconds = Number.parseInt(raw, 10);
+      return Number.isSafeInteger(seconds) ? seconds : null;
+    }
+    // Only the IMF-fixdate form, e.g. "Wed, 21 Oct 2026 07:28:00 GMT".
+    if (!/^[A-Za-z]{3}, \d{2} [A-Za-z]{3} \d{4} \d{2}:\d{2}:\d{2} GMT$/.test(raw)) return null;
+    const at = Date.parse(raw);
+    if (!Number.isFinite(at)) return null;
+    return Math.max(0, Math.ceil((at - this.now()) / 1000));
+  }
+
+  private toError(response: Response, data: unknown): ApiError {
     const raw = (data as { error?: unknown } | null)?.error;
     let code: ErrorCode = ERROR_CODES.find((c) => c === raw) ?? "unavailable";
     if (typeof raw !== "string" || !ERROR_CODES.includes(raw as ErrorCode)) {
@@ -112,8 +128,6 @@ export class ChatApi {
       else if (response.status === 403) code = "blocked";
       else if (response.status === 400) code = "bad_request";
     }
-    const header = Number.parseInt(response.headers.get("Retry-After") ?? "", 10);
-    const retry = Number.isFinite(header) && header >= 0 ? header : null;
-    return new ApiError(code, response.status, retry);
+    return new ApiError(code, response.status, this.retryAfter(response.headers.get("Retry-After")));
   }
 }

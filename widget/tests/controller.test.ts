@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { inTime } from "../src/widget/ChatController";
+import { TurnstileError, TurnstileGate } from "../src/widget/TurnstileGate";
 import { FakeNetwork, FakeServer, type Harness, buildHarness, installTurnstile, jsonResponse, settle } from "./support";
 
 const reply = (text: string, extra: Record<string, unknown> = {}) =>
@@ -825,6 +826,120 @@ describe("graceful states", () => {
     expect(h.texts().at(-1)).toBe(
       "You are sending messages faster than this chat allows. You can send again in 45 seconds.",
     );
+  });
+
+  it("provider failure inside a reply: shown as a notice, not an answer, and Try again resends", async () => {
+    const h = buildHarness();
+    await settle();
+    h.server.queueChat(() =>
+      jsonResponse({ reply: "Our assistant is resting.", label: "unavailable", images: [], messages_left: 8, notice: null }),
+    );
+    await h.send("opening hours?");
+    expect(notices(h)).toHaveLength(1);
+    expect(notices(h)[0]?.textContent).toContain("Our assistant is resting.");
+    expect(h.host.querySelectorAll(".scb-bot:not(.scb-notice):not(.scb-typing)")).toHaveLength(1);
+    expect(h.session.loadTranscript().map((e) => e.role)).toEqual(["user"]);
+    expect(action(h)?.textContent).toBe("Try again");
+    action(h)?.click();
+    await settle();
+    const chats = h.server.calls.filter((c) => c.path === "/v1/chat");
+    expect(chats.map((c) => c.body.message)).toEqual(["opening hours?", "opening hours?"]);
+    expect(userTurns(h, "opening hours?")).toBe(1);
+    expect(notices(h)).toHaveLength(0);
+    expect(h.texts().at(-1)).toBe("Sure.");
+  });
+
+  it("provider failure with an empty reply falls back to the widget's own line", async () => {
+    const h = buildHarness();
+    await settle();
+    h.server.queueChat(() => jsonResponse({ reply: " ", label: "unavailable", images: [], messages_left: 8 }));
+    await h.send("hi");
+    expect(notices(h)[0]?.textContent).toMatch(/unavailable right now\. Your message was not lost\./);
+  });
+
+  it("session expired twice: offers Try again, which renews and sends the same message", async () => {
+    const h = buildHarness();
+    await settle();
+    h.server.queueChat(() => err("reverify", 401), () => err("reverify", 401));
+    await h.send("x");
+    expect(notices(h)).toHaveLength(1);
+    expect(notices(h)[0]?.textContent).toMatch(/expired and could not be renewed/i);
+    action(h)?.click();
+    await settle();
+    expect(h.server.count("/v1/session/challenge")).toBe(3);
+    expect(h.server.calls.at(-1)?.body).toEqual({ message: "x" });
+    expect(userTurns(h, "x")).toBe(1);
+    expect(h.texts().at(-1)).toBe("Sure.");
+  });
+
+  it("rate limited: once the wait is over, Send again resends the refused message", async () => {
+    const h = buildHarness();
+    await settle();
+    h.server.queueChat(() => err("slow_down", 429, { "Retry-After": "12" }));
+    await h.send("menu?");
+    expect(h.delays).toContain(12_000);
+    expect(notices(h)).toHaveLength(0);
+    h.fire(12_000);
+    expect(notices(h)[0]?.textContent).toContain("You can send messages again.");
+    expect(action(h)?.textContent).toBe("Send again");
+    action(h)?.click();
+    await settle();
+    expect(h.server.calls.filter((c) => c.path === "/v1/chat").map((c) => c.body.message)).toEqual(["menu?", "menu?"]);
+    expect(userTurns(h, "menu?")).toBe(1);
+    expect(h.texts().at(-1)).toBe("Sure.");
+  });
+
+  it("rate limited by an HTTP date: counts down from the date", async () => {
+    const h = buildHarness();
+    await settle();
+    const at = new Date(Date.now() + 61_000).toUTCString();
+    h.server.queueChat(() => err("slow_down", 429, { "Retry-After": at }));
+    await h.send("a");
+    expect(h.texts().at(-1)).toMatch(/You can send again in (60|61) seconds\./);
+  });
+
+  it("Turnstile script blocked: explains it and Try again runs the check again", async () => {
+    const solve = vi.spyOn(TurnstileGate.prototype, "solve");
+    solve.mockRejectedValueOnce(new TurnstileError("unavailable"));
+    const h = buildHarness();
+    await settle();
+    expect(notices(h)[0]?.textContent).toMatch(/human check could not load/i);
+    solve.mockRestore();
+    action(h)?.click();
+    await settle();
+    expect(h.session.current()).not.toBeNull();
+    expect(notices(h)).toHaveLength(0);
+  });
+
+  it("unknown error: generic message, the message is kept and Try again resends it", async () => {
+    const h = buildHarness();
+    await settle();
+    const seq = vi.spyOn(h.session, "nextSeq").mockImplementationOnce(() => {
+      throw new Error("boom");
+    });
+    await h.send("still here?");
+    expect(notices(h)[0]?.querySelector(".scb-notice-text")?.textContent).toBe(
+      "Something went wrong on our side. Your message was not lost.",
+    );
+    expect(notices(h)[0]?.textContent).not.toMatch(/human/i);
+    seq.mockRestore();
+    action(h)?.click();
+    await settle();
+    expect(h.server.calls.filter((c) => c.path === "/v1/chat").map((c) => c.body.message)).toEqual(["still here?"]);
+    expect(userTurns(h, "still here?")).toBe(1);
+    expect(h.texts().at(-1)).toBe("Sure.");
+  });
+
+  it("states are announced: the log is polite-live and the slow line is a status", async () => {
+    const h = buildHarness();
+    await settle();
+    expect(h.host.querySelector(".scb-log")?.getAttribute("aria-live")).toBe("polite");
+    h.server.queueChat(() => new Promise<Response>(() => undefined));
+    void h.send("q");
+    await settle();
+    h.fire(8000);
+    expect(h.host.querySelector(".scb-slow")?.getAttribute("role")).toBe("status");
+    expect(h.host.querySelector(".scb-log .scb-slow")).not.toBeNull();
   });
 
   it("blocked for a while: says when to come back", async () => {
