@@ -2,7 +2,7 @@ import type { ChatApi } from "./ChatApi";
 import type { ChatPanel, NoticeAction, NoticeTone, PanelEvents } from "./ChatPanel";
 import type { HostBridge } from "./HostBridge";
 import type { SessionManager } from "./SessionManager";
-import type { TurnstileGate } from "./TurnstileGate";
+import { type TurnstileGate, TurnstileError } from "./TurnstileGate";
 import {
   ApiError,
   type ChatResponse,
@@ -52,9 +52,11 @@ const MESSAGES = {
   blocked: "This chat is not available to you right now.",
   blockedUntil: (seconds: number) => `This chat is not available to you right now. You can try again ${inTime(seconds)}.`,
   unavailable: "The assistant is unavailable right now. Your message was not lost.",
+  unknown: "Something went wrong on our side. Your message was not lost.",
   badRequest: "That message could not be sent. Please rephrase it and try again.",
-  expired: "Your session expired. Please send your message again.",
-  verifyFailed: "We could not confirm you are human.",
+  expired: "Your session expired and could not be renewed. Your message was not lost.",
+  verifyFailed: "We could not confirm you are human. A privacy setting or content blocker may have stopped the check.",
+  verifyUnavailable: "The human check could not load. A content blocker or a weak connection may have stopped it.",
   reload: "This chat session has expired. Please reload the page.",
   verifying: "Checking that you are human…",
   reconnecting: "Reconnecting…",
@@ -63,8 +65,10 @@ const MESSAGES = {
   unreachable: (seconds: number) => `We could not reach the assistant. Trying again ${inTime(seconds)}.`,
   offlineIdle: "You are offline. The chat will connect when the connection is back.",
   tooFast: (seconds: number) => `You are sending messages faster than this chat allows. You can send again ${inTime(seconds)}.`,
+  sendAgainReady: "You can send messages again.",
   tryAgain: "Try again",
   tryNow: "Try now",
+  sendAgain: "Send again",
 };
 
 // The chat logic: verification, sending, retries and error handling.
@@ -77,10 +81,17 @@ const MESSAGES = {
 // instead of a loop.
 //
 // When something goes wrong the visitor is told what happened and what comes
-// next: a slow answer gets a calm line, a message that cannot reach the
-// server waits and is sent again on its own (or with "Try now"), a failed
-// answer or human check offers "Try again", and a rate limit says when the
-// next message can go.
+// next, and the message they sent always stays in the conversation:
+// - a slow answer gets a calm line after about 8 seconds;
+// - a message that cannot reach the server (or is sent offline) waits and
+//   goes out again on its own, when the browser is back online or after a
+//   growing wait, or at once with "Try now";
+// - a failed answer (an error, or a reply labelled "unavailable"), a failed
+//   human check, a session that could not be renewed and any unexpected
+//   error offer "Try again" with the same message;
+// - an expired session is renewed quietly once before anything is said;
+// - a rate limit says when the next message can go (Retry-After if given)
+//   and offers "Send again" once the wait is over.
 export class ChatController {
   private panel: ChatPanel | null = null;
   private transcript: TranscriptEntry[] = [];
@@ -217,7 +228,8 @@ export class ChatController {
       if (!this.net.online()) throw new ApiError("unavailable", 0);
       const reply = await this.deliver(text);
       this.retries = 0;
-      this.showReply(reply);
+      if (reply.label === "unavailable") this.providerDown(reply, text);
+      else this.showReply(reply);
     } catch (error) {
       this.report(error, text);
     } finally {
@@ -267,6 +279,15 @@ export class ChatController {
     this.view.setWarning(reply.notice === "warning" ? MESSAGES.warning : null);
     this.record({ role: "bot", text: reply.reply, images });
     this.view.addMessage("bot", reply.reply, images);
+  }
+
+  // The server answered, but the model behind it could not: its reply is the
+  // bot's own "unavailable" line. It is shown as a notice, not as an answer,
+  // so the visitor can send the same message again.
+  private providerDown(reply: ChatResponse, text: string): void {
+    this.view.setWarning(reply.notice === "warning" ? MESSAGES.warning : null);
+    const said = reply.reply.trim() === "" ? MESSAGES.unavailable : reply.reply;
+    this.showNotice(said, "info", { label: MESSAGES.tryAgain, run: () => this.retry(text) });
   }
 
   private record(entry: TranscriptEntry): void {
@@ -351,14 +372,20 @@ export class ChatController {
   private report(error: unknown, text: string | null): void {
     // The page is reloading; anything said now would only flash by.
     if (this.reconnecting) return;
+    const again: NoticeAction = { label: MESSAGES.tryAgain, run: () => this.retry(text) };
+    if (error instanceof TurnstileError) {
+      // The human check could not finish: offer the same message again.
+      const say = error.reason === "unavailable" ? MESSAGES.verifyUnavailable : MESSAGES.verifyFailed;
+      this.showNotice(say, "info", again);
+      return;
+    }
     if (!(error instanceof ApiError)) {
-      // Turnstile could not finish: offer the same message again.
-      this.showNotice(MESSAGES.verifyFailed, "info", { label: MESSAGES.tryAgain, run: () => this.retry(text) });
+      this.showNotice(MESSAGES.unknown, "info", again);
       return;
     }
     switch (error.code) {
       case "slow_down":
-        this.startCooldown(error.retryAfter);
+        this.startCooldown(error.retryAfter, text);
         break;
       case "blocked":
         this.view.addMessage("system", error.retryAfter ? MESSAGES.blockedUntil(error.retryAfter) : MESSAGES.blocked);
@@ -368,12 +395,16 @@ export class ChatController {
         this.view.addMessage("system", MESSAGES.badRequest);
         break;
       case "reverify":
-        this.view.addMessage("system", MESSAGES.expired);
+        // Already renewed once for this message; the next try starts afresh.
+        this.showNotice(MESSAGES.expired, "info", again);
         break;
-      default:
+      case "unavailable":
         if (error.detail) this.view.addMessage("system", error.detail);
         else if (error.status === 0) this.waitForConnection(text);
-        else this.showNotice(MESSAGES.unavailable, "info", { label: MESSAGES.tryAgain, run: () => this.retry(text) });
+        else this.showNotice(MESSAGES.unavailable, "info", again);
+        break;
+      default:
+        this.showNotice(MESSAGES.unknown, "info", again);
     }
   }
 
@@ -438,14 +469,21 @@ export class ChatController {
     this.notice = null;
   }
 
-  private startCooldown(retryAfter: number | null): void {
+  // Sending waits out the server's Retry-After (or a default). The message
+  // that was refused stays in the conversation; once the wait is over it can
+  // go out again with "Send again".
+  private startCooldown(retryAfter: number | null, text: string | null): void {
     const wait = Math.min(Math.max(retryAfter ?? DEFAULT_WAIT_S, 1), MAX_WAIT_S);
+    this.dropNotice();
     this.view.addMessage("system", MESSAGES.tooFast(wait));
     this.cooldown = true;
     this.refreshBusy();
     this.timers.set(() => {
       this.cooldown = false;
       this.refreshBusy();
+      if (text !== null && !this.sending && this.queued === null) {
+        this.showNotice(MESSAGES.sendAgainReady, "info", { label: MESSAGES.sendAgain, run: () => this.retry(text) });
+      }
     }, wait * 1000);
   }
 }
