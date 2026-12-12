@@ -66,6 +66,8 @@ class SessionOut(ApiModel):
     csrf_token: str
     insecure_transport: bool
     recovery_codes_left: int = 0  # unused two-factor recovery codes; 0 when none issued
+    # Only right after two-factor is set up: the first recovery codes, shown this once.
+    recovery_codes: list[str] | None = None
 
 
 class AdminSessionOut(ApiModel):
