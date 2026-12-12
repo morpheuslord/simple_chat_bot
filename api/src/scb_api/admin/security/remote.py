@@ -167,6 +167,7 @@ class RemoteAccessMiddleware(BaseHTTPMiddleware):
         console = self._client_ip.route_of(request) == "console" or view.is_console_host(
             request.url.hostname
         )
+        request.state.console_route = console
         if console and not view.enabled:
             return self._deny(request)
         if view.access_enabled and (console or view.access_from_environment):
