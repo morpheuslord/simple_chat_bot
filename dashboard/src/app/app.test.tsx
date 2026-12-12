@@ -64,6 +64,14 @@ describe("App auth flow", () => {
     };
     renderWithApi(<App />, route, "/admins");
     expect(await screen.findByRole("button", { name: "Continue" })).toBeInTheDocument();
+    // The sign-in page explains why it is back instead of looking like a fresh visit.
+    expect(screen.getByText("Your session ended.")).toBeInTheDocument();
+  });
+
+  it("says nothing about an ended session on a first visit", async () => {
+    renderWithApi(<App />, (_m, p) => (p === "/auth/me" ? unauth : undefined));
+    expect(await screen.findByRole("button", { name: "Continue" })).toBeInTheDocument();
+    expect(screen.queryByText("Your session ended.")).not.toBeInTheDocument();
   });
 });
 

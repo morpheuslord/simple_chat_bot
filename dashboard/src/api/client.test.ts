@@ -110,6 +110,47 @@ describe("ApiClient", () => {
     await expect(client.get("/x")).rejects.toMatchObject({ status: 0, code: "network_error" });
   });
 
+  it("says it is offline when the browser has no connection", async () => {
+    const fetchImpl = vi.fn(async () => {
+      throw new TypeError("failed");
+    });
+    const client = new ApiClient({ fetchImpl: fetchImpl as unknown as typeof fetch, cookieSource: () => "", onlineSource: () => false });
+    await expect(client.get("/x")).rejects.toMatchObject({ status: 0, code: "offline", message: "You are offline." });
+  });
+
+  it("passes an aborted request through as an abort, not a network failure", async () => {
+    const fetchImpl = vi.fn(async () => {
+      throw new DOMException("stopped", "AbortError");
+    });
+    const client = new ApiClient({ fetchImpl: fetchImpl as unknown as typeof fetch, cookieSource: () => "" });
+    await expect(client.get("/x")).rejects.toMatchObject({ name: "AbortError" });
+  });
+
+  it("explains a 5xx proxy page in plain words and keeps the request id header", async () => {
+    const cases: [number, string][] = [
+      [502, "The server is not answering right now."],
+      [503, "The server is not answering right now."],
+      [504, "The server is not answering right now."],
+      [500, "The server ran into a problem."],
+    ];
+    for (const [status, message] of cases) {
+      const { client, onUnauthorized } = setup(new Response("<html>bad gateway</html>", { status, headers: { "X-Request-ID": "req-9" } }));
+      await expect(client.get("/x")).rejects.toMatchObject({ status, code: `http_${status}`, message, requestId: "req-9" });
+      expect(onUnauthorized).not.toHaveBeenCalled();
+    }
+  });
+
+  it("forgets the CSRF token when the session ends", async () => {
+    let status = 401;
+    const { client, fetchImpl, onUnauthorized } = setup(() => (status === 401 ? jsonResponse(401, { error: "unauthenticated" }) : jsonResponse(200, {})));
+    client.setCsrfToken("old");
+    await expect(client.post("/x")).rejects.toBeInstanceOf(ApiError);
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+    status = 200;
+    await client.post("/x");
+    expect((lastInit(fetchImpl).headers as Record<string, string>)["X-CSRF-Token"]).toBeUndefined();
+  });
+
   it("returns undefined for 204 and empty bodies", async () => {
     const { client } = setup(() => new Response(null, { status: 204 }));
     await expect(client.delete("/x")).resolves.toBeUndefined();
