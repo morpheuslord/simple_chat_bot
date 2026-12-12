@@ -115,12 +115,19 @@ class AuthRoutes(RouteGroup):
     def _set_csrf(self, response: Response, request: Request, token: str, max_age: int) -> None:
         self._cookies.set(response, request, "csrf", token, max_age)
 
-    async def _session_out(self, request: Request, admin: AdminRecord, token: str) -> SessionOut:
+    async def _session_out(
+        self,
+        request: Request,
+        admin: AdminRecord,
+        token: str,
+        recovery_codes: list[str] | None = None,
+    ) -> SessionOut:
         return SessionOut(
             admin=await self._auth.describe(admin),
             csrf_token=self._sessions.csrf_for(token, "session"),
             insecure_transport=self._cookies.insecure_transport(request),
             recovery_codes_left=await self._auth.recovery_codes_left(admin),
+            recovery_codes=recovery_codes,
         )
 
     async def _start_session(
@@ -130,7 +137,9 @@ class AuthRoutes(RouteGroup):
         ttl = self._config.session_ttl_s
         self._cookies.set(response, request, "session", login.session_token, ttl)
         self._cookies.clear(response, request, "pending")
-        out = await self._session_out(request, login.admin, login.session_token)
+        out = await self._session_out(
+            request, login.admin, login.session_token, login.recovery_codes
+        )
         self._set_csrf(response, request, out.csrf_token, ttl)
         return out
 
@@ -176,6 +185,13 @@ class AuthRoutes(RouteGroup):
         )
         if login.enrolled_now:
             await self._audit.record(request, "auth.totp_enrolled", admin=login.admin)
+        if login.recovery_codes:
+            await self._audit.record(
+                request,
+                "auth.recovery_codes_new",
+                admin=login.admin,
+                count=len(login.recovery_codes),
+            )
         if login.used_recovery_code:
             left = await self._auth.recovery_codes_left(login.admin)
             await self._audit.record(
@@ -236,11 +252,15 @@ class AuthRoutes(RouteGroup):
 
     async def enrol_confirm(self, body: TotpCodeRequest, request: Request) -> SessionOut:
         _, token = request.state.csrf_source
-        admin = await self._audited_code_step(
+        done = await self._audited_code_step(
             request, self._auth.confirm_enrolment(request.state.admin, token, body.code)
         )
         await self._audit.record(request, "auth.totp_enrolled")
-        return await self._session_out(request, admin, token)
+        if done.recovery_codes:
+            await self._audit.record(
+                request, "auth.recovery_codes_new", count=len(done.recovery_codes)
+            )
+        return await self._session_out(request, done.admin, token, done.recovery_codes)
 
     async def totp_disable(self, body: TotpCodeRequest, request: Request) -> SessionOut:
         _, token = request.state.csrf_source
