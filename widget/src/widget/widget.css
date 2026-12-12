@@ -38,8 +38,10 @@ body {
   --scb-bot: #f3f4f8;
   --scb-user: #1c2030;
   --scb-user-text: #fff;
-  /* The footnote dot on the Margin mark. Not a theme colour, so it stays. */
-  --scb-marker: #ffe27a;
+  --scb-focus: #3341d6;
+  /* The Margin mark's footnote dot in the header and on the launcher. */
+  --scb-head-mark: #3341d6;
+  --scb-launcher-dot: #ffe27a;
   --scb-shadow: 28 32 48;
   --scb-ease: cubic-bezier(0.16, 1, 0.3, 1);
   --scb-font: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", Roboto,
@@ -120,13 +122,20 @@ body {
   fill: currentColor;
 }
 
-.scb-i-cut {
-  fill: var(--scb-accent);
+/*
+ * The Margin solid mark (Brand.ts). Each place that shows it sets the ink of
+ * the bubble, the colour of the footnote dot and the ring around the dot,
+ * which takes the background colour so the dot always stands apart.
+ */
+.scb-mark-bubble {
+  fill: var(--scb-mark-ink, currentColor);
 }
 
-/* The footnote dot of the Margin mark. */
-.scb-i-mark {
-  fill: var(--scb-marker);
+.scb-mark-dot {
+  fill: var(--scb-mark-dot, var(--scb-accent));
+  stroke: var(--scb-mark-gap, transparent);
+  stroke-width: 5;
+  paint-order: stroke;
 }
 
 .scb-i-stroke {
@@ -217,6 +226,12 @@ body {
   transition:
     opacity 0.18s ease,
     transform 0.28s var(--scb-ease);
+}
+
+.scb-launcher {
+  --scb-mark-ink: var(--scb-on-accent);
+  --scb-mark-dot: var(--scb-launcher-dot);
+  --scb-mark-gap: var(--scb-accent);
 }
 
 .scb-launcher svg.scb-launcher-open {
@@ -355,10 +370,30 @@ body {
   color: var(--scb-on-accent);
 }
 
-/* Without a logo the avatar carries the Margin mark. */
+/* Without a logo the avatar is the Margin mark itself, on the panel. */
+.scb-avatar-brand {
+  --scb-mark-ink: var(--scb-text);
+  --scb-mark-dot: var(--scb-focus);
+  --scb-mark-gap: var(--scb-bg);
+  background: none;
+  border-radius: 0;
+}
+
 .scb-avatar-mark {
-  width: 100%;
-  height: 100%;
+  width: 88%;
+  height: 88%;
+}
+
+/* In a tinted header the mark takes the header's ink and dot colours. */
+.scb-header > .scb-avatar-brand {
+  --scb-mark-ink: var(--scb-head-text);
+  --scb-mark-dot: var(--scb-head-mark);
+  --scb-mark-gap: var(--scb-tint);
+}
+
+.scb-root[data-header="minimal"] .scb-header > .scb-avatar-brand {
+  --scb-mark-dot: var(--scb-focus);
+  --scb-mark-gap: var(--scb-bg);
 }
 
 .scb-avatar img {
