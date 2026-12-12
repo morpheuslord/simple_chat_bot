@@ -39,6 +39,7 @@ AREA_FREE = {
 READ_ONLY_POSTS = {
     ("POST", "/api/v1/cost/calculator"),
     ("POST", "/api/v1/bots/{bot_id}/retrieval-preview"),
+    ("POST", "/api/v1/system/remote-access/check"),
 }
 # First match wins, so the more specific paths come first.
 EXPECTED_AREAS = [
@@ -52,6 +53,7 @@ EXPECTED_AREAS = [
     (r"^/(providers|prices)(/|$)", "providers"),
     (r"^/cost(/|$)", "cost"),
     (r"^/settings(/|$)", "settings"),
+    (r"^/system/remote-access(/|$)", "settings"),
     (r"^/admins(/|$)", "users"),
 ]
 

@@ -18,7 +18,7 @@ import logging
 import math
 import os
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any, Protocol
 
@@ -127,6 +127,26 @@ class SqlRemoteAccessStore:
             access_team_domain=text("access_team_domain"),
             access_aud=text("access_aud"),
         )
+
+
+class MemoryRemoteAccessStore:
+    """Settings kept in memory: for tests and an app built without a database."""
+
+    def __init__(self, record: RemoteAccessRecord | None = None) -> None:
+        self.record = record or RemoteAccessRecord()
+
+    async def load(self) -> RemoteAccessRecord:
+        return replace(self.record)
+
+    async def save(self, record: RemoteAccessRecord) -> None:
+        self.record = replace(record)
+
+
+class NoConnectorStatus:
+    """No console-tunnel service reports anywhere: it shows as not deployed."""
+
+    async def read(self) -> ConnectorStatus | None:
+        return None
 
 
 class RedisConnectorStatus:
