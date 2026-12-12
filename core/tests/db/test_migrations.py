@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 EXPECTED_TABLES = {
     "admins",
+    "admin_recovery_codes",
     "admin_sessions",
     "providers",
     "model_prices",
