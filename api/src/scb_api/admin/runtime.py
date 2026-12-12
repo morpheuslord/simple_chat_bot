@@ -39,6 +39,7 @@ from .services.identity import (
     SqlSessionStore,
 )
 from .services.knowledge import SqlKnowledgeService
+from .services.remote_access import RedisConnectorStatus, SqlRemoteAccessStore
 from .services.lab import BanAdminFacade, SqlTestLabService
 from .services.playground import PipelinePlayground, PipelineRunExecutor, TestModeRunner
 from .services.providers import (
@@ -107,6 +108,7 @@ class AdminRuntime:
             cf_access_team_domain=s.cf_access_team_domain,
             cf_access_aud=s.cf_access_aud,
             trusted_proxies=s.admin_trusted_proxies,
+            chat_domain=s.chat_domain,
         )
 
     def services(self) -> AdminServices:
@@ -135,6 +137,8 @@ class AdminRuntime:
             directory=SqlAdminDirectory(db),
             sessions=SqlSessionStore(db),
             recovery_codes=SqlRecoveryCodeStore(db),
+            remote_access=SqlRemoteAccessStore(db),
+            connector_status=RedisConnectorStatus(self._redis),
             audit_sink=SqlAuditSink(db, AdminIpHasher(resolver)),
             bots=BotAdminService(repository, db, files, s.chat_domain, a.factory, a.cache),
             knowledge=knowledge,

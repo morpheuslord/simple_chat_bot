@@ -97,7 +97,7 @@ class AuthGuard:
         send `null` for same-origin posts under a strict referrer policy), so
         those fall through to the CSRF token check. An Origin that is present
         must name the host the request was sent to, port included, or be the
-        configured console domain on https.
+        configured console domain on https. On the console route it must be https.
         """
         site = request.headers.get("sec-fetch-site")
         if site is not None and site.lower() not in cls._ALLOWED_FETCH_SITES:
@@ -106,6 +106,9 @@ class AuthGuard:
         if origin is None or origin.strip().lower() == "null":
             return
         scheme, _, netloc = origin.strip().partition("://")
+        # The console is only ever reached over https, through the tunnel.
+        if getattr(request.state, "console_route", False) and scheme.lower() != "https":
+            raise CsrfFailed()
         default_port = cls._DEFAULT_PORTS.get(scheme.lower())
         claimed = cls._host_and_port(netloc, default_port)
         if default_port is None or claimed[0] is None:
