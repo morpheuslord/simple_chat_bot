@@ -8,15 +8,15 @@ from pathlib import Path
 import pytest
 from scb_core.clock import FrozenClock
 from scb_core.db import Database
-from scb_core.db.enums import BanKind, BanScope, RequestKind, UsageStage
-from scb_core.db.models import Ban, RequestRecord, StageUsage
+from scb_core.db.enums import AdminRole, BanKind, BanScope, RequestKind, UsageStage
+from scb_core.db.models import Admin, AdminSession, Ban, RequestRecord, StageUsage
 from scb_core.knowledge.topics import TopicSummarizer
 from scb_core.redis_store import RedisStore
 from scb_core.settings import AppSettings
 from scb_core.testing import BotFactory
 from scb_worker.cli import app
 from scb_worker.ingestion.media import MediaStore
-from scb_worker.maintenance import Heartbeat, RetentionCleaner
+from scb_worker.maintenance import Heartbeat, RetentionCleaner, SessionPurger
 from scb_worker.processing.errors import CorruptSourceError
 from sqlalchemy import select
 from typer.testing import CliRunner
@@ -86,6 +86,61 @@ class RetentionFixture:
 @pytest.fixture
 def retention(database: Database, clock: FrozenClock) -> RetentionFixture:
     return RetentionFixture(database, clock)
+
+
+class TestSessionPurge:
+    async def _sessions(self, database: Database, clock: FrozenClock) -> None:
+        """Session rows whose token hash names what should happen to them."""
+        now = clock.now()
+        rows = {
+            # name: (expires in, last seen ago)
+            "live": (timedelta(hours=1), timedelta(minutes=5)),
+            "expired": (timedelta(seconds=0), timedelta(minutes=1)),
+            "idle": (timedelta(hours=6), timedelta(minutes=31)),
+            "edge_idle": (timedelta(hours=6), timedelta(minutes=30)),
+        }
+        async with database.session() as session:
+            admin = Admin(email="purge@example.com", password_hash="x", role=AdminRole.OWNER)
+            session.add(admin)
+            await session.flush()
+            for name, (expires_in, seen_ago) in rows.items():
+                session.add(
+                    AdminSession(
+                        admin_id=admin.id,
+                        token_hash=name,
+                        expires_at=now + expires_in,
+                        created_at=now - timedelta(hours=1),
+                        last_seen_at=now - seen_ago,
+                    )
+                )
+            await session.commit()
+
+    async def _left(self, database: Database) -> set[str]:
+        async with database.session() as session:
+            return set(await session.scalars(select(AdminSession.token_hash)))
+
+    async def test_expired_and_idle_sessions_go(
+        self, database: Database, clock: FrozenClock
+    ) -> None:
+        await self._sessions(database, clock)
+        assert await SessionPurger(database, clock).run() == 2
+        assert await self._left(database) == {"live", "edge_idle"}
+        assert await SessionPurger(database, clock).run() == 0
+
+    async def test_idle_rule_can_be_switched_off(
+        self, database: Database, clock: FrozenClock
+    ) -> None:
+        await self._sessions(database, clock)
+        assert await SessionPurger(database, clock, idle_ttl_s=0).run() == 1
+        assert "idle" in await self._left(database)
+
+    async def test_retention_run_also_purges_sessions(
+        self, database: Database, clock: FrozenClock
+    ) -> None:
+        await self._sessions(database, clock)
+        clock.advance(timedelta(hours=2))
+        await RetentionCleaner(database, clock, 30).run()
+        assert await self._left(database) == set()
 
 
 class TestRetention:
