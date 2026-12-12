@@ -136,7 +136,7 @@ describe("Your account: two-factor", () => {
     const code = screen.getByLabelText("6-digit code");
     await user.type(code, "111111");
     await user.click(screen.getByRole("button", { name: "Turn on two-factor" }));
-    expect(await screen.findByText("That code is not valid.")).toBeInTheDocument();
+    expect(await screen.findByText("That code did not work.")).toBeInTheDocument();
     expect(code).toHaveValue("");
     await user.type(code, "65x4321");
     await user.click(screen.getByRole("button", { name: "Turn on two-factor" }));

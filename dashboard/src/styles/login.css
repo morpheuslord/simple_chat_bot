@@ -1,0 +1,4 @@
+/* Sign-in page additions: secondary actions span the panel like the primary one, so the
+   two choices after a recovery-code sign-in line up at every width, 375px included. */
+.login-panel button.ghost { width: 100%; min-height: 42px; }
+.login-panel .stack > .hint { margin: 0; }
