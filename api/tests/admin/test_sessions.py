@@ -10,8 +10,11 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
+from scb_api.admin import AdminAppFactory
+from scb_api.admin.ports import RemoteAccessRecord
 from scb_api.admin.security.devices import device_label
 from scb_api.admin.security.sessions import SessionManager
+from scb_api.admin.services.remote_access import MemoryRemoteAccessStore
 
 from .conftest import EMAIL, Harness
 
@@ -147,12 +150,24 @@ class TestList:
 
 
 class TestRoute:
-    async def test_console_route_is_recorded_from_a_trusted_proxy(
-        self, harness: Harness, browser: Browser
-    ) -> None:
-        await harness.add_admin()
-        tunnel = await browser(FIREFOX, **{"X-SCB-Route": "console"})
-        assert items((await tunnel.get("/auth/sessions")).json())[0]["route"] == "console"
+    async def test_console_route_is_recorded_from_a_trusted_proxy(self) -> None:
+        # The console route is refused while remote access is off, so turn it on.
+        h = Harness()
+        h.services.remote_access = MemoryRemoteAccessStore(
+            RemoteAccessRecord(
+                enabled=True, console_domain="console.example.com", tunnel_token_sealed=b"x"
+            )
+        )
+        h.app = AdminAppFactory(h.config, h.services).build()
+        await h.open()
+        try:
+            await h.add_admin()
+            assert h.client
+            h.client.headers.update({"User-Agent": FIREFOX, "X-SCB-Route": "console"})
+            await h.sign_in()
+            assert items((await h.get("/auth/sessions")).json())[0]["route"] == "console"
+        finally:
+            await h.close()
 
     async def test_claimed_route_from_anyone_else_is_ignored(self) -> None:
         h = await Harness(trusted_proxies=(ip_network("10.9.9.9/32"),)).open()
