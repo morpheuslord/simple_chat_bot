@@ -89,6 +89,11 @@ class MemoryEphemeral:
         self._data[key] = (str(n), item[1])
         return n
 
+    async def decrement(self, key: str) -> None:
+        item = self._live(key)
+        if item is not None and int(item[0]) > 0:
+            self._data[key] = (str(int(item[0]) - 1), item[1])
+
     async def ttl(self, key: str) -> int:
         item = self._live(key)
         return int((item[1] - self._clock.now()).total_seconds()) if item else 0
