@@ -29,6 +29,7 @@ from .ports import (
     PlaygroundService,
     PriceService,
     ProviderService,
+    RecoveryCodeStore,
     RequestLogService,
     Sealer,
     SessionStore,
@@ -52,6 +53,7 @@ from .security.cookies import CookiePolicy
 from .security.guard import AuthGuard, ClientIp
 from .security.limits import BodyLimitMiddleware
 from .security.passwords import PasswordHasher
+from .security.recovery import RecoveryCodes
 from .security.sessions import SessionManager
 from .security.throttle import LoginThrottle
 from .security.totp import TotpPolicy, TotpService
@@ -83,6 +85,8 @@ class AdminServices:
     cost: CostService
     password_hasher: PasswordHasher | None = None
     jwks: JwksSource | None = None
+    # Two-factor recovery codes; left out, none are issued or accepted.
+    recovery_codes: RecoveryCodeStore | None = None
 
 
 class RequestContextMiddleware(BaseHTTPMiddleware):
@@ -128,6 +132,10 @@ class AdminAppFactory:
         self._uploads = UploadValidator(Path(config.media_dir) / UploadValidator.STAGING_DIR)
         self._totp = TotpService(services.clock, services.sealer, services.ephemeral)
         totp_policy = TotpPolicy(services.settings)
+        recovery = None
+        if services.recovery_codes is not None:
+            key = config.recovery_code_key or RecoveryCodes.key_from(config.csrf_key)
+            recovery = RecoveryCodes(key, services.recovery_codes)
         self._auth = AuthService(
             services.directory,
             hasher,
@@ -135,10 +143,10 @@ class AdminAppFactory:
             self._sessions,
             LoginThrottle(config, services.ephemeral),
             totp_policy,
-            _TempRecovery(config),
+            recovery,
         )
         self._accounts = AdminAccountService(
-            services.directory, hasher, self._sessions, totp_policy
+            services.directory, hasher, self._sessions, totp_policy, recovery
         )
         self._bootstrap = AdminBootstrapper(config, services.directory, hasher)
 
@@ -215,32 +223,3 @@ class AdminAppFactory:
     @staticmethod
     async def _healthz() -> dict[str, str]:
         return {"status": "ok"}
-
-
-# TEMP LOCAL SHIM (api-sessions agent, not committed)
-from .security.recovery import RecoveryCodes as _RC  # noqa: E402
-
-
-class _MemCodes:
-    def __init__(self) -> None:
-        self.rows: dict[object, set[str]] = {}
-
-    async def replace(self, admin_id, code_hashes):  # type: ignore[no-untyped-def]
-        self.rows[admin_id] = set(code_hashes)
-
-    async def consume(self, admin_id, code_hash):  # type: ignore[no-untyped-def]
-        s = self.rows.get(admin_id, set())
-        if code_hash in s:
-            s.discard(code_hash)
-            return True
-        return False
-
-    async def count(self, admin_id):  # type: ignore[no-untyped-def]
-        return len(self.rows.get(admin_id, set()))
-
-    async def clear(self, admin_id):  # type: ignore[no-untyped-def]
-        self.rows.pop(admin_id, None)
-
-
-def _TempRecovery(config):  # type: ignore[no-untyped-def]  # noqa: N802
-    return _RC(_RC.key_from(config.csrf_key), _MemCodes())
