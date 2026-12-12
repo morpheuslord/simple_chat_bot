@@ -91,11 +91,11 @@ Every status is visible in the dashboard's Knowledge page. A failed source shows
 
 ## Resource limits
 
-The worker runs with CPU thread and memory limits (`WORKER_THREADS`, `WORKER_CPUS`, `WORKER_MEMORY`) and a 2 GB `/tmp`, so a large scanned PDF cannot starve the API. On small ARM boards, OCR is slow. Expect minutes per large scanned document.
+`WORKER_THREADS` caps the threads the embedding and OCR models use, which keeps a large scanned PDF from taking every CPU. The default compose file sets no memory limit on the worker, so leave headroom on the host for large files. On small ARM boards, OCR is slow. Expect minutes per large scanned document.
 
 | Limit | Value |
 |---|---|
-| File size | 1 GB (needs `WORKER_MEMORY` comfortably above the file size) |
+| File size | 1 GB (the worker needs free memory comfortably above the file size) |
 | Pages per document | 300 |
 | Time converting one document | 600 s |
 | Time for one whole job | 1,800 s (`WORKER_JOB_TIMEOUT_S`), then the source is `failed` |

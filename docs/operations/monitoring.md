@@ -40,12 +40,12 @@ Application logs never contain visitor messages, tokens, keys or full request bo
 | Many blocks and failed verifications | Overview, Requests | Bots hitting Turnstile |
 | Failed sources, held items | Overview pending | Ingestion problems or review backlog |
 | Worker unhealthy | `docker compose ps` | Heartbeat missing: the worker is down, stuck on a very long job, or cannot reach Redis |
-| Worker memory near the limit | `docker stats` | Large scan. Raise `WORKER_MEMORY` or process fewer files at once |
+| Worker memory high | `docker stats` | Large scan. Lower `WORKER_THREADS`, give the host more memory, or process fewer files at once |
 | Disk usage growth | host | Request logs, media, the Postgres folder (all under `SCB_DATA_DIR`) |
 
 ## Tracing
 
-Set `OTEL_EXPORTER_OTLP_ENDPOINT` (for example `http://collector:4318`) to export OpenTelemetry traces. Prompts and messages are excluded. The collector must be reachable from the `egress` network. The variable is passed to every app container.
+Set `OTEL_EXPORTER_OTLP_ENDPOINT` (for example `http://collector:4318`) to export OpenTelemetry traces. Prompts and messages are excluded. The collector must be reachable from the containers. The default compose file does not pass the variable, so add it to the `environment` of `api-public`, `api-admin` and `worker` in an override file.
 
 ## Alerts you may want
 
@@ -54,4 +54,4 @@ Set `OTEL_EXPORTER_OTLP_ENDPOINT` (for example `http://collector:4318`) to expor
 - The tunnel is down: your chat hostname returns Cloudflare error 1033 or 502.
 - Disk over 80 percent.
 
-Komodo can alert on container state. Cloudflare can notify you about tunnel health.
+Your compose manager or a container monitor can alert on container state. Cloudflare can notify you about tunnel health, for both the chat and the console tunnel.

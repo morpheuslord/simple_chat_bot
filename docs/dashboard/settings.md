@@ -14,7 +14,7 @@ Install-wide settings. Changes apply immediately.
 
 ## Read-only environment panel
 
-The dashboard shows what the running containers were started with, so you can confirm configuration without opening Komodo. Secrets appear only as **set** or **not set**.
+The dashboard shows what the running containers were started with, so you can confirm configuration without opening `.env` on the host. Secrets appear only as **set** or **not set**.
 
 ```mermaid
 flowchart LR

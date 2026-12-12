@@ -55,4 +55,4 @@ While the project is below 1.0, minor versions may contain breaking changes. The
 | `1.2` | always |
 | `latest` | unless the release is marked as a pre-release |
 
-Pre-releases (for example `v0.2.0-rc.1`) never move `latest`.
+Pre-releases (for example `v0.2.0-rc.1`) never move `latest`. The deploy docs tell users to pin an exact version instead of following `latest`.

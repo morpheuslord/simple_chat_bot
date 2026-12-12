@@ -9,7 +9,7 @@
 | `mistral` | `MistralModel` | `api_key` | Prefer non-reasoning models. |
 | `openrouter` | `OpenRouterModel` | `api_key` | One key, many models. The same refusal rules apply to the underlying model. |
 | `bedrock` | `BedrockConverseModel` (Converse API) | `access_key_id`, `secret_access_key`, `region`, optional `session_token` | Region must match where the model is enabled. |
-| `ollama` | `OllamaModel` | `base_url` (required), optional `api_key` | Local models. Reachable from the `egress` network. |
+| `ollama` | `OllamaModel` | `base_url` (required), optional `api_key` | Local models. The containers must be able to reach its address. |
 | `openai_compatible` | `OpenAIChatModel` with a custom endpoint | `base_url` (required), optional `api_key` | vLLM, LM Studio, LiteLLM, any compatible endpoint. |
 
 Any kind accepts an optional `base_url` override. Only `ollama` and `openai_compatible` require one.
@@ -40,7 +40,7 @@ See [Providers and pricing](../dashboard/providers.md) and [first provider](../g
 
 ## Network access
 
-Provider calls leave the stack through the `egress` network from `api-public` and `api-admin` (playground, test runs and the provider test). The worker makes no model calls. Allow outbound HTTPS to the provider's host. For a local Ollama on the same machine, use its LAN or host address as `base_url`, since containers cannot use `localhost` for the host.
+Provider calls leave the stack from `api-public` and `api-admin` (playground, test runs and the provider test). The worker makes no model calls. Allow outbound HTTPS to the provider's host. For a local Ollama on the same machine, use its LAN or host address as `base_url`, since containers cannot use `localhost` for the host.
 
 ## Fallback
 

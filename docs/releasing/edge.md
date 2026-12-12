@@ -17,14 +17,14 @@ flowchart LR
 
 ## Use it for
 
-- Trying a change on your homelab before you cut a release.
+- Trying a change on a test host before you cut a release.
 - Verifying that a fix works in the real stack.
 
 Set `SCB_VERSION=edge` on a **test** stack. Never on production. `edge` moves, so two deploys of `edge` can differ, and it may include a schema migration you cannot cleanly roll back.
 
 ## Pulling a fresh edge
 
-Komodo or Docker caches tags. To force an update, redeploy with pull always, or:
+Docker caches tags. To force an update, pull before you start the stack:
 
 ```bash
 docker compose -p scb pull && docker compose -p scb up -d

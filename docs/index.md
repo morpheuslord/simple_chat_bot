@@ -1,6 +1,6 @@
 # Simple Chat Bot
 
-**Version 0.1.0.** A self-hosted website chatbot that answers *only* from the documents and pages you give it, speaks like a friendly technical salesperson, and protects itself without keeping a single secret on the host website.
+**Version 1.0.0.** A self-hosted website chatbot that answers *only* from the documents and pages you give it, speaks like a friendly technical salesperson, and protects itself without keeping a single secret on the host website.
 
 ## Why this exists
 
@@ -9,7 +9,7 @@ Off-the-shelf website chatbots wander into general knowledge, make things up, an
 - **It is source-locked.** Every answer must be backed by passages from the bot's own knowledge base. Anything else gets a polite "I don't have that information" with a link to a human.
 - **It is cheap to run.** One model call per visitor message on the normal path, thinking turned off, and a daily spend cap per bot. Use the cheapest model from any provider.
 - **It cannot be used as a free ChatGPT.** Off-topic and manipulation attempts are refused, scored, and escalate into bans.
-- **It runs on your hardware.** Pull prebuilt images from GitHub Container Registry, deploy with Komodo or plain `docker compose`, and expose only one hostname through a Cloudflare Tunnel.
+- **It runs on your hardware.** Pull prebuilt images from GitHub Container Registry, start them with `docker compose`, and expose only the chat hostname through a Cloudflare Tunnel. The dashboard stays on your network, or on its own domain through a second tunnel if you turn on the remote console.
 
 The first deployment this was designed for: a static site on Vercel with no backend and nowhere safe to keep a key. The chat bubble is one `<script>` tag. All the protection lives on the server.
 
@@ -101,7 +101,7 @@ Details are in [Answer pipeline](flows/answer-pipeline.md).
 
 | | |
 |---|---|
-| Version | 0.1.0 (first release) |
+| Version | 1.0.0 |
 | Language | Python 3.12+ backend, TypeScript widget and dashboard |
 | Data | Postgres 17 with pgvector, Redis 8 |
 | Model layer | Pydantic AI, using each provider's native API |
