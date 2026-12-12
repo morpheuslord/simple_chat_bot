@@ -5,9 +5,11 @@ import { useApi, useAuth, usePagedList } from "../app/context";
 import { ReadOnlyNote } from "../components/access";
 import { BotSelect } from "../components/pickers";
 import { ViaBadge } from "../components/Trace";
-import { Badge, Card, CheckField, ConfirmButton, Empty, ErrorNote, LoadMore, Loading, PageHead, SelectField, Tabs, TextField, type Tone } from "../components/ui";
+import { Badge, Banner, Card, CheckField, ConfirmButton, Empty, ErrorNote, LoadMore, Loading, PageHead, SelectField, Tabs, TextField, type Tone } from "../components/ui";
 import { BotForm } from "../lib/botForm";
 import { Format } from "../lib/format";
+import { ITEM_STATE, SOURCE_KIND, SOURCE_STATUS, sentence } from "./copy";
+import "../styles/pages.css";
 
 type Tab = "sources" | "chunks" | "images" | "review" | "test";
 const IN_PROGRESS: SourceStatus[] = ["queued", "converting", "ocr", "screening", "embedding"];
@@ -28,12 +30,12 @@ export function KnowledgePage() {
   const { can } = useAuth();
   return (
     <>
-      <PageHead title="Knowledge" subtitle="What each bot is allowed to answer from.">
+      <PageHead title="Knowledge" subtitle="The files and web pages each bot answers from, and what you have approved or held back.">
         <BotSelect value={botId} onChange={setBotId} />
       </PageHead>
       {!can("knowledge", "edit") && <ReadOnlyNote area="knowledge" />}
       {!botId ? (
-        <Empty>{can("bots", "view") ? "Choose a bot to manage its knowledge." : "Choosing a bot needs view access to Bots. Ask an owner for it."}</Empty>
+        <Empty>{can("bots", "view") ? "Choose a bot above to see and manage what it answers from." : "Choosing a bot needs view access to Bots. Ask an owner for it."}</Empty>
       ) : (
         <>
           <Tabs
@@ -41,9 +43,9 @@ export function KnowledgePage() {
             onChange={setTab}
             tabs={[
               { key: "sources", label: "Sources" },
-              { key: "chunks", label: "Chunks" },
+              { key: "chunks", label: "Passages" },
               { key: "images", label: "Images" },
-              { key: "review", label: "Review queue" },
+              { key: "review", label: "Waiting for review" },
               { key: "test", label: "Test a question" },
             ]}
           />
@@ -71,10 +73,13 @@ function SourcesTab({ botId }: { botId: string }) {
   const [sending, setSending] = useState<string | null>(null);
   const upload = useMutation({
     mutationFn: async (files: File[]) => {
-      if (files.length < 1 || files.length > 10) throw new Error("Choose 1 to 10 files.");
+      if (files.length < 1 || files.length > 10) throw new Error("Choose between 1 and 10 files at a time.");
       const big = files.find((f) => f.size > MAX_FILE_BYTES);
-      if (big) throw new Error(`${big.name} is larger than 1 GB.`);
-      if (files.some((f) => f.size === 0)) throw new Error("One of the files is empty.");
+      if (big) throw new Error(`${big.name} is larger than 1 GB. Split it or shrink it, then try again.`);
+      {
+        const empty = files.find((f) => f.size === 0);
+        if (empty) throw new Error(`${empty.name} is empty. Choose a file with content.`);
+      }
       return api.uploadFiles(botId, files, (i, f) =>
         setSending(files.length > 1 ? `Uploading ${i + 1} of ${files.length}: ${f.name}` : `Uploading ${f.name}`),
       );
@@ -127,12 +132,12 @@ function SourcesTab({ botId }: { botId: string }) {
               e.target.value = "";
             }}
           />
-          <div className="hint">PDF, DOCX, PPTX, XLSX, CSV, TXT, MD, HTML or images. Up to 10 files, 1 GB each.</div>
-          {fileError && <div className="err">{fileError}</div>}
+          <div className="hint">PDF, Word, PowerPoint, Excel, CSV, text, Markdown, HTML or images. Up to 10 files at a time, 1 GB each.</div>
+          {fileError && <div className="err" role="alert">{fileError}</div>}
           {upload.isPending && <Loading label={sending ?? "Uploading"} />}
           {!fileError && <ErrorNote error={upload.error} />}
         </Card>
-        <Card title="Add a web page or crawl">
+        <Card title="Add a web page">
           <form
             className="stack"
             onSubmit={(e) => {
@@ -140,15 +145,15 @@ function SourcesTab({ botId }: { botId: string }) {
               if (urlOk && crawlOk) addUrl.mutate();
             }}
           >
-            <TextField label="URL" value={url} onChange={setUrl} placeholder="https://www.example.com/docs" error={url && !urlOk ? "Enter a full http(s) address." : undefined} />
-            <CheckField label="Crawl from this page" checked={crawl} onChange={setCrawl} />
+            <TextField label="Page address" value={url} onChange={setUrl} placeholder="https://www.example.com/docs" error={url && !urlOk ? "Enter the full address, starting with https:// or http://." : undefined} />
+            <CheckField label="Also follow links from this page" checked={crawl} onChange={setCrawl} hint="Adds the pages it links to, up to the limits below." />
             {crawl && (
               <div className="grid cols-3">
-                <TextField label="Max depth (0-5)" value={depth} onChange={setDepth} inputMode="numeric" />
-                <TextField label="Max pages (1-500)" value={pages} onChange={setPages} inputMode="numeric" />
-                <TextField label="Re-crawl every (hours)" value={recrawl} onChange={setRecrawl} inputMode="numeric" placeholder="never" />
-                <CheckField label="Use sitemap" checked={sitemap} onChange={setSitemap} />
-                {!crawlOk && <div className="err">Check the crawl numbers.</div>}
+                <TextField label="Links deep (0 to 5)" value={depth} onChange={setDepth} inputMode="numeric" />
+                <TextField label="Most pages (1 to 500)" value={pages} onChange={setPages} inputMode="numeric" />
+                <TextField label="Crawl again every (hours)" value={recrawl} onChange={setRecrawl} inputMode="numeric" placeholder="Never" />
+                <CheckField label="Use the site's sitemap" checked={sitemap} onChange={setSitemap} />
+                {!crawlOk && <div className="err">Use whole numbers: 0 to 5 links deep, 1 to 500 pages, and 1 to 8760 hours between crawls.</div>}
               </div>
             )}
             <div>
@@ -162,44 +167,53 @@ function SourcesTab({ botId }: { botId: string }) {
       </div>}
       <Card title="Sources">
         <ErrorNote error={q.error || reingest.error || remove.error} />
-        {q.isPending && <Loading />}
-        {q.data && q.data.items.length === 0 && <Empty>No sources yet.</Empty>}
+        {q.isPending && <Loading label="Loading sources" />}
+        {q.data && q.data.items.length === 0 && (
+          <Empty>
+            {editable
+              ? "This bot has nothing to answer from yet. Upload a file or add a web page above; it is ready to use once its status says Ready."
+              : "This bot has nothing to answer from yet."}
+          </Empty>
+        )}
         {q.data && q.data.items.length > 0 && (
           <div className="table-wrap">
-            <table>
+            <table className="stack-table">
               <thead>
                 <tr>
                   <th>Source</th>
-                  <th>Kind</th>
+                  <th>Type</th>
                   <th>Status</th>
-                  <th className="num">Chunks</th>
+                  <th className="num">Passages</th>
                   <th className="num">Held</th>
                   <th className="num">Images</th>
-                  <th>Last ingested</th>
-                  <th />
+                  <th>Last read</th>
+                  <th><span className="sr-only">Actions</span></th>
                 </tr>
               </thead>
               <tbody>
                 {q.data.items.map((s: Source) => (
                   <tr key={s.id}>
-                    <td className="cell-text" title={s.origin}>
+                    <td className="cell-text" title={s.origin} data-label="Source">
                       {s.filename ?? s.origin}
                     </td>
-                    <td>{s.kind}</td>
-                    <td>
-                      <Badge tone={sourceTone(s.status)}>{s.status}</Badge>
-                      {s.error && <div className="err">{s.error}</div>}
+                    <td data-label="Type">{SOURCE_KIND[s.kind] ?? sentence(s.kind)}</td>
+                    <td data-label="Status">
+                      <div className="status-cell">
+                        <Badge tone={sourceTone(s.status)}>{SOURCE_STATUS[s.status] ?? sentence(s.status)}</Badge>
+                        {s.error && <div className="err">{s.error}</div>}
+                        {s.status === "failed" && editable && <span className="hint">Fix the file or page, then read it again.</span>}
+                      </div>
                     </td>
-                    <td className="num">{s.counts.chunks}</td>
-                    <td className="num">{s.counts.held}</td>
-                    <td className="num">{s.counts.images}</td>
-                    <td>{Format.dateTime(s.last_ingested_at)}</td>
-                    <td>
-                      {editable && <div className="row">
-                        <button className="small" disabled={IN_PROGRESS.includes(s.status)} onClick={() => reingest.mutate(s.id)}>
+                    <td className="num" data-label="Passages">{s.counts.chunks}</td>
+                    <td className="num" data-label="Held">{s.counts.held}</td>
+                    <td className="num" data-label="Images">{s.counts.images}</td>
+                    <td data-label="Last read">{Format.dateTime(s.last_ingested_at)}</td>
+                    <td className="cell-action">
+                      {editable && <div className="row-actions">
+                        <button type="button" className="small" disabled={IN_PROGRESS.includes(s.status) || reingest.isPending} onClick={() => reingest.mutate(s.id)}>
                           Re-ingest
                         </button>
-                        <ConfirmButton label="Delete" confirmLabel="Really delete" onConfirm={() => remove.mutate(s.id)} />
+                        <ConfirmButton label="Delete" confirmLabel="Confirm delete" disabled={remove.isPending} onConfirm={() => remove.mutate(s.id)} />
                       </div>}
                     </td>
                   </tr>
@@ -220,7 +234,7 @@ function StateFilter({ value, onChange }: { value: string; onChange: (v: string)
       value={value}
       onChange={onChange}
       placeholder="Any state"
-      options={[{ value: "approved", label: "Approved" }, { value: "held", label: "Held" }, { value: "excluded", label: "Excluded" }]}
+      options={(Object.keys(ITEM_STATE) as ItemState[]).map((v) => ({ value: v, label: ITEM_STATE[v] }))}
     />
   );
 }
@@ -231,16 +245,16 @@ function ChunkCard({ chunk, onState, busy }: { chunk: Chunk; onState?: (s: ItemS
     <div className="card item">
       <div className="row between">
         <div className="row">
-          <Badge tone={stateTone(chunk.state)}>{chunk.state}</Badge>
-          <span className="hint">#{chunk.ordinal}</span>
+          <Badge tone={stateTone(chunk.state)}>{ITEM_STATE[chunk.state]}</Badge>
+          <span className="hint">Passage {chunk.ordinal}</span>
           {chunk.headings.length > 0 && <span className="hint">{chunk.headings.join(" > ")}</span>}
         </div>
         <div className="row">
-          {onState && chunk.state !== "approved" && <button className="small" disabled={busy} onClick={() => onState("approved")}>Approve</button>}
-          {onState && chunk.state !== "excluded" && <button className="small danger" disabled={busy} onClick={() => onState("excluded")}>Exclude</button>}
+          {onState && chunk.state !== "approved" && <button type="button" className="small" disabled={busy} onClick={() => onState("approved")}>Approve</button>}
+          {onState && chunk.state !== "excluded" && <button type="button" className="small danger" disabled={busy} onClick={() => onState("excluded")}>Exclude</button>}
         </div>
       </div>
-      {chunk.screen_reasons.length > 0 && <div className="row item-flags">{chunk.screen_reasons.map((r, i) => <Badge key={i} tone="warn">{r}</Badge>)}</div>}
+      {chunk.screen_reasons.length > 0 && <div className="row item-flags">{chunk.screen_reasons.map((r, i) => <Badge key={i} tone="warn">{sentence(r)}</Badge>)}</div>}
       <div className="pre-wrap item-text">{Format.truncate(chunk.text, 800)}</div>
     </div>
   );
@@ -261,8 +275,12 @@ function ChunksTab({ botId }: { botId: string }) {
         <TextField label="Text contains" value={search} onChange={setSearch} maxLength={200} />
       </div>
       <ErrorNote error={list.error || setItem.error} />
-      {list.isPending && <Loading />}
-      {!list.isPending && list.items.length === 0 && <Empty>No chunks match.</Empty>}
+      {list.isPending && <Loading label="Loading passages" />}
+      {!list.isPending && !list.error && list.items.length === 0 && (
+        <Empty action={state || search ? <button type="button" className="small" onClick={() => { setState(""); setSearch(""); }}>Clear filters</button> : undefined}>
+          {state || search ? "No passages match these filters." : "No passages yet. They appear once a source has been read. Add one on the Sources tab."}
+        </Empty>
+      )}
       {list.items.map((c) => (
         <ChunkCard key={c.id} chunk={c} busy={setItem.isPending} onState={editable ? (s) => setItem.mutate({ id: c.id, s }) : undefined} />
       ))}
@@ -278,15 +296,15 @@ function ImageCard({ image, url, onState, busy }: { image: KImage; url: string; 
         <img className="thumb" src={url} alt={image.caption ?? "Knowledge image"} loading="lazy" />
         <div className="grow stack tight">
           <div className="row">
-            <Badge tone={stateTone(image.state)}>{image.state}</Badge>
-            {image.screen_reasons.map((r, i) => <Badge key={i} tone="warn">{r}</Badge>)}
+            <Badge tone={stateTone(image.state)}>{ITEM_STATE[image.state]}</Badge>
+            {image.screen_reasons.map((r, i) => <Badge key={i} tone="warn">{sentence(r)}</Badge>)}
           </div>
           {image.caption && <div>{image.caption}</div>}
-          {image.ocr_text && <div className="hint">OCR: {Format.truncate(image.ocr_text, 300)}</div>}
+          {image.ocr_text && <div className="hint">Text in the image: {Format.truncate(image.ocr_text, 300)}</div>}
         </div>
         <div className="row">
-          {onState && image.state !== "approved" && <button className="small" disabled={busy} onClick={() => onState("approved")}>Approve</button>}
-          {onState && image.state !== "excluded" && <button className="small danger" disabled={busy} onClick={() => onState("excluded")}>Exclude</button>}
+          {onState && image.state !== "approved" && <button type="button" className="small" disabled={busy} onClick={() => onState("approved")}>Approve</button>}
+          {onState && image.state !== "excluded" && <button type="button" className="small danger" disabled={busy} onClick={() => onState("excluded")}>Exclude</button>}
         </div>
       </div>
     </div>
@@ -306,8 +324,12 @@ function ImagesTab({ botId }: { botId: string }) {
         <StateFilter value={state} onChange={setState} />
       </div>
       <ErrorNote error={list.error || setItem.error} />
-      {list.isPending && <Loading />}
-      {!list.isPending && list.items.length === 0 && <Empty>No images match.</Empty>}
+      {list.isPending && <Loading label="Loading images" />}
+      {!list.isPending && !list.error && list.items.length === 0 && (
+        <Empty action={state ? <button type="button" className="small" onClick={() => setState("")}>Clear filter</button> : undefined}>
+          {state ? "No images in this state." : "No images yet. Images inside your files and pages are collected here when a source is read."}
+        </Empty>
+      )}
       {list.items.map((i) => (
         <ImageCard key={i.id} image={i} url={api.imageFileUrl(i.id)} busy={setItem.isPending} onState={editable ? (s) => setItem.mutate({ id: i.id, s }) : undefined} />
       ))}
@@ -346,21 +368,26 @@ function ReviewTab({ botId }: { botId: string }) {
   return (
     <>
       <div className="row bottom filter-row table-filters">
-        <SelectField label="Type" value={type} onChange={setType} placeholder="Chunks and images" options={[{ value: "chunk", label: "Chunks" }, { value: "image", label: "Images" }]} />
+        <SelectField label="Show" value={type} onChange={setType} placeholder="Passages and images" options={[{ value: "chunk", label: "Passages" }, { value: "image", label: "Images" }]} />
         {editable && <>
-          <button onClick={() => setPicked(new Set(list.items.map(keyOf)))} disabled={list.items.length === 0}>Select all loaded</button>
-          <button onClick={() => setPicked(new Set())} disabled={picked.size === 0}>Clear</button>
-          <button className="primary" disabled={chosen.length === 0 || decide.isPending} onClick={() => act(chosen, "approve")}>Approve {chosen.length || ""}</button>
-          <button className="danger" disabled={chosen.length === 0 || decide.isPending} onClick={() => act(chosen, "exclude")}>Exclude {chosen.length || ""}</button>
+          <button type="button" onClick={() => setPicked(new Set(list.items.map(keyOf)))} disabled={list.items.length === 0}>Select all shown</button>
+          <button type="button" onClick={() => setPicked(new Set())} disabled={picked.size === 0}>Clear selection</button>
+          <button type="button" className="primary" disabled={chosen.length === 0 || decide.isPending} onClick={() => act(chosen, "approve")}>{chosen.length ? `Approve ${chosen.length}` : "Approve"}</button>
+          <button type="button" className="danger" disabled={chosen.length === 0 || decide.isPending} onClick={() => act(chosen, "exclude")}>{chosen.length ? `Exclude ${chosen.length}` : "Exclude"}</button>
         </>}
       </div>
       <ErrorNote error={list.error || decide.error} />
-      {decide.data && decide.data.missing.length > 0 && <div className="err">{decide.data.missing.length} items were already gone.</div>}
-      {list.isPending && <Loading />}
-      {!list.isPending && list.items.length === 0 && <Empty>Nothing is waiting for review.</Empty>}
+      <p className="tab-intro">Screening held these back because they might not be safe to answer from. Approve what the bot may use, and exclude the rest.</p>
+      {decide.data && decide.data.missing.length > 0 && (
+        <Banner tone="warn">
+          {decide.data.missing.length === 1 ? "1 item was" : `${decide.data.missing.length} items were`} already removed, so nothing changed for {decide.data.missing.length === 1 ? "it" : "them"}. The rest were saved.
+        </Banner>
+      )}
+      {list.isPending && <Loading label="Loading items to review" />}
+      {!list.isPending && !list.error && list.items.length === 0 && <Empty>Nothing is waiting for review. New passages and images that screening holds back will show up here.</Empty>}
       {list.items.map((r) => (
         <div key={keyOf(r)} className="row top review-row">
-          {editable && <input type="checkbox" aria-label={`Select ${r.type} ${r.item.id}`} checked={picked.has(keyOf(r))} onChange={() => toggle(r)} />}
+          {editable && <input type="checkbox" aria-label={`Select ${r.type === "chunk" ? "passage" : "image"} ${r.item.id}`} checked={picked.has(keyOf(r))} onChange={() => toggle(r)} />}
           <div className="grow">
             {r.type === "chunk" ? (
               <ChunkCard chunk={r.item} busy={decide.isPending} onState={onState(r)} />
@@ -386,7 +413,7 @@ function PassageContext({ passage }: { passage: PreviewPassage }) {
   if (parts.length === 0) return null;
   return (
     <details>
-      <summary>Context sent with it</summary>
+      <summary>Text sent along with it</summary>
       {parts.map((part) => (
         <div key={part.label}>
           <div className="hint">{part.label}</div>
@@ -414,22 +441,23 @@ function RetrievalTab({ botId }: { botId: string }) {
         }}
       >
         <div className="grow">
-          <TextField label="Question" value={question} onChange={setQuestion} maxLength={500} />
+          <TextField label="Question" value={question} onChange={setQuestion} maxLength={500} placeholder="Ask what a visitor might ask" />
         </div>
         <div className="narrow">
-          <TextField label="Top k" value={topK} onChange={setTopK} inputMode="numeric" error={Number.isInteger(k) && k >= 1 && k <= 20 ? undefined : "1-20"} />
+          <TextField label="Passages to return" value={topK} onChange={setTopK} inputMode="numeric" error={Number.isInteger(k) && k >= 1 && k <= 20 ? undefined : "Enter 1 to 20."} />
         </div>
-        <button className="primary" type="submit" disabled={!valid || run.isPending}>Search</button>
+        <button className="primary" type="submit" disabled={!valid || run.isPending}>{run.isPending ? "Searching…" : "Search"}</button>
       </form>
+      {!run.data && !run.isPending && !run.error && <p className="tab-intro">Type a question to see which approved passages the bot would read before it answers. Nothing is sent to a visitor and no model is called for the reply.</p>}
       <ErrorNote error={run.error} />
       {run.data && (
         <>
           <h3>Passages the bot would see ({run.data.passages.length})</h3>
-          {run.data.passages.length === 0 && <Empty>No approved passage matches.</Empty>}
+          {run.data.passages.length === 0 && <Empty>No approved passage matches this question, so the bot would say it does not know. Add a source that covers it, or approve held passages.</Empty>}
           {run.data.passages.map((p) => (
             <div key={p.chunk.id} className="passage">
               <div className="hint">
-                score {p.score.toFixed(4)} · vector rank {p.rank_vector ?? Format.dash} · text rank {p.rank_text ?? Format.dash} <ViaBadge via={p.via} matched={p.matched} />
+                Score {p.score.toFixed(4)} · meaning rank {p.rank_vector ?? Format.dash} · word rank {p.rank_text ?? Format.dash} <ViaBadge via={p.via} matched={p.matched} />
               </div>
               <div className="pre-wrap">{Format.truncate(p.chunk.text, 600)}</div>
               <PassageContext passage={p} />

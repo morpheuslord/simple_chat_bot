@@ -6,6 +6,8 @@ import { BotSelect } from "../components/pickers";
 import { LabelBadge, UsageTable } from "../components/Trace";
 import { Badge, Card, Drawer, Empty, ErrorNote, Json, LoadMore, Loading, PageHead, SelectField, TextField } from "../components/ui";
 import { Format } from "../lib/format";
+import { sentence } from "./copy";
+import "../styles/pages.css";
 
 interface Filters {
   bot_id: string;
@@ -45,7 +47,7 @@ export function RequestsPage() {
 
   return (
     <>
-      <PageHead title="Requests" subtitle="Every chat message and security event." />
+      <PageHead title="Requests" subtitle="Every message visitors sent, what the bot did with it, and each security event." />
       <Card title="Filters">
         <form
           className="grid cols-4"
@@ -55,37 +57,39 @@ export function RequestsPage() {
           }}
         >
           <BotSelect value={draft.bot_id} onChange={set("bot_id")} allowAll />
-          <SelectField label="Kind" value={draft.kind} onChange={set("kind")} placeholder="Any" options={[{ value: "chat", label: "Chat" }, { value: "security", label: "Security" }]} />
-          <SelectField label="Label" value={draft.label} onChange={set("label")} placeholder="Any" options={REPLY_LABELS.map((l) => ({ value: l, label: l }))} />
+          <SelectField label="Type" value={draft.kind} onChange={set("kind")} placeholder="Chat and security" options={[{ value: "chat", label: "Chat messages" }, { value: "security", label: "Security events" }]} />
+          <SelectField label="Reply type" value={draft.label} onChange={set("label")} placeholder="Any reply type" options={REPLY_LABELS.map((l) => ({ value: l, label: sentence(l) }))} />
           <TextField label="Text contains" value={draft.q} onChange={set("q")} maxLength={200} />
-          <TextField label="IP (exact)" value={draft.ip} onChange={set("ip")} maxLength={45} />
+          <TextField label="IP address (exact)" value={draft.ip} onChange={set("ip")} maxLength={45} />
           <TextField label="Session id" value={draft.session_id} onChange={set("session_id")} maxLength={100} />
-          <TextField label="Country" value={draft.country} onChange={(v) => set("country")(v.toUpperCase())} maxLength={2} />
+          <TextField label="Country code" value={draft.country} onChange={(v) => set("country")(v.toUpperCase())} maxLength={2} placeholder="DE" />
           <TextField label="Min score change" value={draft.min_score_delta} onChange={set("min_score_delta")} inputMode="numeric" />
           <TextField label="From" type="date" value={draft.from} onChange={set("from")} />
           <TextField label="To" type="date" value={draft.to} onChange={set("to")} />
           <div className="row filter-actions">
             <button className="primary" type="submit">Apply filters</button>
-            <button type="button" onClick={reset}>Reset</button>
+            <button type="button" onClick={reset}>Clear filters</button>
           </div>
         </form>
       </Card>
       <ErrorNote error={list.error} />
-      {list.isPending && <Loading />}
-      {!list.isPending && list.items.length === 0 && (
+      {list.isPending && <Loading label="Loading requests" />}
+      {!list.isPending && !list.error && list.items.length === 0 && (
         <Empty action={filtered && <button type="button" className="small" onClick={reset}>Clear filters</button>}>
-          {filtered ? "No requests match these filters." : "No requests yet. They appear here as soon as a visitor sends a message."}
+          {filtered
+            ? "No requests match these filters. Widen the dates or clear a filter to see more."
+            : "No requests yet. They appear here as soon as a visitor sends a message to one of your bots."}
         </Empty>
       )}
       {list.items.length > 0 && (
-        <Card title={`Results (${list.items.length}${list.hasMore ? "+" : ""})`}>
+        <Card title={`${list.items.length}${list.hasMore ? "+" : ""} ${list.items.length === 1 && !list.hasMore ? "request" : "requests"}`}>
           <div className="table-wrap">
             <table>
               <thead>
                 <tr>
                   <th>Time</th>
                   <th>Bot</th>
-                  <th>Label</th>
+                  <th>Reply type</th>
                   <th>Message</th>
                   <th>IP</th>
                   <th>Country</th>
@@ -95,15 +99,15 @@ export function RequestsPage() {
               </thead>
               <tbody>
                 {list.items.map((r) => (
-                  <tr key={r.id} className="clickable" tabIndex={0} onClick={() => setOpenId(r.id)} onKeyDown={(e) => e.key === "Enter" && setOpenId(r.id)}>
+                  <tr key={r.id} className="clickable" tabIndex={0} aria-label={`Open request ${r.id}`} onClick={() => setOpenId(r.id)} onKeyDown={(e) => e.key === "Enter" && setOpenId(r.id)}>
                     <td className="nowrap">{Format.dateTime(r.at)}</td>
                     <td className="nowrap">{r.bot_name ?? Format.dash}</td>
-                    <td>{r.kind === "security" ? <Badge tone="bad">{r.event}</Badge> : <LabelBadge label={r.label} details={r.details} />}</td>
+                    <td>{r.kind === "security" ? <Badge tone="bad">{sentence(r.event)}</Badge> : <LabelBadge label={r.label} details={r.details} />}</td>
                     <td className="cell-text">{Format.truncate(r.message, 90)}</td>
                     <td className="mono">{r.ip ?? Format.shortId(r.ip_hash)}</td>
                     <td>{r.country ?? Format.dash}</td>
                     <td className="num">{r.score_delta || ""}</td>
-                    <td>{r.outcome}</td>
+                    <td>{sentence(r.outcome)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -124,15 +128,15 @@ export function RequestDrawer({ id, onClose }: { id: number; onClose: () => void
   return (
     <Drawer title={`Request #${id}`} onClose={onClose}>
       <ErrorNote error={q.error} />
-      {q.isPending && <Loading />}
+      {q.isPending && <Loading label="Loading request" />}
       {r && (
         <div className="stack">
           <dl className="kv">
             <dt>Time</dt><dd>{Format.dateTime(r.at)}</dd>
             <dt>Bot</dt><dd>{r.bot_name ?? Format.dash}</dd>
-            <dt>Label</dt><dd>{r.kind === "security" ? <Badge tone="bad">{r.event}</Badge> : <LabelBadge label={r.label} details={r.details} />}</dd>
-            <dt>Outcome</dt><dd>{r.outcome}</dd>
-            <dt>IP</dt><dd className="mono">{r.ip ?? Format.dash}</dd>
+            <dt>Reply type</dt><dd>{r.kind === "security" ? <Badge tone="bad">{sentence(r.event)}</Badge> : <LabelBadge label={r.label} details={r.details} />}</dd>
+            <dt>Outcome</dt><dd>{sentence(r.outcome)}</dd>
+            <dt>IP address</dt><dd className="mono">{r.ip ?? Format.dash}</dd>
             <dt>IP hash</dt><dd className="mono">{r.ip_hash}</dd>
             <dt>Country</dt><dd>{r.country ?? Format.dash}</dd>
             <dt>Session</dt><dd className="mono">{r.session_id ?? Format.dash}</dd>
@@ -150,7 +154,7 @@ export function RequestDrawer({ id, onClose }: { id: number; onClose: () => void
             <div className="pre-wrap">{r.reply ?? Format.dash}</div>
           </div>
           <div>
-            <h3>Searches, passages, images and checks</h3>
+            <h3>Searches, passages, images and checks (raw)</h3>
             <Json value={r.details} />
           </div>
           <div>

@@ -399,7 +399,7 @@ export function CacheStatus({ botId, readOnly }: { botId: string; readOnly: bool
     mutationFn: () => api.clearBotCache(botId),
     onSuccess: (fresh) => qc.setQueryData(["bot-cache", botId], fresh),
   });
-  if (stats.isLoading) return <Loading />;
+  if (stats.isLoading) return <Loading label="Loading cache figures" />;
   if (stats.error) return <ErrorNote error={stats.error} />;
   const s = stats.data!;
   return (

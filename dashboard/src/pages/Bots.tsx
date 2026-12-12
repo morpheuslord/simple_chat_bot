@@ -3,6 +3,7 @@ import { Link, Navigate, Route, Routes, useParams } from "react-router-dom";
 import { useApi, useAuth, useBots } from "../app/context";
 import { Badge, Card, Empty, ErrorNote, Loading, PageHead } from "../components/ui";
 import { BotEditor } from "./bots/BotEditor";
+import "../styles/pages.css";
 
 export function BotsPage() {
   return (
@@ -17,13 +18,14 @@ export function BotsPage() {
 /** Creating needs edit access to bots; anyone else goes back to the list (once we know who they are). */
 function NewBot() {
   const { can, loading } = useAuth();
-  if (loading) return <Loading />;
+  if (loading) return <Loading label="Checking your access" />;
   return can("bots", "edit") ? <BotEditor bot={null} /> : <Navigate to="/bots" replace />;
 }
 
 function BotList() {
   const { bots, isPending, error } = useBots();
-  const canEdit = useAuth().can("bots", "edit");
+  const { can, loading } = useAuth();
+  const canEdit = can("bots", "edit");
   return (
     <>
       <PageHead title="Bots" subtitle="Each bot has its own persona, knowledge, look and limits.">
@@ -34,30 +36,35 @@ function BotList() {
         )}
       </PageHead>
       <ErrorNote error={error} />
-      {isPending && <Loading />}
-      {!isPending && !error && bots.length === 0 ? (
-        <Empty action={canEdit ? <Link to="/bots/new">Create your first bot</Link> : undefined}>No bots yet.</Empty>
-      ) : (
+      {isPending && <Loading label="Loading bots" />}
+      {!loading && !isPending && !error && bots.length === 0 && (
+        <Empty action={canEdit ? <Link className="btn small primary" to="/bots/new">Create your first bot</Link> : undefined}>
+          {canEdit
+            ? "You have no bots yet. Create one to give it a persona, knowledge and a chat widget for your site."
+            : "There are no bots yet. Someone with edit access to Bots can create the first one."}
+        </Empty>
+      )}
+      {bots.length > 0 && (
         <Card>
           <div className="table-wrap">
-            <table>
+            <table className="stack-table">
               <thead>
                 <tr>
                   <th>Name</th>
                   <th>Public id</th>
                   <th>Status</th>
-                  <th>Origins</th>
+                  <th>Allowed sites</th>
                 </tr>
               </thead>
               <tbody>
                 {bots.map((b) => (
                   <tr key={b.id}>
-                    <td>
+                    <td data-label="Name">
                       <Link to={`/bots/${b.id}`}>{b.name}</Link>
                     </td>
-                    <td className="mono">{b.public_id}</td>
-                    <td>{b.enabled ? <Badge tone="ok">enabled</Badge> : <Badge>disabled</Badge>}</td>
-                    <td>{b.allowed_origins.length}</td>
+                    <td className="mono" data-label="Public id">{b.public_id}</td>
+                    <td data-label="Status">{b.enabled ? <Badge tone="ok">Enabled</Badge> : <Badge>Disabled</Badge>}</td>
+                    <td data-label="Allowed sites">{b.allowed_origins.length === 0 ? <span className="muted">None yet</span> : b.allowed_origins.length}</td>
                   </tr>
                 ))}
               </tbody>
@@ -73,7 +80,19 @@ function BotEditorLoader() {
   const { id = "" } = useParams();
   const api = useApi();
   const q = useQuery({ queryKey: ["bot", id], queryFn: () => api.bot(id) });
-  if (q.isPending) return <Loading />;
-  if (q.error || !q.data) return <ErrorNote error={q.error} />;
+  if (q.isPending) return <Loading label="Loading bot" />;
+  if (q.error || !q.data)
+    return (
+      <>
+        <PageHead title="Bot not available" subtitle="This bot could not be loaded. It may have been deleted, or the server could not be reached." />
+        <ErrorNote error={q.error} />
+        <div className="row">
+          <button type="button" className="small" disabled={q.isFetching} onClick={() => void q.refetch()}>
+            {q.isFetching ? "Trying again…" : "Try again"}
+          </button>
+          <Link className="btn small" to="/bots">Back to bots</Link>
+        </div>
+      </>
+    );
   return <BotEditor key={q.data.id} bot={q.data} />;
 }
