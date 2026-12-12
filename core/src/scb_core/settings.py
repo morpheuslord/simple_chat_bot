@@ -99,8 +99,10 @@ class AppSettings(BaseSettings):
     dashboard_bind: str = "127.0.0.1"
     # Comma-separated networks, e.g. "172.18.0.0/16"; an empty value trusts no proxy.
     admin_trusted_proxies: Annotated[tuple[IPvAnyNetwork, ...], NoDecode] = DEFAULT_TRUSTED_PROXIES
-    # Who may tell the public API the visitor's address (CF-Connecting-IP): the
-    # cloudflared connector on the Docker network. Same format as above.
+    # Who may tell the public API the visitor's address (CF-Connecting-IP, else
+    # X-Forwarded-For): the cloudflared connector, which reaches api-public over
+    # the compose network. The default covers loopback and the private ranges
+    # Docker hands out. Env PUBLIC_TRUSTED_PROXIES, same format as above.
     public_trusted_proxies: Annotated[tuple[IPvAnyNetwork, ...], NoDecode] = DEFAULT_TRUSTED_PROXIES
     otel_exporter_otlp_endpoint: str | None = None
 
