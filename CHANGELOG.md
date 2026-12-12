@@ -8,6 +8,53 @@ Every version lives in `pyproject.toml` (root, `core`, `api`, `worker`) and in
 `widget/package.json` and `dashboard/package.json`. The release workflow
 refuses a release whose tag does not match all of them.
 
+## [1.0.0] - 2026-12-12
+
+### Breaking changes
+- `SCB_DATA_DIR` must be set in `.env`. Compose no longer falls back to a
+  built-in folder and refuses to start without it. `.env.example` sets
+  `./data`; when upgrading, point it at your existing data folder (the old
+  default was `/root/simple_bot_data`), or your data will not be found.
+- Migration 0007 runs on start-up. It adds session timestamps and device
+  details for the session list, two-factor recovery codes, and the remote
+  console settings.
+- New compose service `console-tunnel`. It runs from the API image, stays idle
+  until you turn remote access on in the dashboard, and needs nothing in
+  `.env`. Take the new `deploy/compose.yaml` when you upgrade.
+
+### Added
+- New look, "Margin", across the dashboard and the chat widget, with a new
+  logo: a speech bubble with a footnote mark. The logo files and brand guide
+  are in `brand/`.
+- Session management under Access and security: see every device signed in to
+  your account, sign one out, or sign out everywhere else. Sessions now also
+  end after 30 minutes without activity, on top of the 12-hour limit.
+- Two-factor recovery codes: generate a set of 10 one-time codes and use one
+  in place of an authenticator code at sign-in. The dashboard shows how many
+  are left.
+- Remote console: reach the dashboard on its own domain through its own
+  Cloudflare Tunnel, behind Cloudflare Access, without touching the chat
+  tunnel. Set it up and check it under Access and security.
+
+### Changed
+- `deploy/compose.yaml` is simpler: all services share the default compose
+  network, and the data folder comes from `SCB_DATA_DIR` in `.env`.
+- The README and getting-started guides describe a plain Docker Compose
+  install.
+
+### Fixed
+- Sign-in throttling also counts failed attempts per account across all
+  addresses, and counts each attempt before the password is checked, so a
+  burst of parallel guesses can no longer slip past the limit. Wrong current
+  passwords on a password change are throttled too.
+- Client addresses come from `CF-Connecting-IP` and forwarded headers only when
+  the request arrives through a trusted proxy, so they can't be spoofed to
+  dodge scoring and bans.
+- Dashboard cookies keep their `Secure` flag behind an HTTPS proxy or tunnel.
+- The dashboard and the chat widget fail gracefully: a lost connection, an
+  expired session or an unavailable service shows a clear message and a way
+  to retry instead of a blank page or a stuck spinner.
+
 ## [0.1.3] - 2026-12-11
 
 ### Upgrade note

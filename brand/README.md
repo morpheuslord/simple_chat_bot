@@ -76,7 +76,8 @@ Never set text in it.
 ## Do
 
 - Use the files as they are, in the colours given here.
-- Put the mark on Paper, Surface or a dark ink background with enough contrast.
+- Put `mark.svg` on Paper or Surface. On a dark background, use `lockup-dark.svg`
+  (paper-white lines) or the app icon; the ink-coloured mark disappears there.
 - Use the solid mark or app icon when the outline would get muddy.
 
 ## Don't
