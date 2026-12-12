@@ -225,7 +225,10 @@ class TestScoresAndPolicy:
         out = (await admin.get(f"/scores/{visitor.ip_hash}")).json()
         assert out["current_score"] == 12.0
         assert [e["event"] for e in out["events"]] == ["injection"]
-        admin.clock.advance(3600)
+        # Keep the admin session alive across the hour: it ends after 30 idle minutes.
+        for step in (1500, 1500, 600):
+            admin.clock.advance(step)
+            assert (await admin.get("/auth/me")).status_code == 200
         assert (await admin.get(f"/scores/{visitor.ip_hash}")).json()["current_score"] == 6.0
 
     async def test_policy_is_stored_in_the_gateways_format(self, admin: RealHarness) -> None:

@@ -9,9 +9,11 @@ from uuid import UUID, uuid4
 
 import pytest
 from scb_api.admin.errors import Conflict
+from scb_api.admin.ports import RemoteAccessRecord
 from scb_api.admin.runtime import AdminRuntime
 from scb_api.admin.security.sessions import SessionManager
 from scb_api.admin.services.identity import AdminIpHasher, SqlAuditSink
+from scb_api.admin.services.remote_access import SqlRemoteAccessStore
 from scb_core.abuse import IdentityResolver
 from scb_core.crypto import DecryptionError
 from scb_core.db.enums import AdminRole
@@ -312,6 +314,12 @@ class TestRolesOnPostgres:
 async def test_session_list_touch_and_revoke_in_the_database(real: RealHarness) -> None:
     """Sessions from two sign-ins: listed with their route, touched, revoked one by one."""
     assert real.client is not None
+    # The console route is refused while remote access is off, so turn it on first.
+    await SqlRemoteAccessStore(real.database).save(
+        RemoteAccessRecord(
+            enabled=True, console_domain="console.example.com", tunnel_token_sealed=b"x"
+        )
+    )
     real.client.headers["X-SCB-Route"] = "console"
     rec = await real.add_admin()
     await real.sign_in()
