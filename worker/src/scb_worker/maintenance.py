@@ -11,13 +11,43 @@ from datetime import timedelta
 from scb_core.clock import Clock
 from scb_core.db import Database
 from scb_core.redis_store import RedisStore
+from scb_core.settings import ADMIN_SESSION_IDLE_TTL_S
 from sqlalchemy import text
 
 log = logging.getLogger(__name__)
 
 
+class SessionPurger:
+    """Deletes admin sessions that can no longer be used.
+
+    A session is dead once it is past its absolute expiry or has been idle
+    longer than the idle timeout. The API already refuses such sessions; this
+    only keeps `admin_sessions` from growing forever.
+    """
+
+    def __init__(
+        self, database: Database, clock: Clock, idle_ttl_s: int = ADMIN_SESSION_IDLE_TTL_S
+    ) -> None:
+        self._database = database
+        self._clock = clock
+        self._idle = timedelta(seconds=idle_ttl_s) if idle_ttl_s > 0 else None
+
+    async def run(self) -> int:
+        """Delete dead sessions. Returns how many went."""
+        now = self._clock.now()
+        query = "DELETE FROM admin_sessions WHERE expires_at <= :now"
+        params: dict[str, object] = {"now": now}
+        if self._idle is not None:
+            query += " OR last_seen_at < :idle_cutoff"
+            params["idle_cutoff"] = now - self._idle
+        async with self._database.session() as session:
+            result = await session.execute(text(query), params)
+            await session.commit()
+        return int(result.rowcount)  # type: ignore[attr-defined]
+
+
 class RetentionCleaner:
-    """Deletes old request logs and their usage rows.
+    """Deletes old request logs and their usage rows, and dead admin sessions.
 
     Requests that active bans point to as evidence are kept, so a ban's
     evidence never disappears while the ban is in force.
@@ -29,9 +59,17 @@ class RetentionCleaner:
         self._database = database
         self._clock = clock
         self._retention = timedelta(days=retention_days)
+        self._sessions = SessionPurger(database, clock)
 
     async def run(self) -> int:
         """Delete everything past retention. Returns the number of requests removed."""
+        try:
+            purged = await self._sessions.run()
+        except Exception:
+            log.exception("purging expired admin sessions failed")
+        else:
+            if purged:
+                log.info("purged %d expired admin sessions", purged)
         now = self._clock.now()
         params = {"cutoff": now - self._retention, "now": now, "batch": self.BATCH}
         total = 0

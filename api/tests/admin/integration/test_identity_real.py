@@ -10,6 +10,7 @@ from uuid import UUID, uuid4
 import pytest
 from scb_api.admin.errors import Conflict
 from scb_api.admin.runtime import AdminRuntime
+from scb_api.admin.security.sessions import SessionManager
 from scb_api.admin.services.identity import AdminIpHasher, SqlAuditSink
 from scb_core.abuse import IdentityResolver
 from scb_core.crypto import DecryptionError
@@ -279,3 +280,35 @@ class TestRolesOnPostgres:
         assert [e.event for e in events] == ["admin.admin.create", "admin.admin.update"]
         assert events[1].details["role"] == "custom"
         assert "another-long-password" not in str([e.details for e in events])
+
+
+async def test_session_list_touch_and_revoke_in_the_database(real: RealHarness) -> None:
+    """Sessions from two sign-ins: listed with their route, touched, revoked one by one."""
+    assert real.client is not None
+    real.client.headers["X-SCB-Route"] = "console"
+    rec = await real.add_admin()
+    await real.sign_in()
+    real.client.headers.pop("X-SCB-Route")
+    first = real.client.cookies["__Host-scb_session"]
+    real.client.cookies.clear()
+    await real.sign_in()
+    listed = (await real.get("/auth/sessions")).json()["items"]
+    assert [(s["current"], s["route"]) for s in listed] == [(True, "local"), (False, "console")]
+    async with real.database.session() as s:
+        rows = {r.id: r for r in await s.scalars(select(AdminSession))}
+    assert all(r.created_at == r.last_seen_at for r in rows.values())
+
+    real.clock.advance(61)
+    assert (await real.get("/auth/me")).status_code == 200
+    async with real.database.session() as s:
+        seen = await s.scalar(
+            select(AdminSession.last_seen_at).where(AdminSession.id == UUID(listed[0]["id"]))
+        )
+    assert seen == real.clock.now()
+
+    store = real.services.sessions
+    assert not await store.delete_by_id(uuid4(), UUID(listed[1]["id"]))
+    assert await store.delete_by_id(rec.id, UUID(listed[1]["id"]))
+    left = {r.token_hash for r in await store.list_for_admin(rec.id)}
+    assert SessionManager.hash_token(first) not in left and len(left) == 1
+    assert (await real.post("/auth/sessions/revoke-others")).json() == {"revoked": 0}
