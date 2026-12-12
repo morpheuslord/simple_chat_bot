@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import base64
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -97,6 +97,29 @@ class MemoryEphemeral:
     async def ttl(self, key: str) -> int:
         item = self._live(key)
         return int((item[1] - self._clock.now()).total_seconds()) if item else 0
+
+
+class MemoryRecoveryCodes:
+    """In-memory RecoveryCodeStore: an admin's set of unused code hashes."""
+
+    def __init__(self) -> None:
+        self.rows: dict[UUID, set[str]] = {}
+
+    async def replace(self, admin_id: UUID, code_hashes: Sequence[str]) -> None:
+        self.rows[admin_id] = set(code_hashes)
+
+    async def consume(self, admin_id: UUID, code_hash: str) -> bool:
+        codes = self.rows.get(admin_id, set())
+        if code_hash not in codes:
+            return False
+        codes.discard(code_hash)
+        return True
+
+    async def count(self, admin_id: UUID) -> int:
+        return len(self.rows.get(admin_id, set()))
+
+    async def clear(self, admin_id: UUID) -> None:
+        self.rows.pop(admin_id, None)
 
 
 class MemoryDirectory:

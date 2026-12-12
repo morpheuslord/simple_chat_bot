@@ -160,6 +160,8 @@ class AuthService:
             await self._check_code(admin, token, SessionManager.LOGIN, code, pending.setup_secret)
             if enrolling:
                 codes = await self._first_recovery_codes(admin.id)
+                # Reloaded so the record shows the secret that was just saved.
+                admin = await self._active_admin(admin.id)
         session_token = await self._sessions.create_session(admin.id, ip, user_agent, route)
         return VerifiedLogin(
             admin,
