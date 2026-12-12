@@ -62,14 +62,16 @@ describe("WidgetBridge", () => {
   it("derives the optional colours with the widget's own palette", () => {
     const look = BotForm.defaultLook();
     const light = WidgetBridge.derivedColors(look, "light");
-    // The visitor bubble falls back to the accent; the other two are tints of the surface.
-    expect(light.user_bubble.toLowerCase()).toBe("#2563eb");
+    // Margin: in light the visitor bubble falls back to the ink (text) colour; the other two are tints of the surface.
+    expect(light.user_bubble.toLowerCase()).toBe("#111827");
+    // In dark the ink is light, so the accent carries the visitor's bubble.
+    expect(WidgetBridge.derivedColors(look, "dark").user_bubble.toLowerCase()).toBe("#2563eb");
     expect(light.bot_bubble).toMatch(/^#[0-9a-f]{6}$/i);
     expect(light.header_background).toMatch(/^#[0-9a-f]{6}$/i);
     expect(WidgetBridge.derivedColors(look, "dark").bot_bubble).not.toBe(light.bot_bubble);
     // Junk colours fall back to the widget defaults rather than throwing.
     look.colors.accent = "nope";
-    expect(WidgetBridge.derivedColors(look, "light").user_bubble.toLowerCase()).toBe("#2563eb");
+    expect(WidgetBridge.derivedColors(look, "dark").user_bubble.toLowerCase()).toBe("#3341d6");
   });
 
   it("builds a srcdoc with the stylesheet and no scripts", () => {
@@ -171,7 +173,8 @@ describe("WidgetStage", () => {
     s.show(content((c) => ((c.logoUrl = "https://evil.example.com/x.png"), (c.bubbleIconUrl = "javascript:alert(1)"))), view({ state: "launcher" }));
     expect(doc().querySelector(".scb-avatar-lg img")).toBeNull();
     expect(doc().querySelector("img.scb-launcher-open")).toBeNull();
-    expect(doc().querySelector(".scb-avatar-lg")?.getAttribute("data-initials")).toBeTruthy();
+    // Without a usable logo the avatar shows the Margin mark instead.
+    expect(doc().querySelector(".scb-avatar-lg .scb-avatar-mark")).not.toBeNull();
   });
 
   it("renders hostile text as text", () => {
