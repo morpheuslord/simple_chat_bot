@@ -35,6 +35,7 @@ from .services.identity import (
     RedisEphemeralStore,
     SqlAdminDirectory,
     SqlAuditSink,
+    SqlRecoveryCodeStore,
     SqlSessionStore,
 )
 from .services.knowledge import SqlKnowledgeService
@@ -68,6 +69,7 @@ class AdminRuntime:
     """Wires the real services from AppSettings, a Database and a RedisStore."""
 
     CSRF_LABEL = "scb/admin/csrf/v1"
+    RECOVERY_LABEL = "scb/admin/recovery-codes/v1"
     IP_HASH_LABEL = "scb/ip-hash/v1"  # the gateway hashes addresses with this label too
 
     def __init__(
@@ -98,6 +100,7 @@ class AdminRuntime:
         return AdminConfig(
             environment=s.environment.value,
             csrf_key=self._keys.derive(self.CSRF_LABEL),
+            recovery_code_key=self._keys.derive(self.RECOVERY_LABEL),
             media_dir=str(s.media_dir),
             bootstrap_email=s.admin_bootstrap_email,
             bootstrap_password=s.admin_bootstrap_password,
@@ -131,6 +134,7 @@ class AdminRuntime:
             ephemeral=RedisEphemeralStore(self._redis),
             directory=SqlAdminDirectory(db),
             sessions=SqlSessionStore(db),
+            recovery_codes=SqlRecoveryCodeStore(db),
             audit_sink=SqlAuditSink(db, AdminIpHasher(resolver)),
             bots=BotAdminService(repository, db, files, s.chat_domain, a.factory, a.cache),
             knowledge=knowledge,
