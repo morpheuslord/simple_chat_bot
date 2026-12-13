@@ -27,6 +27,13 @@ class ScoreState(StrEnum):
     BAN = "ban"
 
 
+class EnforcementMode(StrEnum):
+    """``enforce`` bans; ``monitor`` records who would have been banned and bans no one."""
+
+    ENFORCE = "enforce"
+    MONITOR = "monitor"
+
+
 class GatewayPolicy(BaseModel):
     """Every tunable number the public gateway uses (spec sections 7 and 9).
 
@@ -42,6 +49,15 @@ class GatewayPolicy(BaseModel):
     throttle_threshold: int = Field(default=20, ge=1)
     ban_threshold: int = Field(default=35, ge=1)
     score_half_life_s: int = Field(default=3600, ge=60)
+
+    # Graded bans (1.0.0): soft signals alone never ban; see events.SignalStrength.
+    enforcement: EnforcementMode = EnforcementMode.ENFORCE
+    soft_score_cap: int = Field(default=30, ge=1)
+    hard_points_for_ban: int = Field(default=10, ge=1)
+    medium_events_for_ban: int = Field(default=4, ge=1)
+    signal_window_s: int = Field(default=3600, ge=60)
+    trusted_after_replies: int = Field(default=5, ge=1)
+    trusted_point_factor: float = Field(default=0.5, ge=0, le=1)
 
     ban_durations_s: tuple[int, ...] = Field(default=(3600, 86400, 604800), min_length=1)
     permanent_flag_bans: int = Field(default=3, ge=1)
@@ -66,6 +82,8 @@ class GatewayPolicy(BaseModel):
     def _check_order(self) -> Self:
         if not self.warn_threshold <= self.throttle_threshold <= self.ban_threshold:
             raise ValueError("thresholds must satisfy warn <= throttle <= ban")
+        if self.soft_score_cap < self.throttle_threshold:
+            raise ValueError("the soft score cap cannot be below the throttle threshold")
         if self.session_idle_ttl_s > self.session_absolute_ttl_s:
             raise ValueError("idle session TTL cannot exceed the absolute TTL")
         if any(seconds <= 0 for seconds in self.ban_durations_s):
