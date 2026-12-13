@@ -21,3 +21,6 @@ graphify-out
 docs
 **/tests
 *.md
+# Default SCB_DATA_DIR: live database files, never part of an image (and not
+# readable by the build when postgres owns them).
+deploy/data

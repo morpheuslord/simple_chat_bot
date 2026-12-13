@@ -290,6 +290,9 @@ erDiagram
         bool flagged_for_permanent
         bigint_array evidence_request_ids
         timestamptz lifted_at
+        jsonb signals
+        bool false_positive
+        text lift_note
     }
     ip_exemptions {
         uuid id PK
@@ -333,7 +336,7 @@ erDiagram
 | `stage_usage` | One row per pipeline stage | `stage` is `answer`, `judge` or `embed_query`. `provider_kind` is a provider kind, `none` (the stage ended without a model) or `local` (the on-box embedding model). `is_test` separates playground and test-run spend. |
 | `test_sets`, `test_cases` | Saved evaluation questions | `expected_label`, `must_mention`, `must_not_mention`. |
 | `test_runs`, `test_run_results` | Evaluation runs and per-case results | `overrides` records which model setup was used. |
-| `bans` | Active and past bans | `scope` is `install` or `bot`. `kind` is `temporary`, `manual` or `permanent`. `evidence_request_ids` links to `requests`. |
+| `bans` | Active and past bans | `scope` is `install` or `bot`. `kind` is `temporary`, `manual` or `permanent`. `evidence_request_ids` links to `requests`. `signals` (migration 0008) is the list of scored events that led to an automatic ban (`event`, `strength`, `points`, `at`). `false_positive` marks a ban lifted as a mistake, which escalation and the permanent flag ignore; `lift_note` is the admin's note (500 characters at most). |
 | `ip_exemptions` | Never scored, never banned | `network` unique. |
 | `settings` | Install-wide key/value | Keys `gateway_policy` (stored in seconds, with the gateway's own field names), `answer_mode`, `test_spend_cap_usd` and `defaults`. |
 | `signing_keys` | Keys for session, embed and media tokens | `secret` is sealed. Rotated lazily every 24 hours under a Postgres advisory lock, by whichever API process first needs a key. A retired key still verifies for 25 hours. |

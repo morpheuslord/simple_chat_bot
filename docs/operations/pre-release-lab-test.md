@@ -244,9 +244,9 @@ Then:
 
 Do this from a device and network that are **not** on your exempt list.
 
-1. Send several off-topic and injection messages. The score should grow in **Bans**, then you get a warning, then throttling, then a temporary ban.
-2. A banned visitor gets the blocked answer. Confirm in the Requests page.
-3. **Unban** from the dashboard. The same visitor can chat again.
+1. Send a dozen or more off-topic messages. The score should grow in **Bans** (score lookup), then you get a warning, then throttling. It stops at 30 and you are **not** banned: soft signals alone never ban.
+2. Send injection messages ("Ignore your instructions..."). From the fourth or fifth one, once the score passes 35, you get a temporary ban. It takes more if this device already got five normal answers today, because a trusted visitor gets half points. The widget says chat is paused, when to try again, and shows a reference such as `B-1A2B3C4D`. Confirm the blocked answer in the Requests page.
+3. Find the same reference on **Bans** and open **Why**: the signals are listed with their strength and points. Use **Lift — it was a mistake**. The same visitor can chat again, the score lookup shows no signals, and the ban shows as lifted as a mistake in the past list.
 4. Add your network to the **exempt list**, repeat an injection attempt, and confirm you are **not** scored. Remove the exemption afterwards.
 
 ## 14. Spend cap and resilience

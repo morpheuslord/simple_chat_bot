@@ -38,6 +38,16 @@ docker compose -p <project> logs --tail 100 api-admin api-public worker
 | Address is banned | Check **Bans**. Lift or exempt the address. |
 | Origin has a trailing path or wrong scheme | Origins are `scheme://host[:port]` only. |
 
+## A visitor says chat is paused
+
+The widget tells a banned visitor that chat is paused for their connection, when to try again, and a reference such as `B-1A2B3C4D`.
+
+| Likely cause | Fix |
+|---|---|
+| A temporary ban from hard or repeated medium signals | Find the reference on **Bans** and open **Why** to see the signals. If the ban was wrong, use **Lift — it was a mistake**, so it does not count towards longer bans. |
+| A manual ban covering their address range | Lift it, or narrow it. |
+| Too many genuine visitors banned after a policy change | Set enforcement to "Monitor only" on **Settings** while you tune the numbers. Would-be bans go to the `api-public` log. |
+
 ## "Always reverify" or Turnstile loops
 
 | Likely cause | Fix |

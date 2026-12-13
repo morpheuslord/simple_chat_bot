@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 # Worker image. Build from the repository root:
 #   docker buildx build --platform linux/amd64,linux/arm64 -f worker/Dockerfile .
-# Models are baked in at build time; the container runs offline with a read-only root.
+# Models are baked in at build time, so the container runs offline.
 
 # Python and the Debian release (trixie) are pinned so neither changes with an
 # unrelated rebuild; bump them on purpose together with the apt packages below.
