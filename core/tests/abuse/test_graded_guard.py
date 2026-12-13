@@ -275,3 +275,37 @@ async def test_forgive_wipes_score_signals_and_reverify_but_keeps_good_replies(
     assert (explanation.score, explanation.signals, explanation.good_replies) == (0.0, [], 3)
     standing = await guard.standing(identity, None)
     assert (standing.score, standing.reverify_after) == (0.0, None)
+
+
+async def test_soft_flood_at_the_cap_does_not_wash_out_hard_evidence(
+    build: Build, identity: ClientIdentity, clock: FrozenClock
+) -> None:
+    guard, bans = await build()
+    await guard.record(ScoringEvent.TAMPERING, identity, None)
+    # At the cap every soft event still adds the sliver the score decayed by.
+    for i in range(SignalLog.KEEP + 30):
+        await guard.record(SOFT[i % len(SOFT)], identity, None)
+        clock.advance(5)
+    outcome = await guard.record(ScoringEvent.INJECTION, identity, None)
+    assert outcome.state is ScoreState.BAN and outcome.ban is not None
+    assert bans.imposed[0]["signals"][0].event is ScoringEvent.TAMPERING
+
+
+async def test_a_soft_event_in_the_ban_range_never_bans(
+    build: Build, identity: ClientIdentity, database: Database, bot_factory: BotFactory
+) -> None:
+    guard, bans = await build()
+    bot = await bot_factory()
+    first = await guard.record(ScoringEvent.TAMPERING, identity, bot)
+    for _ in range(3):
+        await guard.record(ScoringEvent.TAMPERING, identity, bot)
+    ban = (await guard.standing(identity, bot)).ban
+    assert first.ban is None and ban is not None
+    await bans.lift(ban.id)  # a plain lift that leaves the score (and evidence) in place
+    soft = await guard.record(ScoringEvent.OFF_TOPIC, identity, bot)
+    assert soft.score >= 35
+    assert (soft.state, soft.held_back, soft.ban) == (ScoreState.THROTTLED, True, None)
+    assert len(bans.imposed) == 1 and await ban_count(database) == 1
+    hard = await guard.record(ScoringEvent.HEADER_MISMATCH, identity, bot)
+    assert hard.ban is not None and hard.ban.id != ban.id
+    assert [call["reason"] for call in bans.imposed] == ["tampering", "header_mismatch"]

@@ -86,6 +86,40 @@ class TestSignalLog:
         with pytest.raises(ValueError):
             await log.recent("ip", 0)
 
+    async def test_soft_signals_never_push_out_hard_evidence(
+        self, redis_store: RedisStore, clock: FrozenClock
+    ) -> None:
+        log = SignalLog(redis_store, clock)
+        await log.push("ip", signal(clock, ScoringEvent.TAMPERING), 3600)
+        for _ in range(SignalLog.KEEP + 20):
+            clock.advance(1)
+            soft = BanSignal(
+                event=ScoringEvent.OFF_TOPIC,
+                strength=SignalStrength.SOFT,
+                points=0.01,
+                at=clock.now(),
+            )
+            await log.push("ip", soft, 3600)
+        kept = await log.recent("ip", 3600)
+        assert len(kept) == SignalLog.KEEP
+        assert kept[0].event is ScoringEvent.TAMPERING
+        assert kept[1].at == clock.now() - timedelta(seconds=SignalLog.KEEP - 2)
+        assert kept[-1].at == clock.now()
+
+    async def test_a_full_list_of_hard_evidence_drops_the_new_soft_signal(
+        self, redis_store: RedisStore, clock: FrozenClock
+    ) -> None:
+        log = SignalLog(redis_store, clock)
+        for _ in range(SignalLog.KEEP):
+            await log.push("ip", signal(clock), 3600)
+        soft = BanSignal(
+            event=ScoringEvent.OFF_TOPIC, strength=SignalStrength.SOFT, points=2, at=clock.now()
+        )
+        await log.push("ip", soft, 3600)
+        kept = await log.recent("ip", 3600)
+        assert len(kept) == SignalLog.KEEP
+        assert all(s.strength is SignalStrength.HARD for s in kept)
+
 
 class TestCappedAdd:
     async def test_cap_clips_the_points_added(
