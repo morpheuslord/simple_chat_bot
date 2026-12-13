@@ -31,7 +31,8 @@ export interface Range {
   max: number;
 }
 
-const LIMITS = {
+/** A bot's whole-number limits, as the server checks them (core BotLimits). */
+export const LIMIT_RANGES = {
   max_message_chars: { min: 1, max: 4000 },
   messages_per_session: { min: 1, max: 1000 },
   bot_messages_per_minute: { min: 1, max: 100000 },
@@ -55,7 +56,7 @@ const LOOK_DEFAULTS: BotLook = {
   logo_media_id: null,
   bubble_icon_media_id: null,
   bubble_position: "bottom-right",
-  colors: { accent: "#2563EB", background: "#FFFFFF", text: "#111827", user_bubble: null, bot_bubble: null, header_background: null },
+  colors: { accent: "#3341D6", background: "#FFFFFF", text: "#111827", user_bubble: null, bot_bubble: null, header_background: null },
   greeting: "Hi! Ask me anything about our product.",
   placeholder: "Type your question...",
   privacy_notice: "Messages and your IP address are logged to run and protect this chat.",
@@ -375,7 +376,7 @@ export class BotForm {
     }
     const colors = isPlain(look.colors) ? look.colors : ({} as Partial<BotLook["colors"]>);
     for (const key of ["accent", "background", "text"] as const) {
-      if (!BotForm.isColor(colors[key])) e[`look.colors.${key}`] = "Use #rrggbb, for example #2563EB.";
+      if (!BotForm.isColor(colors[key])) e[`look.colors.${key}`] = "Use #rrggbb, for example #3341D6.";
     }
     for (const key of OPTIONAL_COLORS) {
       const v = colors[key];
@@ -457,7 +458,7 @@ export class BotForm {
     if (draft.ctaLinks.length > BotForm.maxCtaLinks) e.cta = `At most ${BotForm.maxCtaLinks} links.`;
     if (BotForm.chars(draft.contact) > 200) e.contact = "At most 200 characters.";
     BotForm.validateLook(draft.look, e);
-    for (const [key, range] of Object.entries(LIMITS)) {
+    for (const [key, range] of Object.entries(LIMIT_RANGES)) {
       const text = draft.limits[key as keyof BotConfig["limits"]];
       const n = Number(text);
       if (text.trim() === "" || !Number.isInteger(n) || n < range.min || n > range.max) e[`limits.${key}`] = `Whole number ${range.min} to ${range.max}.`;

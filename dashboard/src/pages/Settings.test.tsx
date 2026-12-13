@@ -74,6 +74,35 @@ describe("SettingsForm graded bans", () => {
     expect(e.medium_events_for_ban).toBeDefined();
   });
 
+  it("holds every field to the server's bounds", () => {
+    const d = SettingsForm.fromSettings(settings);
+    d.policy.ban_at = "1001";
+    d.policy.score_half_life_minutes = "10081";
+    d.policy.permanent_flag_window_days = "366";
+    d.policy.medium_events_for_ban = "101";
+    d.escalation = "1, 2, 3, 4, 5, 6, 7";
+    d.limits.max_message_chars = "4001";
+    d.limits.max_output_tokens = "8";
+    d.limits.daily_spend_cap_usd = "2.005";
+    const e = SettingsForm.validate(d);
+    expect(e.ban_at).toMatch(/from 1 to 1000/);
+    expect(e.score_half_life_minutes).toMatch(/from 1 to 10080/);
+    expect(e.permanent_flag_window_days).toMatch(/from 1 to 365/);
+    expect(e.medium_events_for_ban).toMatch(/from 1 to 100/);
+    expect(e.escalation).toMatch(/up to 6/);
+    expect(e["limits.max_message_chars"]).toMatch(/from 1 to 4000/);
+    expect(e["limits.max_output_tokens"]).toMatch(/from 16 to 16000/);
+    expect(e["limits.daily_spend_cap_usd"]).toBeDefined();
+    expect(SettingsForm.parseEscalation("1, 8761")).toBeNull();
+    expect(SettingsForm.parseEscalation("1, 24, 168, 720, 2160, 8760")).toEqual([1, 24, 168, 720, 2160, 8760]);
+  });
+
+  it("lets new bots send no history", () => {
+    const d = SettingsForm.fromSettings(settings);
+    d.limits.history_turns = "0";
+    expect(SettingsForm.validate(d)["limits.history_turns"]).toBeUndefined();
+  });
+
   it("accepts a trust factor of 0 and 1", () => {
     const d = SettingsForm.fromSettings(settings);
     for (const v of ["0", "1", "0.25"]) {
