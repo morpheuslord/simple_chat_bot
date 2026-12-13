@@ -69,6 +69,18 @@ describe("Loader frame", () => {
     expect(frame.style.left).toBe("");
   });
 
+  it("sets its size and place !important so host page CSS cannot squash it", () => {
+    loader = Loader.fromScript(script({ src: `${CHAT}/loader.js`, "data-bot": "b_1" }));
+    const frame = frameOf(loader!);
+    for (const name of ["position", "width", "height", "right", "bottom", "margin", "padding", "max-height"]) {
+      expect(frame.style.getPropertyPriority(name)).toBe("important");
+    }
+    expect(frame.style.getPropertyValue("margin")).toMatch(/^0(px)?$/);
+    // A site can still hide the chat with its own CSS.
+    expect(frame.style.display).toBe("");
+    expect(frame.style.visibility).toBe("");
+  });
+
   it("supports the left position", () => {
     loader = Loader.fromScript(script({ src: `${CHAT}/loader.js`, "data-bot": "b_1", "data-position": "left" }));
     const frame = frameOf(loader!);

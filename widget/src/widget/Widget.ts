@@ -45,6 +45,8 @@ export class Widget {
         privacy_notice: typeof messages.privacy_notice === "string" ? messages.privacy_notice : "",
       },
       max_message_chars: Math.min(Math.max(max, 1), HARD_MAX_CHARS),
+      // The bot's "diagrams" setting; only an explicit false turns drawing off.
+      diagrams: c.diagrams !== false,
     };
   }
 

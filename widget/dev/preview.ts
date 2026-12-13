@@ -12,7 +12,8 @@
 //
 // The "State" toggle makes the stand-in API misbehave on the next message,
 // to show each graceful state: a slow answer, a provider failure, no
-// connection, a failed human check, an expired session and a rate limit.
+// connection, a failed human check, an expired session, a rate limit and a
+// paused (banned) chat.
 import widgetCss from "../src/widget/widget.css?inline";
 import { Loader } from "../src/loader/Loader";
 import { ChatApi } from "../src/widget/ChatApi";
@@ -54,7 +55,7 @@ interface Settings {
 }
 
 // What the stand-in API does with the next message.
-type Scenario = "normal" | "slow" | "provider" | "offline" | "turnstile" | "expired" | "limited";
+type Scenario = "normal" | "slow" | "provider" | "offline" | "turnstile" | "expired" | "limited" | "banned";
 
 const CHOICES = {
   look: ["default", "custom"],
@@ -71,7 +72,7 @@ const CHOICES = {
   density: ["comfortable", "compact"],
   shadow: ["soft", "none", "strong"],
   chat: ["sample", "empty"],
-  state: ["normal", "slow", "provider", "offline", "turnstile", "expired", "limited"],
+  state: ["normal", "slow", "provider", "offline", "turnstile", "expired", "limited", "banned"],
 } as const satisfies Record<Exclude<keyof Settings, "accent">, readonly string[]>;
 
 // The toggles that are part of a bot's look; changing one leaves the default.
@@ -126,6 +127,13 @@ class MockBackend implements Connectivity {
         return MockBackend.json({ error: "reverify", request_id: "preview" }, 401);
       case "limited":
         return MockBackend.json({ error: "slow_down", request_id: "preview" }, 429, { "Retry-After": "45" });
+      case "banned":
+        // A graded ban: the notice says when to come back and quotes the reference.
+        return MockBackend.json(
+          { error: "blocked", request_id: "preview", retry_after_s: 1200, reference: "B-1A2B3C4D" },
+          403,
+          { "Retry-After": "1200" },
+        );
       case "offline":
         // The connection drops; it comes back by itself after 6 seconds.
         this.up = false;

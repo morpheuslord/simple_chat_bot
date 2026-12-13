@@ -18,6 +18,10 @@ const MAX_WAIT_S = 300;
 const SLOW_AFTER_MS = 8000;
 // How long to wait between tries while a message waits for the connection.
 const RETRY_STEPS_S = [5, 10, 20, 30];
+// A paused chat opens again by itself after the server's wait, if the wait is
+// no longer than this; a longer one needs a reload. It also keeps the delay
+// far below the 24.8-day limit past which setTimeout fires at once.
+const MAX_PAUSE_TIMER_S = 7 * 24 * 3600;
 
 export interface Timers {
   set(fn: () => void, ms: number): unknown;
@@ -107,6 +111,8 @@ const MESSAGES = {
 // - a blocked visitor is told plainly that chat is paused for this
 //   connection, when to try again ("later" when the pause has no set end)
 //   and the reference to quote to the site owner, if the server sent one.
+//   Nothing more is sent, reopening the chat does not ask again, and a pause
+//   with a set end lifts by itself once it is over.
 export class ChatController {
   private panel: ChatPanel | null = null;
   private transcript: TranscriptEntry[] = [];
@@ -128,6 +134,9 @@ export class ChatController {
   private resumed = false;
   // A self-reload has been asked for; the page is about to go away.
   private reconnecting = false;
+  // The server paused chat for this connection; nothing is sent until the
+  // pause is over.
+  private paused = false;
 
   constructor(
     private readonly config: ScbConfig,
@@ -212,7 +221,7 @@ export class ChatController {
   }
 
   async handleSend(raw: string): Promise<void> {
-    if (this.sending || this.cooldown || this.queued !== null) return;
+    if (this.paused || this.sending || this.cooldown || this.queued !== null) return;
     const text = raw.trim();
     if (text === "") return;
     const max = this.config.max_message_chars;
@@ -364,7 +373,8 @@ export class ChatController {
   }
 
   private async verifyQuietly(): Promise<void> {
-    if (this.session.current() || this.verification) return;
+    // A paused visitor is refused again; reopening the chat must not ask.
+    if (this.paused || this.session.current() || this.verification) return;
     if (!this.net.online()) {
       this.showNotice(MESSAGES.offlineIdle, "warn", null);
       return;
@@ -403,10 +413,7 @@ export class ChatController {
         this.startCooldown(error.retryAfter, text);
         break;
       case "blocked":
-        // Replaces any notice offering an action: nothing can be sent now.
-        this.dropNotice();
-        this.view.addPausedNotice(MESSAGES.paused(error.retryAfter), error.reference, MESSAGES.pausedReference);
-        this.view.setBlocked(true);
+        this.pause(error.retryAfter, error.reference);
         break;
       case "bad_request":
         this.view.addMessage("system", MESSAGES.badRequest);
@@ -425,9 +432,33 @@ export class ChatController {
     }
   }
 
+  // Chat is paused for this connection: say so once, stop anything waiting to
+  // go out, and lock the input. When the pause has a set end the chat opens
+  // again by itself once it is over.
+  private pause(retryAfter: number | null, reference: string | null): void {
+    // Replaces any notice offering an action: nothing can be sent now.
+    this.dropNotice();
+    this.cancelRetry();
+    this.queued = null;
+    this.paused = true;
+    this.refreshBusy();
+    this.view.addPausedNotice(MESSAGES.paused(retryAfter), reference, MESSAGES.pausedReference);
+    this.view.setBlocked(true);
+    if (retryAfter === null || retryAfter > MAX_PAUSE_TIMER_S) return;
+    this.timers.set(() => this.resume(), Math.max(1, retryAfter) * 1000);
+  }
+
+  private resume(): void {
+    if (!this.paused) return;
+    this.paused = false;
+    this.view.setBlocked(false);
+    this.showNotice(MESSAGES.sendAgainReady, "info", null);
+    this.refreshBusy();
+  }
+
   // Sends the failed message again, or just verifies when there was none.
   private retry(text: string | null): void {
-    if (this.sending || this.reconnecting) return;
+    if (this.paused || this.sending || this.reconnecting) return;
     if (text === null) {
       this.dropNotice();
       void this.verifyQuietly();
@@ -458,13 +489,14 @@ export class ChatController {
   }
 
   private backOnline(): void {
+    if (this.paused) return;
     if (this.queued !== null) this.flushQueue();
     else if (this.notice && !this.session.current() && this.view.isOpen()) this.retry(null);
   }
 
   private flushQueue(): void {
     const text = this.queued;
-    if (text === null || this.sending || this.reconnecting) return;
+    if (text === null || this.paused || this.sending || this.reconnecting) return;
     this.queued = null;
     this.cancelRetry();
     void this.attempt(text);
@@ -498,7 +530,7 @@ export class ChatController {
     this.timers.set(() => {
       this.cooldown = false;
       this.refreshBusy();
-      if (text !== null && !this.sending && this.queued === null) {
+      if (text !== null && !this.paused && !this.sending && this.queued === null) {
         this.showNotice(MESSAGES.sendAgainReady, "info", { label: MESSAGES.sendAgain, run: () => this.retry(text) });
       }
     }, wait * 1000);

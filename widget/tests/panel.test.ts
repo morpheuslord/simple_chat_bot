@@ -218,6 +218,35 @@ describe("header and messages", () => {
     expect(h.host.querySelector(".scb-panel > .scb-lightbox")).not.toBeNull();
     expect(document.activeElement?.getAttribute("aria-label")).toBe("Close image");
   });
+
+  it("keeps focus in the image preview and gives it back when it closes", async () => {
+    const h = buildHarness({ mode: "bubble" });
+    h.panel.open();
+    await settle();
+    h.server.queueChat(
+      () =>
+        new Response(
+          JSON.stringify({ reply: "pic", label: "answered", images: [{ url: "/v1/media/i?sig=s", caption: "Ports" }], messages_left: 5, notice: null }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+    );
+    await h.send("x");
+    const thumb = h.host.querySelector<HTMLButtonElement>(".scb-thumb");
+    thumb?.focus();
+    thumb?.click();
+    const tab = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
+    document.dispatchEvent(tab);
+    expect(tab.defaultPrevented).toBe(true);
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("Close image");
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(h.host.querySelector(".scb-lightbox")).toBeNull();
+    expect(document.activeElement).toBe(thumb);
+    // Escape closed only the preview; the chat stays open.
+    expect(h.panel.isOpen()).toBe(true);
+    thumb?.click();
+    h.host.querySelector<HTMLButtonElement>(".scb-lightbox-close")?.click();
+    expect(document.activeElement).toBe(thumb);
+  });
 });
 
 describe("launcher and panel", () => {
