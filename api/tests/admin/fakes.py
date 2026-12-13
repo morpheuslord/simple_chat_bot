@@ -263,6 +263,16 @@ class MemorySessions:
             del self.rows[token_hash]
         return len(gone)
 
+    async def delete_stale(self, expired_by: datetime, idle_before: datetime | None) -> int:
+        def stale(r: SessionRecord) -> bool:
+            idle = idle_before is not None and r.last_seen_at < idle_before
+            return r.expires_at <= expired_by or idle
+
+        gone = [h for h, r in self.rows.items() if stale(r)]
+        for token_hash in gone:
+            del self.rows[token_hash]
+        return len(gone)
+
 
 class RecordingAudit:
     def __init__(self) -> None:

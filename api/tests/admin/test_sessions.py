@@ -85,6 +85,15 @@ class TestDeviceLabel:
                 " Chrome/131.0.0.0 Mobile Safari/537.36",
                 "Chrome on Android",
             ),
+            (
+                "Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) AppleWebKit/537.36 (KHTML, like Gecko)"
+                " Chrome/131.0.0.0 Safari/537.36",
+                "Chrome on ChromeOS",
+            ),
+            (
+                "Mozilla/5.0 (Windows NT 10.0; Microsoft Outlook 16.0.17126; Win64; x64)",
+                "Unknown browser on Windows",
+            ),
             ("curl/8.5.0", "curl"),
             ("Mozilla/5.0 (X11; Linux x86_64)", "Unknown browser on Linux"),
             ("", "Unknown browser"),
@@ -144,6 +153,31 @@ class TestList:
         rows = items((await desk.get("/auth/sessions")).json())
         assert [s["device"] for s in rows] == ["Firefox on Linux"]
         assert len(desk.sessions.rows) == 2  # still stored until purged or used
+
+    async def test_a_new_sign_in_purges_expired_and_idle_sessions(
+        self, two: tuple[Harness, Harness], browser: Browser
+    ) -> None:
+        desk, _ = two
+        await desk.add_admin(OTHER_EMAIL)
+        # Both browsers go quiet past the idle limit; then someone else signs in.
+        desk.clock.advance(30 * 60 + 1)
+        await browser(email=OTHER_EMAIL)
+        assert [r.user_agent for r in desk.sessions.rows.values()] == [IPHONE]
+        assert (await desk.get("/auth/me")).status_code == 401
+
+    async def test_without_an_idle_limit_only_expired_sessions_are_purged(self) -> None:
+        h = await Harness(session_idle_ttl_s=0).open()
+        try:
+            await h.add_admin()
+            await h.sign_in()
+            h.clock.advance(11 * 3600)
+            await h.sign_in()
+            assert len(h.sessions.rows) == 2  # quiet for 11 hours, but not expired
+            h.clock.advance(3600)
+            await h.sign_in()
+            assert len(h.sessions.rows) == 2  # the first one passed its 12 hours
+        finally:
+            await h.close()
 
     async def test_needs_a_session(self, harness: Harness) -> None:
         assert (await harness.get("/auth/sessions")).status_code == 401

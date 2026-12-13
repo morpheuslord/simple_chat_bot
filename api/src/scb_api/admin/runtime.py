@@ -13,6 +13,7 @@ from scb_core.abuse import (
     GatewayPolicyStore,
     IdentityResolver,
     ScoreKeeper,
+    SignalLog,
 )
 from scb_core.bots import BotRepository
 from scb_core.clock import Clock
@@ -169,9 +170,7 @@ class AdminRuntime:
         policies: GatewayPolicyStore,
     ) -> AbuseInspector:
         """The gateway's AbuseGuard, for score explanations and forgiving mistaken bans."""
-        from scb_core.abuse.signals import SignalLog
-
-        guard = AbuseGuard(
+        return AbuseGuard(
             scores=scores,
             signals=SignalLog(self._redis, self._clock),
             bans=bans,
@@ -180,7 +179,6 @@ class AdminRuntime:
             store=self._redis,
             clock=self._clock,
         )
-        return guard
 
     def build(self) -> FastAPI:
         return AdminAppFactory(self.config(), self.services()).build()

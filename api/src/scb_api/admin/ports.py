@@ -175,6 +175,11 @@ class SessionStore(Protocol):
         """Delete the admin's sessions (all but `keep_hash`); returns how many went."""
         ...
 
+    async def delete_stale(self, expired_by: datetime, idle_before: datetime | None) -> int:
+        """Delete every session that expired by `expired_by` or was last used before
+        `idle_before` (None: no idle limit); returns how many went."""
+        ...
+
 
 class RecoveryCodeStore(Protocol):
     """Keyed hashes of an admin's unused two-factor recovery codes."""
