@@ -14,6 +14,7 @@ from scb_core.abuse import (
     ScoreKeeper,
     ScoreState,
     ScoringEvent,
+    SignalLog,
     StaticPolicySource,
 )
 from scb_core.bots import BotConfig
@@ -43,7 +44,13 @@ async def parts(
     await bans.rebuild_mirror()
     await exemptions.rebuild_mirror()
     guard = AbuseGuard(
-        ScoreKeeper(redis_store, clock), bans, exemptions, policies, redis_store, clock
+        ScoreKeeper(redis_store, clock),
+        signals=SignalLog(redis_store, clock),
+        bans=bans,
+        exemptions=exemptions,
+        policies=policies,
+        store=redis_store,
+        clock=clock,
     )
     return guard, bans, exemptions
 
@@ -117,11 +124,27 @@ async def test_bot_weights_override_defaults(
     bot_factory: BotFactory,
 ) -> None:
     guard, _, _ = parts
+    bot = await bot_factory(config=BotConfig(score_weights={"injection": 40}))
+    outcome = await guard.record(ScoringEvent.INJECTION, identity, bot)
+    assert outcome.points == 40
+    assert outcome.score == pytest.approx(40)
+    # One medium event is not enough evidence: held at THROTTLED, not banned.
+    assert (outcome.state, outcome.held_back, outcome.ban) == (ScoreState.THROTTLED, True, None)
+
+
+async def test_heavy_soft_weight_is_capped_and_held_back(
+    parts: tuple[AbuseGuard, BanService, ExemptionList],
+    identity: ClientIdentity,
+    bot_factory: BotFactory,
+) -> None:
+    # Before 1.0.0 one off-topic question worth 40 banned outright.
+    guard, _, _ = parts
     bot = await bot_factory(config=BotConfig(score_weights={"off_topic": 40}))
     outcome = await guard.record(ScoringEvent.OFF_TOPIC, identity, bot)
-    assert outcome.points == 40
-    assert outcome.state is ScoreState.BAN
-    assert outcome.ban is not None
+    assert outcome.points == pytest.approx(30)
+    assert outcome.state is ScoreState.THROTTLED
+    assert outcome.held_back
+    assert outcome.ban is None
 
 
 async def test_exempt_networks_are_never_scored_or_banned(
