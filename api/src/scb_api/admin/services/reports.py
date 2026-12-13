@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import builtins
+import logging
+from collections.abc import Iterable
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any, ClassVar, cast
 from uuid import UUID
 
-from scb_core.abuse import ScoreKeeper
+from pydantic import ValidationError
 from scb_core.bots import ModelRef
 from scb_core.db import Database
 from scb_core.db.enums import (
@@ -29,7 +31,6 @@ from scb_core.db.models import (
     KnowledgeSource,
     Provider,
     RequestRecord,
-    SettingEntry,
     StageUsage,
 )
 from scb_core.llm import PriceTable, UsageRecorder
@@ -45,7 +46,7 @@ from scb_core.pipeline import OutcomeMix as CoreOutcomeMix
 from sqlalchemy import Select, and_, case, func, or_, select
 
 from ..errors import BadRequest, NotFound, ValidationFailed
-from ..ports import Clock
+from ..ports import AbuseInspector, Clock
 from ..schemas.common import Page, PageParams
 from ..schemas.lab import (
     ActualQuery,
@@ -72,6 +73,7 @@ from ..schemas.providers import (
 )
 from ..schemas.security import (
     BanOut,
+    BanSignalOut,
     ExemptionOut,
     RequestFilter,
     RequestRow,
@@ -80,7 +82,8 @@ from ..schemas.security import (
     StageUsageOut,
 )
 from .paging import OffsetPager
-from .policy import PolicyMapper
+
+logger = logging.getLogger(__name__)
 
 # Which request labels count as which outcome in the cost analysis.
 OUTCOME_LABELS: dict[str, tuple[str, ...]] = {
@@ -91,15 +94,31 @@ OUTCOME_LABELS: dict[str, tuple[str, ...]] = {
 ABUSE_LABELS = ("injection", "abusive")
 
 
+def ban_reference(ban_id: UUID) -> str:
+    """The code a banned visitor sees and can quote; same as `ActiveBan.reference`."""
+    return f"B-{ban_id.hex[:8].upper()}"
+
+
+def signals_out(raw: Iterable[object]) -> list[BanSignalOut]:
+    """Stored signal dicts as API rows; a malformed entry is skipped, not a 500."""
+    out: list[BanSignalOut] = []
+    for item in raw:
+        try:
+            out.append(BanSignalOut.model_validate(item))
+        except ValidationError:
+            logger.warning("skipping a malformed ban signal")
+    return out
+
+
 class SqlRequestLogService:
     """The searchable request log and per-address score history."""
 
     HISTORY_LIMIT = 200
 
-    def __init__(self, database: Database, clock: Clock, scores: ScoreKeeper) -> None:
+    def __init__(self, database: Database, clock: Clock, guard: AbuseInspector) -> None:
         self._db = database
         self._clock = clock
-        self._scores = scores
+        self._guard = guard
 
     @staticmethod
     def _usage(row: StageUsage) -> StageUsageOut:
@@ -256,14 +275,16 @@ class SqlRequestLogService:
                     )
                 ).all()
             )
-            policy = await s.get(SettingEntry, "gateway_policy")
-        half_life_s = (
-            PolicyMapper.to_form(policy.value if policy else None).score_half_life_minutes * 60
-        )
-        score = await self._scores.current(ip_hash, half_life_s)
+        why = await self._guard.explain(ip_hash)
         return ScoreHistoryOut(
             ip_hash=ip_hash,
-            current_score=round(score, 2),
+            current_score=round(why.score, 2),
+            state=why.state,
+            hard_points=round(why.hard_points, 2),
+            medium_events=why.medium_events,
+            good_replies=why.good_replies,
+            trusted=why.trusted,
+            signals=signals_out(sig.model_dump(mode="json") for sig in why.signals),
             events=[self._row(r, n, [], RequestTotals()) for r, n in events],
         )
 
@@ -444,6 +465,7 @@ class SqlBanReader:
         )
         return BanOut(
             id=row.id,
+            reference=ban_reference(row.id),
             network=str(row.network),
             ip_hash=row.ip_hash,
             scope=row.scope.value,
@@ -457,6 +479,10 @@ class SqlBanReader:
             evidence_request_ids=list(row.evidence_request_ids),
             lifted_at=row.lifted_at,
             active=active,
+            # Columns added by migration v0008 (graded bans).
+            signals=signals_out(getattr(row, "signals", None) or []),
+            false_positive=bool(getattr(row, "false_positive", False)),
+            lift_note=getattr(row, "lift_note", None),
         )
 
     async def list_bans(

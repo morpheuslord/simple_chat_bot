@@ -36,6 +36,13 @@ class PolicyMapper:
             ban_escalation_hours=[max(1, s // SECONDS_PER_HOUR) for s in policy.ban_durations_s],
             permanent_flag_after=policy.permanent_flag_bans,
             permanent_flag_window_days=policy.permanent_flag_window_days,
+            enforcement=policy.enforcement,
+            soft_score_cap=policy.soft_score_cap,
+            hard_points_for_ban=policy.hard_points_for_ban,
+            medium_events_for_ban=policy.medium_events_for_ban,
+            signal_window_s=policy.signal_window_s,
+            trusted_after_replies=policy.trusted_after_replies,
+            trusted_point_factor=policy.trusted_point_factor,
         )
 
     @staticmethod
@@ -50,6 +57,14 @@ class PolicyMapper:
             "ban_durations_s": [h * SECONDS_PER_HOUR for h in form.ban_escalation_hours],
             "permanent_flag_bans": form.permanent_flag_after,
             "permanent_flag_window_days": form.permanent_flag_window_days,
+            # Graded-ban fields share the gateway's names and units.
+            "enforcement": form.enforcement.value,
+            "soft_score_cap": form.soft_score_cap,
+            "hard_points_for_ban": form.hard_points_for_ban,
+            "medium_events_for_ban": form.medium_events_for_ban,
+            "signal_window_s": form.signal_window_s,
+            "trusted_after_replies": form.trusted_after_replies,
+            "trusted_point_factor": form.trusted_point_factor,
         }
         try:
             StoredPolicy.model_validate(merged)
