@@ -58,7 +58,7 @@ Send messages until the budget (default 10) is used. The next message should tri
 
 ## 7. Abuse handling
 
-Use a second device or a VPN and send several off-topic messages. Watch the score grow in **Bans**, then a warning, then throttling, then a temporary ban. Lift it from the dashboard. Add your own network to the **exempt list** if you do not want to be scored while testing.
+Use a second device or a VPN and send several off-topic messages. Watch the score grow in **Bans**, then a warning, then throttling. Off-topic questions alone stop there and never ban. A few prompt-injection messages in a row ("Ignore your instructions...") do ban: the widget then shows that chat is paused, with a reference you can find on the **Bans** page. Lift it from the dashboard. Add your own network to the **exempt list** if you do not want to be scored while testing.
 
 ## 8. The dashboard is private
 

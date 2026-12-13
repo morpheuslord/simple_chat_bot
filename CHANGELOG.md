@@ -13,11 +13,17 @@ refuses a release whose tag does not match all of them.
 ### Breaking changes
 - `SCB_DATA_DIR` must be set in `.env`. Compose no longer falls back to a
   built-in folder and refuses to start without it. `.env.example` sets
-  `./data`; when upgrading, point it at your existing data folder (the old
-  default was `/root/simple_bot_data`), or your data will not be found.
+  `./data`; when upgrading, point it at the folder that already holds your
+  `postgres/`, `redis/` and `media/` folders (`docker inspect` on a running
+  0.x container shows it), or your data will not be found.
 - Migration 0007 runs on start-up. It adds session timestamps and device
   details for the session list, two-factor recovery codes, and the remote
   console settings.
+- Migration 0008 runs on start-up. It adds the signals, false-positive mark
+  and lift note to bans.
+- Automatic bans now need evidence (see Changed). With the default policy,
+  off-topic or sensitive questions alone no longer ban anyone. Bans you set by
+  hand are not affected.
 - New compose service `console-tunnel`. It runs from the API image, stays idle
   until you turn remote access on in the dashboard, and needs nothing in
   `.env`. Take the new `deploy/compose.yaml` when you upgrade.
@@ -36,7 +42,37 @@ refuses a release whose tag does not match all of them.
   Cloudflare Tunnel, behind Cloudflare Access, without touching the chat
   tunnel. Set it up and check it under Access and security.
 
+- Graded bans, so real visitors who ask a lot of off-topic or probing
+  questions are not banned. Every scored event is soft (off topic, sensitive,
+  not in the knowledge, sending too fast), medium (abusive, prompt injection)
+  or hard (failed human check, forged headers, protocol violation, tampering),
+  and is kept as a signal with its points and time.
+- Monitor mode (`enforcement: monitor` on the Settings page): nobody is banned
+  automatically; would-be bans are written to the app log as warnings and the
+  visitor stays throttled.
+- Seven new gateway policy settings: `enforcement` (`enforce`),
+  `soft_score_cap` (30), `hard_points_for_ban` (10), `medium_events_for_ban`
+  (4), `signal_window_s` (3600), `trusted_after_replies` (5) and
+  `trusted_point_factor` (0.5). See `docs/configuration/gateway-policy.md`.
+- Every ban has a reference such as `B-1A2B3C4D`. The widget tells a banned
+  visitor that chat is paused, when to try again and the reference to quote
+  to the site owner; the public API returns it as `reference` in the `blocked`
+  error. The Bans page shows it, with the signals behind each ban.
+- **Lift — it was a mistake** on the Bans page (or `POST /bans/{id}/lift` with
+  `{"mistake": true, "note": ...}`): ends the ban, clears the address's score,
+  signals and forced re-verify, and keeps the ban out of escalation and the
+  permanent-ban flag.
+- The score lookup on the Bans page (`GET /scores/{ip_hash}`) explains the
+  score: state, hard points, medium events, good replies, trust and each
+  signal.
+
 ### Changed
+- How an automatic ban is decided. Soft points raise a score only up to the
+  soft cap (30, below the ban threshold of 35), so they can warn and throttle
+  but never ban. A score of 35 bans only with 10 hard points or 4 medium
+  events in the last hour; otherwise the visitor is held at throttled. A
+  visitor with 5 normal answers in the last 24 hours is trusted and gets half
+  the soft and medium points. Hard points always count in full.
 - `deploy/compose.yaml` is simpler: all services share the default compose
   network, and the data folder comes from `SCB_DATA_DIR` in `.env`.
 - The README and getting-started guides describe a plain Docker Compose
@@ -51,6 +87,10 @@ refuses a release whose tag does not match all of them.
   the request arrives through a trusted proxy, so they can't be spoofed to
   dodge scoring and bans.
 - Dashboard cookies keep their `Secure` flag behind an HTTPS proxy or tunnel.
+- Automatic bans cover only the bot the visitor was using, instead of every
+  bot on the install.
+- Bans lifted as a mistake no longer count towards longer bans or the
+  permanent-ban flag.
 - The dashboard and the chat widget fail gracefully: a lost connection, an
   expired session or an unavailable service shows a clear message and a way
   to retry instead of a blank page or a stuck spinner.
@@ -168,13 +208,13 @@ refuses a release whose tag does not match all of them.
 
 ### Upgrade note
 Data moved from named Docker volumes to bind mounts under `SCB_DATA_DIR`
-(default `/root/simple_bot_data`). Copy the old volumes across before you
+(a fixed folder on the host by default). Copy the old volumes across before you
 redeploy, or the stack starts with an empty database. The exact commands are in
 "Upgrading from 0.1.0 to 0.1.1" in `docs/operations/upgrades.md`.
 
 ### Changed
-- The one-shot `migrate` container is gone, so Komodo no longer reports the
-  stack as unhealthy because of an exited service. `api-admin` now runs
+- The one-shot `migrate` container is gone, so compose managers no longer report
+  the stack as unhealthy because of an exited service. `api-admin` now runs
   `scb-api serve admin --migrate`, and `api-public`, `worker` and `dashboard`
   wait until it is healthy. `scb-api migrate` still works for manual runs.
 - Postgres, Redis and media data live in host bind mounts (`postgres/`,
@@ -224,7 +264,7 @@ First release.
   review queue.
 - Private admin dashboard: bots, knowledge, requests, bans, model playground,
   test sets, cost analysis and calculator.
-- Komodo-ready compose stack, multi-arch GHCR images, Cloudflare tunnel guide.
+- Compose stack, multi-arch GHCR images, Cloudflare tunnel guide.
 - Restyled chat widget: readable auto-contrast colours, transparent bubble frame,
   avatar header, typing indicator, image cards, auto-growing composer, and a
   local design preview (`npm run preview` in `widget/`).

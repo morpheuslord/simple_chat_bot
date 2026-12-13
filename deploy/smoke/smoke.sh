@@ -172,6 +172,7 @@ check "scb-api healthcheck inside api-public (8080)" "${COMPOSE[@]}" exec -T api
 check "scb-api healthcheck inside api-admin (8081)" "${COMPOSE[@]}" exec -T api-admin scb-api healthcheck --port 8081
 check "api-admin ran the migrations" bash -c "$(printf '%q ' "${COMPOSE[@]}") logs api-admin | grep -q 'database is up to date'"
 check "api-admin dropped root (serving process is uid 10001)" "${COMPOSE[@]}" exec -T api-admin sh -c 'grep -Eq "^Uid:[[:space:]]+10001[[:space:]]" /proc/1/status'
+# shellcheck disable=SC2016  # the $(...) runs inside the container, not here
 check "media folder is owned by 10001 inside api-public" "${COMPOSE[@]}" exec -T api-public sh -c 'test "$(stat -c %u:%g /data/media)" = 10001:10001'
 
 # Belt and braces: nothing listens on the database or cache ports on a non-loopback address.
