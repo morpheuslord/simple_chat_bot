@@ -137,40 +137,49 @@ export class Loader {
     return { side: d.side, margin_x, margin_y, closed_width, closed_height, open_width, open_height };
   }
 
+  // Every property is set !important: an inline !important beats the host
+  // page's own rules, even its !important ones (a common
+  // "iframe { height: auto !important }" would otherwise squash the chat).
+  // Display and visibility are left alone, so a site can still hide the chat
+  // on some pages with its own CSS.
   private readonly applySize = (): void => {
     if (!this.frame) return;
-    const style = this.frame.style;
     const vw = this.win.innerWidth;
     const vh = this.win.innerHeight;
     const layout = this.layout;
     const side = this.options.position ?? layout.side;
-    style.cssText = "";
-    style.position = "fixed";
-    style.border = "0";
-    style.zIndex = "2147483647";
-    style.colorScheme = "normal";
-    style.background = "transparent";
-    style.maxWidth = "100vw";
-    style.maxHeight = "100vh";
-
+    const props: Record<string, string> = {
+      position: "fixed",
+      margin: "0",
+      padding: "0",
+      border: "0",
+      "z-index": "2147483647",
+      "color-scheme": "normal",
+      background: "transparent",
+      "min-width": "0",
+      "min-height": "0",
+      "max-width": "100vw",
+      "max-height": "100vh",
+    };
     if (this.state === "open" && vw <= NARROW_VIEWPORT) {
-      style.inset = "0";
-      style.width = "100%";
-      style.height = "100%";
-      return;
-    }
-    // Never wider or taller than the viewport minus the margins.
-    const roomX = Math.max(0, vw - layout.margin_x * 2);
-    const roomY = Math.max(0, vh - layout.margin_y * 2);
-    style.bottom = `${layout.margin_y}px`;
-    style[side] = `${layout.margin_x}px`;
-    if (this.state === "open") {
-      const wanted = this.requestedHeight ?? layout.open_height;
-      style.width = `${Math.min(layout.open_width, roomX)}px`;
-      style.height = `${Math.max(layout.closed_height, Math.min(wanted, layout.open_height, roomY))}px`;
+      Object.assign(props, { inset: "0", width: "100%", height: "100%" });
     } else {
-      style.width = `${Math.min(layout.closed_width, roomX)}px`;
-      style.height = `${Math.min(layout.closed_height, roomY)}px`;
+      // Never wider or taller than the viewport minus the margins.
+      const roomX = Math.max(0, vw - layout.margin_x * 2);
+      const roomY = Math.max(0, vh - layout.margin_y * 2);
+      props.bottom = `${layout.margin_y}px`;
+      props[side] = `${layout.margin_x}px`;
+      if (this.state === "open") {
+        const wanted = this.requestedHeight ?? layout.open_height;
+        props.width = `${Math.min(layout.open_width, roomX)}px`;
+        props.height = `${Math.max(layout.closed_height, Math.min(wanted, layout.open_height, roomY))}px`;
+      } else {
+        props.width = `${Math.min(layout.closed_width, roomX)}px`;
+        props.height = `${Math.min(layout.closed_height, roomY)}px`;
+      }
     }
+    const style = this.frame.style;
+    style.cssText = "";
+    for (const [name, value] of Object.entries(props)) style.setProperty(name, value, "important");
   };
 }

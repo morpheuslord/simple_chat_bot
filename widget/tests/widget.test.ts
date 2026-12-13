@@ -206,6 +206,16 @@ describe("Widget look and config", () => {
     const cfg = Widget.readConfig(document);
     expect(cfg?.look).toEqual({});
     expect(cfg?.messages).toEqual({ greeting: "", privacy_notice: "" });
+    expect(cfg?.diagrams).toBe(true);
+  });
+
+  it("keeps the bot's diagrams setting", () => {
+    setConfig({ ...makeConfig(), diagrams: false });
+    expect(Widget.readConfig(document)?.diagrams).toBe(false);
+    setConfig({ ...makeConfig(), diagrams: true });
+    expect(Widget.readConfig(document)?.diagrams).toBe(true);
+    setConfig({ ...makeConfig(), diagrams: "no" });
+    expect(Widget.readConfig(document)?.diagrams).toBe(true);
   });
 });
 
