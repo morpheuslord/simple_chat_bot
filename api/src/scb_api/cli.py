@@ -66,7 +66,7 @@ class PrivilegeDrop:
             raise PrivilegeError(
                 f"{self._media_dir} is not writable by {self._user} ({uid}:{gid}). "
                 f"On the host run: chown -R {uid}:{gid} "
-                '"${SCB_DATA_DIR:-/root/simple_bot_data}/media"'
+                '"$SCB_DATA_DIR/media" (SCB_DATA_DIR is set in .env)'
             )
 
     def _claim_media(self, uid: int, gid: int) -> None:
