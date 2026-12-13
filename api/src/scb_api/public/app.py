@@ -40,6 +40,7 @@ from scb_core.abuse import (
     IdentityResolver,
     RateLimiter,
     ScoreKeeper,
+    SignalLog,
 )
 from scb_core.bots import BotRepository
 from scb_core.clock import Clock
@@ -179,7 +180,13 @@ class PublicAppFactory:
         )
         defaults = GatewayPolicy()
         guard = AbuseGuard(
-            ScoreKeeper(store, clock), self.bans, self.exemptions, self._policies, store, clock
+            ScoreKeeper(store, clock),
+            signals=SignalLog(store, clock),
+            bans=self.bans,
+            exemptions=self.exemptions,
+            policies=self._policies,
+            store=store,
+            clock=clock,
         )
         origins = {f"https://{settings.chat_domain}"}
         if not settings.is_production:
