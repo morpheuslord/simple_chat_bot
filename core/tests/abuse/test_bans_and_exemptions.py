@@ -371,3 +371,36 @@ class TestGradedBans:
             clock.advance(real[-1].ends_at - clock.now() + timedelta(seconds=1))
             real.append(await bans.impose_temporary(visitor, "x"))
         assert [b.flagged_for_permanent for b in real] == [False, False, True]
+
+    async def test_marking_an_old_ban_a_mistake_keeps_its_lift_time(
+        self, bans: BanService, database: Database, clock: FrozenClock
+    ) -> None:
+        ban = await bans.impose_temporary(ident("198.51.100.67"), "x")
+        await bans.lift(ban.id)
+        lifted_at = clock.now()
+        clock.advance(timedelta(days=2))
+        await bans.lift(ban.id, mistake=True, note="tester")
+        async with database.session() as session:
+            row = await session.get(Ban, ban.id)
+        assert row is not None
+        assert (row.lifted_at, row.false_positive, row.lift_note) == (lifted_at, True, "tester")
+
+    async def test_a_mistake_unflags_the_later_ban_it_pushed_over_the_line(
+        self, bans: BanService, database: Database, clock: FrozenClock
+    ) -> None:
+        visitor = ident("198.51.100.68")
+        made = []
+        for _ in range(3):
+            made.append(await bans.impose_temporary(visitor, "x"))
+            assert made[-1].ends_at is not None
+            clock.advance(made[-1].ends_at - clock.now() + timedelta(seconds=1))
+        made.append(await bans.impose_temporary(visitor, "x"))
+        assert [b.flagged_for_permanent for b in made] == [False, False, True, True]
+        await bans.lift(made[0].id, mistake=True)
+        async with database.session() as session:
+            rows = {r.id: r for r in await session.scalars(select(Ban))}
+        # Without the first ban the third had only two before it (not flagged any more);
+        # the fourth still counts three real bans.
+        assert [rows[b.id].flagged_for_permanent for b in made] == [False, False, False, True]
+        active = await bans.check(visitor, None)
+        assert active is not None and active.id == made[3].id and active.flagged_for_permanent
