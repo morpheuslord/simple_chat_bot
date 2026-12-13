@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import base64
+import ipaddress
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
@@ -21,9 +22,11 @@ from scb_api.admin.schemas.providers import (
     ProviderTestOut,
 )
 from scb_api.admin.security.uploads import ValidatedUpload
+from scb_core.abuse import BanSignal, ScoreState
 from scb_core.bots import BotConfig
 from scb_core.clock import Clock
-from scb_core.db.enums import AdminRole
+from scb_core.db.enums import AdminRole, BanKind, BanScope
+from scb_core.db.models import Ban
 from scb_core.pipeline.cache import CacheStats
 
 
@@ -442,3 +445,120 @@ class FakeKnowledge:
 
     async def add_url(self, bot_id: UUID, body: UrlSourceCreate) -> SourceOut:
         return self._source(bot_id, "crawl" if body.crawl else "url", body.url, None)
+
+
+# --- Graded bans: stand-ins for the gateway's guard, ban service and database ---
+
+
+@dataclass(frozen=True)
+class FakeExplanation:
+    """Shape of `scb_core.abuse.ScoreExplanation`."""
+
+    score: float = 0.0
+    state: ScoreState = ScoreState.CLEAR
+    hard_points: float = 0.0
+    medium_events: int = 0
+    good_replies: int = 0
+    trusted: bool = False
+    signals: Sequence[BanSignal] = ()
+
+
+class FakeGuard:
+    """Records forgive() calls and hands out a preset explanation."""
+
+    def __init__(self, explanation: FakeExplanation | None = None) -> None:
+        self.explanation = explanation or FakeExplanation()
+        self.explained: list[str] = []
+        self.forgiven: list[str] = []
+
+    async def explain(self, ip_hash: str) -> FakeExplanation:
+        self.explained.append(ip_hash)
+        return self.explanation
+
+    async def forgive(self, ip_hash: str) -> None:
+        self.forgiven.append(ip_hash)
+
+
+class FakeBanService:
+    """The parts of `BanService` the admin ban actions call."""
+
+    def __init__(self, ip_hash: str | None = "hash-of-visitor") -> None:
+        self.ip_hash = ip_hash
+        self.lifted: list[tuple[UUID, bool, str | None]] = []
+
+    async def lift(
+        self, ban_id: UUID, *, mistake: bool = False, note: str | None = None
+    ) -> str | None:
+        self.lifted.append((ban_id, mistake, note))
+        return self.ip_hash
+
+
+class FakeScores:
+    def __init__(self) -> None:
+        self.cleared: list[str] = []
+
+    async def clear(self, ip_hash: str) -> None:
+        self.cleared.append(ip_hash)
+
+
+class FakeResult:
+    def __init__(self, rows: Sequence[Any]) -> None:
+        self._rows = list(rows)
+
+    def all(self) -> list[Any]:
+        return self._rows
+
+
+class FakeSession:
+    def __init__(self, db: FakeDatabase) -> None:
+        self._db = db
+
+    async def __aenter__(self) -> FakeSession:
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        return None
+
+    async def get(self, model: type, key: Any, **kw: Any) -> Any:
+        return self._db.rows.get(key)
+
+    async def execute(self, query: Any) -> FakeResult:
+        return FakeResult(self._db.results)
+
+    async def scalars(self, query: Any) -> list[Any]:
+        return list(self._db.rows.values())
+
+
+class FakeDatabase:
+    """`session()` gives rows by primary key, and `results` for any execute()."""
+
+    def __init__(self, rows: Mapping[Any, Any] | None = None) -> None:
+        self.rows: dict[Any, Any] = dict(rows or {})
+        self.results: list[Any] = []
+
+    def session(self) -> FakeSession:
+        return FakeSession(self)
+
+
+def ban_row(**over: Any) -> Ban:
+    """An unsaved `Ban` row; graded-ban columns are set as attributes."""
+    extra = {k: over.pop(k) for k in ("signals", "false_positive", "lift_note") if k in over}
+    base: dict[str, Any] = dict(
+        id=UUID("1a2b3c4d-0000-4000-8000-000000000000"),
+        network=ipaddress.ip_network("203.0.113.7/32"),
+        ip_hash="hash-of-visitor",
+        scope=BanScope.BOT,
+        bot_id=uuid4(),
+        kind=BanKind.TEMPORARY,
+        reason="tampering",
+        starts_at=datetime(2026, 12, 9, 11, 0, tzinfo=UTC),
+        ends_at=datetime(2026, 12, 9, 13, 0, tzinfo=UTC),
+        created_by=None,
+        flagged_for_permanent=False,
+        evidence_request_ids=[7],
+        lifted_at=None,
+    )
+    row = Ban(**{**base, **over})
+    for key, value in extra.items():
+        setattr(row, key, value)
+    return row

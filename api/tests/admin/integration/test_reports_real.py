@@ -162,6 +162,13 @@ class TestRequestLog:
         assert (await admin.get("/scores/unknown")).json() == {
             "ip_hash": "unknown",
             "current_score": 0.0,
+            "score": 0.0,
+            "state": "clear",
+            "hard_points": 0.0,
+            "medium_events": 0,
+            "good_replies": 0,
+            "trusted": False,
+            "signals": [],
             "events": [],
         }
 
