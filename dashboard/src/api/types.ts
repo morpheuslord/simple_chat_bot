@@ -297,9 +297,52 @@ export type Ban = {
   evidence_request_ids: number[];
   lifted_at: string | null;
   active: boolean;
+  /** Short code a visitor can quote, such as "B-1A2B3C4D". */
+  reference: string;
+  /** What led to the ban, oldest first. Empty for manual bans. */
+  signals: BanSignal[];
+  /** Lifted because an admin said the ban was a mistake; it no longer counts toward escalation. */
+  false_positive: boolean;
+  lift_note: string | null;
+  hard_points: number;
+  soft_points: number;
+  medium_events: number;
 };
 export type Exemption = { id: UUID; network: string; note: string; created_by: UUID | null; created_at: string };
-export type ScoreHistory = { ip_hash: string; current_score: number; events: RequestRow[] };
+
+/** How much a signal says about intent: soft signals alone never ban. */
+export type SignalStrength = "soft" | "medium" | "hard";
+export type ScoringEvent =
+  | "off_topic"
+  | "sensitive"
+  | "not_in_knowledge"
+  | "rate_limited"
+  | "failed_verification"
+  | "header_mismatch"
+  | "protocol_violation"
+  | "abusive"
+  | "injection"
+  | "tampering";
+/** One thing a visitor did that added to their score, with the points it actually added. */
+export type BanSignal = { event: ScoringEvent | (string & {}); strength: SignalStrength; points: number; at: string };
+export type ScoreState = "clear" | "warning" | "throttled" | "ban";
+/** Why an address has the score it has (GET /scores/{ip_hash}). */
+export type ScoreExplanation = {
+  score: number;
+  state: ScoreState;
+  /** Hard-signal points inside the evidence window. */
+  hard_points: number;
+  /** Medium signals inside the evidence window. */
+  medium_events: number;
+  /** Normal answered replies in the last 24 hours. */
+  good_replies: number;
+  trusted: boolean;
+  signals: BanSignal[];
+};
+/** The score lookup: the explanation, plus the request history when the server sends it. */
+export type ScoreHistory = ScoreExplanation & { ip_hash: string; current_score?: number; events?: RequestRow[] };
+/** Body of POST /bans/{id}/lift when the ban was a mistake. */
+export type LiftBan = { mistake: boolean; note: string | null };
 
 export type Provider = {
   id: UUID;
@@ -355,6 +398,14 @@ export type Settings = {
     ban_escalation_hours: number[];
     permanent_flag_after: number;
     permanent_flag_window_days: number;
+    /** `monitor` records who would be banned without banning anyone. */
+    enforcement: "enforce" | "monitor";
+    soft_score_cap: number;
+    hard_points_for_ban: number;
+    medium_events_for_ban: number;
+    signal_window_s: number;
+    trusted_after_replies: number;
+    trusted_point_factor: number;
   };
   answer_mode: "single_pass" | "two_pass";
   test_spend_cap_usd: string;
