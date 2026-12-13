@@ -22,6 +22,8 @@ Read by `scb_core.settings.AppSettings` in every app container.
 | `CF_ACCESS_TEAM_DOMAIN` | no | none | Cloudflare Access team domain, such as `yourteam.cloudflareaccess.com`. Set together with `CF_ACCESS_AUD`. Passed to `api-admin` only. Set here, Access applies to every dashboard request, local ones too, and locks the fields on the [remote console](../getting-started/remote-console.md) form. Leave both empty to enter them in the dashboard instead. |
 | `CF_ACCESS_AUD` | no | none | Cloudflare Access application AUD tag. |
 | `DASHBOARD_BIND` | no | `127.0.0.1` | Also a field of `AppSettings`, but only compose uses it (see below). |
+| `PUBLIC_TRUSTED_PROXIES` | no | loopback and private ranges | Comma-separated networks allowed to tell `api-public` the visitor's address (`CF-Connecting-IP`, else `X-Forwarded-For`). The default (`127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, ::1/128, fc00::/7`) covers the `cloudflared` container on the compose network. Empty trusts nothing. The default compose file does not pass it; add it to `api-public`'s `environment` in an override file to narrow it, for example to your compose network's subnet. |
+| `ADMIN_TRUSTED_PROXIES` | no | loopback and private ranges | The same for `api-admin`, whose caller is the dashboard's nginx. Same format and default, and also not passed by the default compose file. |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | no | none | Enables OpenTelemetry tracing to an OTLP backend. Message content is excluded. The default compose file does not pass it; add it to the services' `environment` to use it. |
 | `HF_HUB_OFFLINE` | no | `1` | Set by compose. Forces the embedding model to load from the image, never the network. |
 
@@ -37,7 +39,7 @@ Used by `compose.yaml`, not by the application.
 | `TUNNEL_TOKEN` | yes | none | Token of the chat tunnel, run by the `cloudflared` service. The remote console's tunnel token is pasted in the dashboard, not set here. |
 | `DASHBOARD_BIND` | no | `127.0.0.1` | Host address the dashboard publishes on. Use a LAN IP to reach it from your network. |
 | `DASHBOARD_PORT` | no | `8090` | Host port for the dashboard. |
-| `PUBLIC_API_PORT` | no | `8080` | Host port for `api-public`, for testing on the host. Visitors use the chat tunnel, so keep this port closed to the internet. |
+| `PUBLIC_API_PORT` | no | `8080` | Host port for `api-public`, for testing on the host. Visitors use the chat tunnel, so keep this port closed to the internet. It is published on every host address, and a machine on your private network that reaches it directly is inside the default `PUBLIC_TRUSTED_PROXIES`, so it can claim any visitor address. Firewall the port if you don't trust your network. |
 | `WORKER_THREADS` | no | `2` | Compose sets the worker's `OMP_NUM_THREADS` to this value (threads for the embedding model and OCR runtime). Keep it at or below the host's CPU count. |
 | `WORKER_PAGE_IMAGES` | no | `false` | Forwarded to the worker. See the table below. |
 

@@ -372,7 +372,14 @@ type Ban = { id: UUID; network: string; ip_hash: string | null; scope: "install"
   bot_id: UUID | null; kind: "temporary"|"manual"|"permanent"; reason: string;
   starts_at: string; ends_at: string | null; created_by: UUID | null;
   flagged_for_permanent: boolean; evidence_request_ids: number[]; lifted_at: string | null;
-  active: boolean };
+  active: boolean;
+  reference: string;               // "B-" + 8 hex, upper case; the code the visitor sees
+  signals: BanSignal[];            // the evidence when it was imposed (empty for manual bans)
+  hard_points: number; soft_points: number; medium_events: number;   // summed from signals
+  false_positive: boolean;         // lifted as a mistake; left out of escalation
+  lift_note: string | null };
+type BanSignal = { event: string; strength: "soft"|"medium"|"hard"; points: number; at: string };
+type ScoreState = "clear"|"warning"|"throttled"|"ban";
 type Exemption = { id: UUID; network: string; note: string; created_by: UUID | null;
                    created_at: string };
 ```
@@ -381,11 +388,11 @@ type Exemption = { id: UUID; network: string; note: string; created_by: UUID | n
 |---|---|---|
 | GET | `/bans` | `status=active\|past\|all` (default active), `scope`, `bot_id`; `Page<Ban>` |
 | POST | `/bans` | manual ban `{ network (IP or CIDR); scope?: "install"; bot_id?; reason; duration_hours?: number \| null (null = until lifted) }` -> `201 Ban`. `422` for networks wider than /16 (v4) or /48 (v6), or when `scope` and `bot_id` disagree (a bot ban needs `bot_id`; an install ban must not have one). Goes through the gateway ban service, so it applies on the next visitor request. |
-| POST | `/bans/{id}/lift` | `Ban` (unban) |
+| POST | `/bans/{id}/lift` | optional body `{ mistake?: boolean (default false); note?: string \| null (max 500) }` -> `Ban`. No body is a plain lift: the ban ends and the address's score is cleared. With `mistake: true` the ban is also marked `false_positive` (out of escalation and the permanent flag, flag cleared), `note` is kept as `lift_note`, and the address's score, signals and forced re-verify are cleared. Audited as `ban.lift` |
 | GET | `/bans/permanent-review` | bans with `flagged_for_permanent` and not yet confirmed: `Page<Ban>` |
 | POST | `/bans/{id}/confirm-permanent` | `Ban` (kind becomes `permanent`) |
 | POST | `/bans/{id}/dismiss-flag` | `Ban` |
-| GET | `/scores/{ip_hash}` | score history for an address (`current_score` is the gateway's live decayed score): `{ ip_hash; current_score: number; events: RequestRow[] }` (security events, newest 200) |
+| GET | `/scores/{ip_hash}` | why an address stands where it does: `{ ip_hash; current_score: number; score: number (same value); state: ScoreState; hard_points: number; medium_events: number; good_replies: number; trusted: boolean; signals: BanSignal[]; events: RequestRow[] }`. `current_score` is the gateway's live decayed score; `state` shows `throttled` when the score is past the ban threshold without enough evidence; `hard_points` and `medium_events` count inside the evidence window; `good_replies` are normal answers in the last 24 hours; `events` are the stored security events, newest 200 |
 | GET | `/exemptions` | `Page<Exemption>` |
 | POST | `/exemptions` | `{ network; note }` -> `201 Exemption` (`409` if present, `422` for networks wider than /16 or /48) |
 | DELETE | `/exemptions/{id}` | `204` |
@@ -442,10 +449,19 @@ type Settings = {
     warn_at: number; throttle_at: number; ban_at: number;
     throttle_seconds: number; ban_escalation_hours: number[];   // [1, 24, 168]
     permanent_flag_after: number; permanent_flag_window_days: number;
+    enforcement: "enforce" | "monitor";        // monitor: log would-be bans, ban no one
+    soft_score_cap: number;                    // 30; 1-1000, at or above throttle_at
+    hard_points_for_ban: number;               // 10; 1-1000
+    medium_events_for_ban: number;             // 4; 1-100
+    signal_window_s: number;                   // 3600; 60-604800
+    trusted_after_replies: number;             // 5; 1-1000
+    trusted_point_factor: number;              // 0.5; 0-1
   };
   answer_mode: "single_pass" | "two_pass";
   test_spend_cap_usd: string;                  // 1.00 until an admin saves another value
   defaults: { limits: BotConfig["limits"] };   // applied to newly created bots
+  require_totp: boolean;                       // every dashboard user must set up two-factor
+  auto_price_updates: boolean;                 // the worker refreshes model prices daily
   environment: {                                // read-only, from env; never secret values
     chat_domain: string; retention_days: number;
     turnstile_site_key: string;
@@ -457,7 +473,7 @@ type Settings = {
 
 - `GET /settings` -> `Settings`
 - `PATCH /settings` body: any of `gateway_policy`, `answer_mode`, `test_spend_cap_usd`,
-  `defaults`, `require_totp` (each replaced whole; `environment` is rejected) -> `Settings`
+  `defaults`, `require_totp`, `auto_price_updates` (each replaced whole; `environment` is rejected) -> `Settings`
 - `require_totp` (boolean, default `false`): every dashboard user must use two-factor.
   Switching it on needs the caller to have two-factor (`409` otherwise) and signs out
   everyone without it; saving it again while on changes nothing. Audited in

@@ -47,7 +47,7 @@ flowchart TD
     Responses never say which check failed. A client sees `reverify`, `slow_down`, `blocked`, `unavailable` or `bad_request`. This stops an attacker from probing the gates one at a time.
 
 !!! note "A refusal can turn into a ban"
-    Every refusal that carries a score is recorded and added to the address's score. If that crosses the ban threshold, the same response becomes `403 blocked` with a `Retry-After`.
+    Every refusal that carries a score is recorded and added to the address's score. If that crosses the ban threshold and the address has enough hard or medium evidence (see [Scoring and bans](../concepts/scoring-and-bans.md#how-a-ban-is-decided)), the same response becomes `403 blocked` with a `Retry-After` and the ban's `reference`.
 
 !!! note "Spend cap and provider trouble"
     These are not gates. They are decided inside the pipeline, after every gate above has passed. The reply is `200` with the bot's `unavailable` message and `"label": "unavailable"`. No score is added.
