@@ -19,7 +19,7 @@ export function QrCode({ text }: { text: string }) {
     qr.make();
     return qr.createDataURL(4, 8);
   }, [text]);
-  return <img className="qr" src={svg} alt="TOTP QR code" width={180} height={180} />;
+  return <img className="qr" src={svg} alt="QR code to scan with your authenticator app" width={180} height={180} />;
 }
 
 /** Recovery codes look like "k7m2-9xqp": two groups of four letters or digits. */

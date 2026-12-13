@@ -391,6 +391,40 @@ describe("Access and security: two-factor sign-in", () => {
     expect(within(box).queryByRole("list", { name: "Your new recovery codes" })).toBeNull();
   });
 
+  it("does not mention old codes when making the first set", async () => {
+    const user = userEvent.setup();
+    renderWithApi(<SecurityPage />, backend({ codesLeft: 0, more: (_m, p) => (p === "/auth/totp/recovery-codes" ? json(200, { codes }) : undefined) }));
+    const box = await section("Two-factor sign-in");
+    await user.click(await within(box).findByRole("button", { name: "Make new recovery codes" }));
+    expect(within(box).queryByText(/old recovery codes/)).toBeNull();
+    await user.type(within(box).getByLabelText("6-digit code"), "123456");
+    await user.click(within(box).getByRole("button", { name: "Make codes" }));
+    await within(box).findByRole("list", { name: "Your new recovery codes" });
+    expect(within(box).getByText(/shown only once/)).toBeInTheDocument();
+    expect(within(box).queryByText(/old recovery codes/)).toBeNull();
+  });
+
+  it("goes back to sign-in when the session ended while making codes", async () => {
+    const user = userEvent.setup();
+    let signedIn = true;
+    const route = backend({
+      more: (_m, p) => {
+        if (p === "/auth/totp/recovery-codes") {
+          signedIn = false;
+          return err(401, "unauthenticated", "Sign in");
+        }
+        if (p === "/auth/me" && !signedIn) return err(401, "unauthenticated", "Sign in");
+        return undefined;
+      },
+    });
+    renderWithApi(<App />, route, "/security");
+    const box = await section("Two-factor sign-in");
+    await user.click(await within(box).findByRole("button", { name: "Make new recovery codes" }));
+    await user.type(within(box).getByLabelText("6-digit code"), "123456");
+    await user.click(within(box).getByRole("button", { name: "Make codes" }));
+    expect(await screen.findByLabelText("Email")).toBeInTheDocument();
+  });
+
   it("warns when no recovery codes are left", async () => {
     renderWithApi(<SecurityPage />, backend({ codesLeft: 0 }));
     expect(await screen.findByText("You have no recovery codes.")).toBeInTheDocument();

@@ -37,7 +37,7 @@ describe("Login: optional two-factor", () => {
     const user = userEvent.setup();
     const { calls } = renderWithApi(<App />, loginRoute("totp_setup_offered", (_m, p) => (p === "/auth/totp/skip" ? json(200, { admin: lax, csrf_token: "s" }) : undefined)));
     await passwordStep(user);
-    expect(await screen.findByRole("img", { name: "TOTP QR code" })).toBeInTheDocument();
+    expect(await screen.findByRole("img", { name: "QR code to scan with your authenticator app" })).toBeInTheDocument();
     expect(screen.getByText(/skip this for now/)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Skip for now" }));
     expect(await screen.findByText(/Two-factor sign-in is off for your account/)).toBeInTheDocument();
@@ -48,7 +48,7 @@ describe("Login: optional two-factor", () => {
     const user = userEvent.setup();
     renderWithApi(<App />, loginRoute("totp_setup_required"));
     await passwordStep(user);
-    expect(await screen.findByRole("img", { name: "TOTP QR code" })).toBeInTheDocument();
+    expect(await screen.findByRole("img", { name: "QR code to scan with your authenticator app" })).toBeInTheDocument();
     expect(screen.getByText(/required for your account/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Skip for now" })).toBeNull();
   });
@@ -80,7 +80,7 @@ describe("Login: optional two-factor", () => {
     expect(await screen.findByText("This sign-in took too long, so it was cancelled.")).toBeInTheDocument();
     expect(screen.getByText("Enter your email and password again.")).toBeInTheDocument();
     expect(screen.getByLabelText("Email")).toBeInTheDocument();
-    expect(screen.queryByRole("img", { name: "TOTP QR code" })).toBeNull();
+    expect(screen.queryByRole("img", { name: "QR code to scan with your authenticator app" })).toBeNull();
   });
 });
 
