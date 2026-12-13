@@ -9,7 +9,7 @@ from uuid import uuid4
 
 import pytest
 from pydantic import ValidationError
-from scb_api.admin.errors import ValidationFailed
+from scb_api.admin.errors import Conflict, ValidationFailed
 from scb_api.admin.schemas.common import Page, PageParams
 from scb_api.admin.schemas.providers import GatewayPolicy as PolicyForm
 from scb_api.admin.schemas.security import BanLift, BanOut, BanSignalOut, ScoreHistoryOut
@@ -170,6 +170,16 @@ class TestLiftActions:
         await facade.lift(row.id, BanLift(mistake=True, note="n"))
         assert bans.lifted == [(row.id, False, None), (row.id, True, "n")]
         assert guard.forgiven == ["hash-of-visitor"]
+
+    async def test_facade_refuses_a_ban_already_lifted(self) -> None:
+        row = ban_row(lifted_at=AT, lift_note="first")
+        db = FakeDatabase({row.id: row})
+        bans, guard = FakeBanService(), FakeGuard()
+        facade = BanAdminFacade(reader(db), actions(db, bans, FakeScores(), guard))
+        for body in (None, BanLift(mistake=True, note="again")):
+            with pytest.raises(Conflict):
+                await facade.lift(row.id, body)
+        assert bans.lifted == [] and guard.forgiven == []
 
 
 class TestScoreExplanation:
