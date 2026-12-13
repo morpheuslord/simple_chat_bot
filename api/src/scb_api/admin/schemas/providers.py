@@ -8,6 +8,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import Field, field_validator
+from scb_core.abuse import EnforcementMode
 from scb_core.bots import BotLimits
 
 from .common import ApiModel, MoneyIn, MoneyOut, ProviderKind
@@ -175,6 +176,15 @@ class GatewayPolicy(ApiModel):
     ] = Field(default_factory=lambda: [1, 24, 168])
     permanent_flag_after: Annotated[int, Field(ge=1, le=100)] = 3
     permanent_flag_window_days: Annotated[int, Field(ge=1, le=365)] = 30
+    # Graded bans: soft signals (off topic, sensitive...) can throttle but never ban; a ban
+    # needs hard evidence (tampering) or repeated medium signals (abuse, injection).
+    enforcement: EnforcementMode = EnforcementMode.ENFORCE  # monitor: record, ban no one
+    soft_score_cap: Annotated[int, Field(ge=1, le=1000)] = 30  # must be >= throttle_at
+    hard_points_for_ban: Annotated[int, Field(ge=1, le=1000)] = 10
+    medium_events_for_ban: Annotated[int, Field(ge=1, le=100)] = 4
+    signal_window_s: Annotated[int, Field(ge=60, le=7 * 86400)] = 3600
+    trusted_after_replies: Annotated[int, Field(ge=1, le=1000)] = 5
+    trusted_point_factor: Annotated[float, Field(ge=0, le=1)] = 0.5
 
 
 class SettingsDefaults(ApiModel):

@@ -27,7 +27,7 @@ from ..schemas.lab import (
     TestRunTotals,
     TestSetOut,
 )
-from ..schemas.security import BanCreate, BanOut, ExemptionCreate, ExemptionOut
+from ..schemas.security import BanCreate, BanLift, BanOut, ExemptionCreate, ExemptionOut
 from .paging import OffsetPager
 from .reports import SqlBanReader
 
@@ -278,9 +278,10 @@ class BanAdminFacade:
     async def create_manual(self, body: BanCreate, admin_id: UUID) -> BanOut:
         return await self._reader.get(await self._actions.impose_manual(body, admin_id))
 
-    async def lift(self, ban_id: UUID) -> BanOut:
+    async def lift(self, ban_id: UUID, body: BanLift | None = None) -> BanOut:
         await self._reader.get(ban_id)
-        await self._actions.lift(ban_id)
+        body = body or BanLift()
+        await self._actions.lift(ban_id, mistake=body.mistake, note=body.note)
         return await self._reader.get(ban_id)
 
     async def permanent_review(self, page: PageParams) -> Page[BanOut]:

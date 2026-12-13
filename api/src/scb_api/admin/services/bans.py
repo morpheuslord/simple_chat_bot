@@ -13,6 +13,7 @@ from scb_core.db.models import Ban, IpExemption
 from sqlalchemy import select
 
 from ..errors import Conflict, NotFound, ValidationFailed
+from ..ports import AbuseInspector
 from ..schemas.security import BanCreate, ExemptionCreate
 
 # Widest network an admin may ban or exempt in one go.
@@ -34,6 +35,7 @@ class GatewayBanActions:
         scores: ScoreKeeper,
         resolver: IdentityResolver,
         clock: Clock,
+        guard: AbuseInspector,
     ) -> None:
         self._db = database
         self._bans = bans
@@ -41,6 +43,7 @@ class GatewayBanActions:
         self._scores = scores
         self._resolver = resolver
         self._clock = clock
+        self._guard = guard
 
     @staticmethod
     def _network(text: str) -> ipaddress.IPv4Network | ipaddress.IPv6Network:
@@ -82,12 +85,17 @@ class GatewayBanActions:
             raise NotFound("Ban not found.")
         return str(row.network)
 
-    async def lift(self, ban_id: UUID) -> None:
+    async def lift(self, ban_id: UUID, *, mistake: bool = False, note: str | None = None) -> None:
         network = await self._network_of(ban_id)
         try:
-            await self._bans.lift(ban_id)
+            ip_hash = await self._bans.lift(ban_id, mistake=mistake, note=note)
         except BanNotFound:
             raise NotFound("Ban not found.") from None
+        if mistake:
+            # A false positive: forget the score, the signals and the re-verify stamp so the
+            # visitor is not throttled or re-banned by the evidence that was wrong.
+            await self._guard.forgive(ip_hash or self._resolver.hash_network(network))
+            return
         # A lifted visitor starts clean instead of being re-banned by the old score.
         await self._scores.clear(self._resolver.hash_network(network))
 

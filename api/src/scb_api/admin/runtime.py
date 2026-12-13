@@ -7,6 +7,7 @@ from pathlib import Path
 
 from fastapi import FastAPI
 from scb_core.abuse import (
+    AbuseGuard,
     BanService,
     ExemptionList,
     GatewayPolicyStore,
@@ -27,7 +28,7 @@ from scb_core.settings import AppSettings
 
 from .app import AdminAppFactory, AdminServices
 from .config import AdminConfig
-from .ports import IngestionQueue
+from .ports import AbuseInspector, IngestionQueue
 from .services.bans import GatewayBanActions
 from .services.bots import BotAdminService, MediaFiles
 from .services.identity import (
@@ -120,9 +121,9 @@ class AdminRuntime:
         scores = ScoreKeeper(self._redis, self._clock)
         policies = GatewayPolicyStore(db, self._clock)
         bans = BanService(db, self._redis, self._clock, policies, RequestLog(db, self._clock))
-        actions = GatewayBanActions(
-            db, bans, ExemptionList(db, self._redis), scores, resolver, self._clock
-        )
+        exemptions = ExemptionList(db, self._redis)
+        guard = self._guard(scores, bans, exemptions, policies)
+        actions = GatewayBanActions(db, bans, exemptions, scores, resolver, self._clock, guard)
         a = self.assembly
         repository = BotRepository(db)
         catalogs = a.price_catalogs
@@ -142,7 +143,7 @@ class AdminRuntime:
             audit_sink=SqlAuditSink(db, AdminIpHasher(resolver)),
             bots=BotAdminService(repository, db, files, s.chat_domain, a.factory, a.cache),
             knowledge=knowledge,
-            request_log=SqlRequestLogService(db, self._clock, scores),
+            request_log=SqlRequestLogService(db, self._clock, guard),
             bans=BanAdminFacade(reader, actions),
             providers=SqlProviderService(db, a.sealer, ModelProbe(db, repository, a.factory)),
             prices=SqlPriceService(
@@ -159,6 +160,33 @@ class AdminRuntime:
             test_lab=SqlTestLabService(db, self.executor),
             cost=SqlCostService(db, self._clock, a.prices),
         )
+
+    def _guard(
+        self,
+        scores: ScoreKeeper,
+        bans: BanService,
+        exemptions: ExemptionList,
+        policies: GatewayPolicyStore,
+    ) -> AbuseInspector:
+        """The gateway's AbuseGuard, for score explanations and forgiving mistaken bans.
+
+        The ignores below cover the window before the graded-ban guard (SignalLog,
+        explain, forgive) is merged into core; they are no-ops afterwards.
+        """
+        from scb_core.abuse.signals import (  # type: ignore[import-not-found,unused-ignore]
+            SignalLog,
+        )
+
+        guard = AbuseGuard(  # type: ignore[call-arg,unused-ignore]
+            scores=scores,
+            signals=SignalLog(self._redis, self._clock),
+            bans=bans,
+            exemptions=exemptions,
+            policies=policies,
+            store=self._redis,
+            clock=self._clock,
+        )
+        return guard  # type: ignore[return-value,unused-ignore]
 
     def build(self) -> FastAPI:
         return AdminAppFactory(self.config(), self.services()).build()

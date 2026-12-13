@@ -25,6 +25,7 @@ NOW = datetime(2026, 12, 9, tzinfo=UTC)
 def ban(**over: Any) -> BanOut:
     base = dict(
         id=uuid4(),
+        reference="B-00000000",
         network="1.2.3.0/24",
         ip_hash=None,
         scope="install",
