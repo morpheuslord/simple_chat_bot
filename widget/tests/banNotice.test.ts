@@ -138,6 +138,51 @@ describe("paused chat notice", () => {
     expect(h.host.querySelector<HTMLTextAreaElement>("textarea")?.disabled).toBe(true);
   });
 
+  it("is said once: reopening a paused chat does not ask the server again", async () => {
+    const server = new FakeServer();
+    server.challengeHandler = () => banned({ reference: "B-0BADC0DE", retry_after_s: 600 });
+    const h = buildHarness({ server, mode: "bubble" });
+    h.panel.open();
+    await settle();
+    expect(server.count("/v1/session/challenge")).toBe(1);
+    h.panel.close();
+    h.panel.open();
+    h.net.restore();
+    await settle();
+    await h.send("still there?");
+    expect(server.count("/v1/session/challenge")).toBe(1);
+    expect(h.host.querySelectorAll(".scb-paused")).toHaveLength(1);
+    expect(h.texts().some((t) => t.includes("still there?"))).toBe(false);
+  });
+
+  it("lifts by itself once a timed pause is over", async () => {
+    const h = buildHarness();
+    await settle();
+    h.server.queueChat(() => banned({ reference: "B-1A2B3C4D", retry_after_s: 1200 }));
+    await h.send("a");
+    const input = h.host.querySelector<HTMLTextAreaElement>("textarea");
+    expect(input?.disabled).toBe(true);
+    h.fire(1200 * 1000);
+    expect(input?.disabled).toBe(false);
+    expect(h.texts().at(-1)).toBe("You can send messages again.");
+    // The paused notice stays as a record of what happened.
+    expect(notice(h)).not.toBeNull();
+    await h.send("b");
+    expect(h.texts().at(-1)).toBe("Sure.");
+  });
+
+  it("stays paused until a reload when the pause has no set end or a very long one", async () => {
+    for (const wait of [null, 30 * 86400]) {
+      const h = buildHarness();
+      await settle();
+      h.server.queueChat(() => banned({ retry_after_s: wait }));
+      const before = h.delays.length;
+      await h.send("a");
+      expect(h.delays.slice(before).filter((ms) => ms >= 1000 * 3600)).toEqual([]);
+      expect(h.host.querySelector<HTMLTextAreaElement>("textarea")?.disabled).toBe(true);
+    }
+  });
+
   it("puts the reference in as text, never as markup", async () => {
     const h = buildHarness();
     await settle();

@@ -80,6 +80,8 @@ export class ChatPanel {
   // The palette's current custom properties, which diagrams are drawn with.
   private tokens: Record<string, string> = {};
   private lightbox: HTMLElement | null = null;
+  // What had focus before the image preview opened, to give it back on close.
+  private lightboxOpener: HTMLElement | null = null;
   private starters: HTMLElement | null = null;
   private teaser: HTMLElement | null = null;
   private teaserTimer: ReturnType<typeof setTimeout> | null = null;
@@ -198,19 +200,21 @@ export class ChatPanel {
   private readonly onSchemeChange = (): void => this.applyLook();
 
   // Diagrams sit in the bot bubble, so they take its colours. A drawing keeps
-  // the colours it was made with; they all pass contrast on that bubble.
+  // the colours it was made with; they all pass contrast on that bubble. The
+  // fallbacks are Margin's light defaults, the same as widget.css.
   private diagramTheme(): DiagramTheme {
     const t = this.tokens;
     const flat = this.root.dataset.messages === "flat";
-    const background = (flat ? t["--scb-bg"] : t["--scb-bot"]) ?? "#f1f2f3";
+    const surface = t["--scb-bg"] ?? "#ffffff";
+    const sunken = t["--scb-bot"] ?? "#f3f4f8";
     const font = this.doc.defaultView?.getComputedStyle(this.root).fontFamily ?? "";
     return {
       dark: this.root.dataset.scheme === "dark",
-      background,
-      node: (flat ? t["--scb-bot"] : t["--scb-bg"]) ?? "#ffffff",
-      text: t["--scb-bot-text"] ?? "#111827",
-      border: t["--scb-focus"] ?? "#2563eb",
-      line: t["--scb-muted"] ?? "#5b6170",
+      background: flat ? surface : sunken,
+      node: flat ? sunken : surface,
+      text: t["--scb-bot-text"] ?? "#1c2030",
+      border: t["--scb-focus"] ?? "#3341d6",
+      line: t["--scb-muted"] ?? "#5d6377",
       fontFamily: font || "ui-sans-serif, system-ui, sans-serif",
     };
   }
@@ -417,8 +421,14 @@ export class ChatPanel {
   }
 
   private readonly onKeydown = (e: KeyboardEvent): void => {
+    if (e.key === "Tab" && this.lightbox) {
+      // The preview is modal and its close button is its only control.
+      e.preventDefault();
+      this.lightbox.querySelector<HTMLElement>(".scb-lightbox-close")?.focus();
+      return;
+    }
     if (e.key !== "Escape") return;
-    if (this.lightbox) this.closeLightbox();
+    if (this.lightbox) this.closeLightbox(true);
     else if (this.mode === "bubble" && this.opened) this.close();
   };
 
@@ -589,7 +599,7 @@ export class ChatPanel {
     this.applyInputState();
   }
 
-  // A blocked visitor can no longer type. Pass true to lock for good.
+  // A blocked visitor can no longer type until the block is lifted.
   setBlocked(blocked: boolean): void {
     this.blocked = blocked;
     if (blocked) this.dropStarters();
@@ -692,6 +702,8 @@ export class ChatPanel {
 
   private enlarge(image: ReplyImage): void {
     this.closeLightbox();
+    const active = this.doc.activeElement as HTMLElement | null;
+    this.lightboxOpener = active && this.panel.contains(active) ? active : null;
     const overlay = this.el("div", "scb-lightbox");
     overlay.setAttribute("role", "dialog");
     overlay.setAttribute("aria-modal", "true");
@@ -706,19 +718,25 @@ export class ChatPanel {
     close.type = "button";
     close.setAttribute("aria-label", "Close image");
     close.appendChild(this.icon("close", "scb-close-icon"));
-    close.addEventListener("click", () => this.closeLightbox());
+    close.addEventListener("click", () => this.closeLightbox(true));
     overlay.appendChild(close);
     overlay.addEventListener("click", (e) => {
-      if (e.target === overlay) this.closeLightbox();
+      if (e.target === overlay) this.closeLightbox(true);
     });
     this.lightbox = overlay;
     this.panel.appendChild(overlay);
     close.focus();
   }
 
-  private closeLightbox(): void {
-    this.lightbox?.remove();
+  // Pass true when the visitor closed it, so focus goes back to the image
+  // they opened instead of being lost with the removed preview.
+  private closeLightbox(refocus = false): void {
+    if (!this.lightbox) return;
+    this.lightbox.remove();
     this.lightbox = null;
+    const opener = this.lightboxOpener;
+    this.lightboxOpener = null;
+    if (refocus && opener?.isConnected) opener.focus();
   }
 
   destroy(): void {
