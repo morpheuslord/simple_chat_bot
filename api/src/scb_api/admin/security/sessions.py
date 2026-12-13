@@ -133,6 +133,7 @@ class SessionManager:
     ) -> str:
         token = secrets.token_urlsafe(32)
         now = self._clock.now()
+        await self._purge_stale(now)
         expires = now + timedelta(seconds=self._config.session_ttl_s)
         await self._sessions.create(
             admin_id,
@@ -170,6 +171,13 @@ class SessionManager:
     def _idle(self, record: SessionRecord, now: datetime) -> bool:
         limit = self._config.session_idle_ttl_s
         return limit > 0 and now - record.last_seen_at > timedelta(seconds=limit)
+
+    async def _purge_stale(self, now: datetime) -> int:
+        """Delete every expired or idle session (anyone's), so dead rows and the
+        addresses and user agents in them do not pile up. Runs at each new sign-in."""
+        limit = self._config.session_idle_ttl_s
+        idle_before = now - timedelta(seconds=limit) if limit > 0 else None
+        return await self._sessions.delete_stale(now, idle_before)
 
     async def list_sessions(self, admin_id: UUID) -> list[SessionRecord]:
         """The admin's live sessions (expired and idle ones are left out)."""

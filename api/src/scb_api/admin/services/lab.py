@@ -279,7 +279,9 @@ class BanAdminFacade:
         return await self._reader.get(await self._actions.impose_manual(body, admin_id))
 
     async def lift(self, ban_id: UUID, body: BanLift | None = None) -> BanOut:
-        await self._reader.get(ban_id)
+        # Lifting again would overwrite when (and how) the ban was lifted.
+        if (await self._reader.get(ban_id)).lifted_at is not None:
+            raise Conflict("This ban is already lifted.")
         body = body or BanLift()
         await self._actions.lift(ban_id, mistake=body.mistake, note=body.note)
         return await self._reader.get(ban_id)

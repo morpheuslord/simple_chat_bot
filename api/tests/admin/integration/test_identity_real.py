@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from datetime import timedelta
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -347,3 +348,23 @@ async def test_session_list_touch_and_revoke_in_the_database(real: RealHarness) 
     left = {r.token_hash for r in await store.list_for_admin(rec.id)}
     assert SessionManager.hash_token(first) not in left and len(left) == 1
     assert (await real.post("/auth/sessions/revoke-others")).json() == {"revoked": 0}
+
+
+async def test_stale_sessions_are_purged_in_the_database(real: RealHarness) -> None:
+    """Expired and idle rows go; live ones stay. A sign-in runs the purge."""
+    rec = await real.add_admin()
+    store = real.services.sessions
+    now = real.clock.now()
+    hour = timedelta(hours=1)
+    await store.create(rec.id, "a" * 64, now - hour, None, None, now=now - 2 * hour)  # expired
+    await store.create(rec.id, "b" * 64, now + hour, None, None, now=now - hour)  # idle
+    await store.create(rec.id, "c" * 64, now + hour, None, None, now=now)  # live
+    assert await store.delete_stale(now, None) == 1
+    assert {r.token_hash[0] for r in await store.list_for_admin(rec.id)} == {"b", "c"}
+    assert await store.delete_stale(now, now - timedelta(minutes=30)) == 1
+    assert {r.token_hash[0] for r in await store.list_for_admin(rec.id)} == {"c"}
+
+    real.clock.advance(3 * 3600)  # "c" is now idle too; signing in clears it
+    await real.sign_in()
+    assert "c" * 64 not in {r.token_hash for r in await store.list_for_admin(rec.id)}
+    assert len(await store.list_for_admin(rec.id)) == 1

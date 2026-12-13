@@ -13,7 +13,7 @@ from scb_core.db import Database
 from scb_core.db.enums import AdminRole, RequestKind, SessionRoute
 from scb_core.db.models import Admin, AdminRecoveryCode, AdminSession, RequestRecord
 from scb_core.redis_store import RedisStore
-from sqlalchemy import Executable, delete, func, select, update
+from sqlalchemy import Executable, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
 from ..errors import Conflict
@@ -229,6 +229,16 @@ class SqlSessionStore:
             gone = (await s.scalars(query)).all()
             await s.commit()
         return bool(gone)
+
+    async def delete_stale(self, expired_by: datetime, idle_before: datetime | None) -> int:
+        stale = AdminSession.expires_at <= expired_by
+        if idle_before is not None:
+            stale = or_(stale, AdminSession.last_seen_at < idle_before)
+        query = delete(AdminSession).where(stale).returning(AdminSession.id)
+        async with self._db.session() as s:
+            gone = (await s.scalars(query)).all()
+            await s.commit()
+        return len(gone)
 
     async def delete_for_admin(self, admin_id: UUID, keep_hash: str | None = None) -> int:
         query = delete(AdminSession).where(AdminSession.admin_id == admin_id)
