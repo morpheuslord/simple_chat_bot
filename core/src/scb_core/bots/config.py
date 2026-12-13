@@ -70,7 +70,7 @@ class CtaLink(ConfigModel):
 class BotColors(ConfigModel):
     """Brand colours. The optional ones are derived by the widget when left as None."""
 
-    accent: HexColour = "#2563EB"
+    accent: HexColour = "#3341D6"
     background: HexColour = "#FFFFFF"
     text: HexColour = "#111827"
     user_bubble: HexColour | None = None

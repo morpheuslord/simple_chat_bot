@@ -87,7 +87,7 @@ The page carries data for the widget:
     "logo_url": null,
     "bubble_icon_url": null,
     "bubble_position": "right",
-    "colors": { "accent": "#2563EB", "background": "#FFFFFF", "text": "#111827" },
+    "colors": { "accent": "#3341D6", "background": "#FFFFFF", "text": "#111827" },
     "placeholder": "Type your question...",
     "theme": "auto"
   },

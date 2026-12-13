@@ -107,6 +107,7 @@ export class SettingsForm {
     if (!e.warn_at && !e.throttle_at && !(w < t)) e.throttle_at = "Set this above the warn score.";
     if (!e.throttle_at && !e.ban_at && !(t < b)) e.ban_at = "Set this above the throttle score.";
     if (!e.throttle_at && !e.soft_score_cap && Number(d.policy.soft_score_cap) < t) e.soft_score_cap = "Set this at or above the throttle score.";
+    if (!e.ban_at && !e.soft_score_cap && Number(d.policy.soft_score_cap) >= b) e.soft_score_cap = "Set this below the ban score, so off-topic questions alone never ban anyone.";
     if (!SettingsForm.parseEscalation(d.escalation)) e.escalation = "Enter up to 6 whole hours from 1 to 8760, separated by commas, such as 1, 24, 168.";
     if (!/^\d{1,6}(\.\d{1,6})?$/.test(d.testCap.trim())) e.testCap = "Enter an amount such as 1.00. Use 0 to turn test runs off.";
     for (const k of LIMIT_FIELDS) {
