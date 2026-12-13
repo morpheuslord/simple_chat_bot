@@ -16,3 +16,5 @@ node_modules/
 coverage/
 .DS_Store
 site/
+# Default SCB_DATA_DIR (./data next to deploy/compose.yaml): live database files.
+deploy/data/

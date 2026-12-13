@@ -157,7 +157,11 @@ To reach the dashboard from another machine:
 
 The public API is also published on the host, on `PUBLIC_API_PORT` (default
 `8080`), for testing on the host itself. Visitors reach it through the chat
-tunnel, so don't open that port to the internet.
+tunnel, so don't open that port to the internet. Requests that reach it from
+your private network are trusted to say which visitor address they come from
+(see `PUBLIC_TRUSTED_PROXIES` in
+[Environment variables](../configuration/environment.md)), so firewall the port
+if other people share that network.
 
 ## Upgrade
 

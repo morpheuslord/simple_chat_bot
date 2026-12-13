@@ -107,7 +107,7 @@ These would count as a failure even if everything else worked:
 
 !!! warning "Be realistic about these"
     - A human who solves Turnstile and stays under the rate limits can use the chat as intended. That is the product working.
-    - Shared addresses (office NAT, mobile carrier NAT) share one score. Automatic bans therefore never become permanent without an admin confirming.
+    - Shared addresses (office NAT, mobile carrier NAT) share one score. Automatic bans therefore need hard or repeated medium evidence, cover only one bot, and never become permanent without an admin confirming.
     - The bot is only as safe as the knowledge you give it. Review held items. Do not upload documents you would not publish.
     - Screening catches patterns, not meaning. A human review of images and flagged chunks is the real control.
 

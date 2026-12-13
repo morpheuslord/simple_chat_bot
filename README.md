@@ -30,7 +30,9 @@ server, behind a Cloudflare Tunnel.
 - **Choose your models.** Bring keys for the LLM providers you use; the
   dashboard tracks cost per request.
 - **Abuse protection built in.** Cloudflare Turnstile, origin checks, per-IP
-  scoring, rate limits and bans.
+  scoring, rate limits and graded bans: off-topic or curious questions can slow
+  a visitor down but never ban them, a ban needs evidence of tampering or
+  repeated hostile messages, and a mistaken ban can be lifted with one click.
 - **An admin console** for bots, knowledge, requests, bans, test sets, users and
   costs, with roles, two-factor sign-in with recovery codes, and a list of your
   signed-in sessions.
@@ -129,7 +131,9 @@ Images (amd64 and arm64) are on GHCR:
 - **Separate public and admin processes.** Admin routes exist only in
   `api-admin`, which the chat tunnel cannot reach.
 - **Locked embeds.** A bot answers only on the origins you allow, after a
-  Turnstile check, with per-IP scoring, rate limits and automatic bans.
+  Turnstile check, with per-IP scoring, rate limits and automatic bans that
+  need hard evidence. A monitor mode shows who would be banned without banning
+  anyone.
 - **Source-locked answers.** Bots answer only from approved, screened chunks,
   and each answer is checked against its sources.
 - **Admin sign-in.** Argon2id passwords, optional TOTP with one-time recovery

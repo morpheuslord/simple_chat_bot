@@ -4,7 +4,7 @@ Install-wide settings. Changes apply immediately.
 
 | Section | Fields | Reference |
 |---|---|---|
-| Gateway policy | Score half-life, warn, throttle and ban thresholds, throttle seconds, ban ladder, permanent-flag rule | [Gateway policy](../configuration/gateway-policy.md) |
+| Gateway policy | Score half-life, warn, throttle and ban thresholds, throttle seconds, ban ladder, permanent-flag rule, and the graded-ban fields: enforcement (enforce or monitor only), soft signal cap, hard points and medium signals needed to ban, evidence window, good replies before trust, trusted point factor | [Gateway policy](../configuration/gateway-policy.md) |
 | Answer mode | `single_pass` | [Answer mode](../configuration/answer-mode.md) |
 | Test spend cap | Daily USD cap for the playground and test sets | [Rate limits](../configuration/rate-limits.md) |
 | Default limits | Limits applied to newly created bots | [Bot settings](../configuration/bot-settings.md#limits) |

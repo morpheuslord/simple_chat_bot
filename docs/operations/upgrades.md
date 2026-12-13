@@ -59,10 +59,13 @@ flowchart TD
 
 1. **Back up** the data folder and your current environment values.
 2. **Keep your data folder.** `SCB_DATA_DIR` no longer has a default, so the
-   compose file stops with `set SCB_DATA_DIR in .env` until you set it. 0.1.x
-   defaulted to `/root/simple_bot_data`. If you never changed it, set
-   `SCB_DATA_DIR=/root/simple_bot_data` in `.env`. Otherwise use the path you
-   had. Pointing it at a new, empty folder starts a fresh install.
+   compose file stops with `set SCB_DATA_DIR in .env` until you set it. Set it
+   to the folder that holds your existing `postgres/`, `redis/` and `media/`
+   folders. If you never set it in 0.1.x, the old compose file's built-in
+   default was used; before you stop the old stack, this prints the folder
+   behind Postgres (drop the trailing `/postgres`):
+   `docker inspect scb-postgres-1 --format '{{range .Mounts}}{{.Source}}{{end}}'`.
+   Pointing it at a new, empty folder starts a fresh install.
 3. **Carry over your values.** Copy your old `CHAT_DOMAIN`, `APP_MASTER_KEY`,
    `POSTGRES_PASSWORD`, `TUNNEL_TOKEN` and Turnstile keys into the new `.env`.
    The master key and database password must stay the same.
