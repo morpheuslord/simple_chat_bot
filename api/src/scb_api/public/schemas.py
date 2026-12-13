@@ -65,5 +65,12 @@ class ChatResponse(BaseModel):
 
 
 class ErrorBody(BaseModel):
+    """The JSON error envelope. A ban refusal also carries ``retry_after_s``
+    (null for an open-ended ban) and ``reference``, the ban's short code the
+    visitor can quote to the site owner. Other errors send only the first two
+    fields (dump with ``exclude_unset``)."""
+
     error: str
     request_id: str
+    retry_after_s: int | None = None
+    reference: str | None = None

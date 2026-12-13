@@ -32,11 +32,17 @@ Every other path, and every wrong method on a known path, returns `404` with no 
 { "error": "reverify", "request_id": "..." }
 ```
 
+A `blocked` answer for a ban also says when to try again and which ban it is. `retry_after_s` matches the `Retry-After` header and is `null` for a ban with no end. `reference` is a short code such as `B-1A2B3C4D` that the visitor can quote to the site owner, who finds the same code on the Bans page.
+
+```json
+{ "error": "blocked", "request_id": "...", "retry_after_s": 3540, "reference": "B-1A2B3C4D" }
+```
+
 | `error` | Status | Meaning | Client should |
 |---|---:|---|---|
 | `reverify` | 401 | Session or ticket not valid | Run challenge and verify again |
 | `slow_down` | 429 | A rate limit was hit. `Retry-After` header set | Wait, then retry |
-| `blocked` | 403 | The address is banned (or has just crossed the ban threshold). `Retry-After` is set for temporary bans | Stop |
+| `blocked` | 403 | The address is banned (or has just crossed the ban threshold). `Retry-After` and `retry_after_s` are set for temporary bans; `reference` names the ban | Stop |
 | `unavailable` | 503 | Bot unknown, disabled or no longer allowed on this site, Turnstile unreachable, or an unexpected server error | Show an unavailable message |
 | `bad_request` | 400 | Missing client IP, wrong `Origin` or `Sec-Fetch-Site`, malformed body, wrong type, too long, bad `X-Seq` | Fix the request |
 

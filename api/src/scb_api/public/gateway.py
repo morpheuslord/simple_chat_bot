@@ -14,6 +14,7 @@ from pydantic import BaseModel, ValidationError
 from scb_api.public.schemas import ErrorBody
 from scb_api.security.errors import ErrorCode, GatewayRejection
 from scb_api.security.middleware import BodyTooLarge
+from scb_core.abuse.bans import ActiveBan
 from scb_core.abuse.events import ScoringEvent
 from scb_core.abuse.guard import GuardOutcome, Standing
 from scb_core.abuse.identity import ClientIdentity, InvalidClientAddress
@@ -29,6 +30,17 @@ if TYPE_CHECKING:
     from scb_core.request_log import RequestLog
 
 logger = logging.getLogger(__name__)
+
+
+class BannedRejection(GatewayRejection):
+    """A refusal because the visitor's network is banned; keeps the ban so the
+    reply can quote its reference."""
+
+    def __init__(
+        self, ban: ActiveBan, *, bot: BotView | None = None, retry_after_s: int | None = None
+    ) -> None:
+        super().__init__(ErrorCode.BLOCKED, "banned", bot=bot, retry_after_s=retry_after_s)
+        self.ban = ban
 
 
 class PublicGateway:
@@ -98,9 +110,8 @@ class PublicGateway:
         """Current standing; refuses banned networks outright."""
         standing = await self._guard.standing(identity, bot)
         if standing.ban is not None:
-            raise GatewayRejection(
-                ErrorCode.BLOCKED,
-                "banned",
+            raise BannedRejection(
+                standing.ban,
                 bot=bot,
                 retry_after_s=standing.ban.retry_after_s(self._clock.now()),
             )
@@ -200,7 +211,7 @@ class PublicGateway:
             bot=rejection.bot,
             event=rejection.event,
             outcome=rejection.code.value,
-            score_delta=outcome.points if outcome else 0,
+            score_delta=round(outcome.points) if outcome else 0,
             details=self._details(request, rejection),
         )
         return outcome
@@ -223,10 +234,28 @@ class PublicGateway:
             outcome = None
         code = rejection.code
         retry_after = rejection.retry_after_s
+        ban = rejection.ban if isinstance(rejection, BannedRejection) else None
         if outcome is not None and outcome.ban is not None:
             code = ErrorCode.BLOCKED
-            retry_after = outcome.ban.retry_after_s(self._clock.now())
+            ban = outcome.ban
+            retry_after = ban.retry_after_s(self._clock.now())
+        if ban is not None:
+            return self.banned_response(request, ban, retry_after)
         return self.error_response(request, code, retry_after)
+
+    def banned_response(
+        self, request: Request, ban: ActiveBan, retry_after_s: int | None
+    ) -> JSONResponse:
+        """403 ``blocked`` whose body also says when to try again and quotes the ban."""
+        code = ErrorCode.BLOCKED
+        retry_after = self._retry_after(code, retry_after_s)
+        body = ErrorBody(
+            error=code.value,
+            request_id=self.request_id(request),
+            retry_after_s=retry_after,
+            reference=ban.reference,
+        )
+        return self._json(body, code.status, retry_after)
 
     def error_response(
         self, request: Request, code: ErrorCode, retry_after_s: int | None = None
@@ -240,8 +269,14 @@ class PublicGateway:
     ) -> JSONResponse:
         """The one JSON error envelope every public failure uses."""
         body = ErrorBody(error=error, request_id=self.request_id(request))
+        return self._json(body, status, retry_after_s)
+
+    @staticmethod
+    def _json(body: ErrorBody, status: int, retry_after_s: int | None) -> JSONResponse:
         headers = {} if retry_after_s is None else {"Retry-After": str(retry_after_s)}
-        return JSONResponse(body.model_dump(), status_code=status, headers=headers)
+        return JSONResponse(
+            body.model_dump(exclude_unset=True), status_code=status, headers=headers
+        )
 
     @classmethod
     def _retry_after(cls, code: ErrorCode, retry_after_s: int | None) -> int | None:
