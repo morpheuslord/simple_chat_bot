@@ -24,7 +24,8 @@ _SYSTEMS: tuple[tuple[tuple[str, ...], str], ...] = (
     (("iphone",), "iPhone"),
     (("ipad",), "iPad"),
     (("android",), "Android"),
-    (("cros",), "ChromeOS"),
+    # "cros " with its space: a bare "cros" is also inside "Microsoft".
+    (("cros ",), "ChromeOS"),
     (("windows",), "Windows"),
     (("macintosh", "mac os x"), "macOS"),
     (("linux", "x11"), "Linux"),
