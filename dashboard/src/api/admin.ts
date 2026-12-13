@@ -103,7 +103,8 @@ export class AdminApi {
   permanentReview = () => this.client.get<T.Page<T.Ban>>("/bans/permanent-review");
   createBan = (body: { network: string; reason: string; duration_hours: number | null; scope?: "install" | "bot"; bot_id?: string }) =>
     this.client.post<T.Ban>("/bans", body);
-  liftBan = (id: string) => this.client.post<T.Ban>(`/bans/${id}/lift`);
+  /** Plain lift sends no body; `{ mistake: true }` also clears the score and keeps the ban out of escalation. */
+  liftBan = (id: string, body?: T.LiftBan) => this.client.post<T.Ban>(`/bans/${id}/lift`, body);
   confirmPermanent = (id: string) => this.client.post<T.Ban>(`/bans/${id}/confirm-permanent`);
   dismissFlag = (id: string) => this.client.post<T.Ban>(`/bans/${id}/dismiss-flag`);
   score = (ipHash: string) => this.client.get<T.ScoreHistory>(`/scores/${encodeURIComponent(ipHash)}`);
