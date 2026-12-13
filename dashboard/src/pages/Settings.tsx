@@ -8,14 +8,45 @@ import { Format } from "../lib/format";
 import "../styles/pages.css";
 
 type Policy = Settings["gateway_policy"];
-const POLICY_FIELDS: { key: Exclude<keyof Policy, "ban_escalation_hours">; label: string; min: number; max: number }[] = [
-  { key: "score_half_life_minutes", label: "Score half-life (minutes)", min: 1, max: 100000 },
-  { key: "warn_at", label: "Warn at score", min: 1, max: 100000 },
-  { key: "throttle_at", label: "Throttle at score", min: 1, max: 100000 },
-  { key: "ban_at", label: "Temporary ban at score", min: 1, max: 100000 },
-  { key: "throttle_seconds", label: "Throttle: seconds between messages", min: 1, max: 3600 },
-  { key: "permanent_flag_after", label: "Temporary bans before a permanent-ban review", min: 1, max: 100 },
-  { key: "permanent_flag_window_days", label: "Counted over this many days", min: 1, max: 3650 },
+type Enforcement = Policy["enforcement"];
+interface PolicyField {
+  key: Exclude<keyof Policy, "ban_escalation_hours" | "enforcement">;
+  label: string;
+  min: number;
+  max: number;
+  /** Which form section the field sits in. */
+  group: "score" | "graded";
+  hint?: string;
+  /** Accepts a fraction such as 0.5 instead of a whole number. */
+  decimal?: boolean;
+}
+const POLICY_FIELDS: PolicyField[] = [
+  { key: "score_half_life_minutes", label: "Score half-life (minutes)", min: 1, max: 100000, group: "score" },
+  { key: "warn_at", label: "Warn at score", min: 1, max: 100000, group: "score" },
+  { key: "throttle_at", label: "Throttle at score", min: 1, max: 100000, group: "score" },
+  { key: "ban_at", label: "Temporary ban at score", min: 1, max: 100000, group: "score" },
+  { key: "throttle_seconds", label: "Throttle: seconds between messages", min: 1, max: 3600, group: "score" },
+  { key: "permanent_flag_after", label: "Temporary bans before a permanent-ban review", min: 1, max: 100, group: "score" },
+  { key: "permanent_flag_window_days", label: "Counted over this many days", min: 1, max: 3650, group: "score" },
+  { key: "soft_score_cap", label: "Soft signal cap", min: 1, max: 100000, group: "graded", hint: "Off-topic, sensitive or too-fast messages alone can raise a score this far and no further. Keep it below the ban score." },
+  { key: "hard_points_for_ban", label: "Hard points needed to ban", min: 1, max: 100000, group: "graded", hint: "Points from forged headers, failed human checks or tampering needed inside the window before anyone is banned." },
+  { key: "medium_events_for_ban", label: "Medium signals needed to ban", min: 1, max: 1000, group: "graded", hint: "Or this many abusive or instruction-override messages inside the window." },
+  { key: "signal_window_s", label: "Evidence window (seconds)", min: 60, max: 604800, group: "graded", hint: "How far back hard and medium signals count. 3600 is one hour." },
+  { key: "trusted_after_replies", label: "Good replies before trust", min: 1, max: 1000, group: "graded", hint: "Visitors who got this many normal answers in the last day are trusted." },
+  { key: "trusted_point_factor", label: "Trusted point factor", min: 0, max: 1, group: "graded", decimal: true, hint: "Soft and medium points for trusted visitors are multiplied by this, from 0 to 1. Hard points always count in full." },
+];
+/** Used when the server does not send a field yet, so the form still loads. */
+const POLICY_DEFAULTS: Partial<Record<PolicyField["key"], number>> = {
+  soft_score_cap: 30,
+  hard_points_for_ban: 10,
+  medium_events_for_ban: 4,
+  signal_window_s: 3600,
+  trusted_after_replies: 5,
+  trusted_point_factor: 0.5,
+};
+const ENFORCEMENT_OPTIONS: { value: Enforcement; label: string }[] = [
+  { value: "enforce", label: "Enforce: ban when the evidence is there" },
+  { value: "monitor", label: "Monitor only: record who would be banned without banning anyone" },
 ];
 const LIMIT_FIELDS = ["max_message_chars", "messages_per_session", "bot_messages_per_minute", "daily_spend_cap_usd", "history_turns", "max_output_tokens", "answer_timeout_s"] as const;
 const LIMIT_LABELS: Record<(typeof LIMIT_FIELDS)[number], string> = {
@@ -30,6 +61,7 @@ const LIMIT_LABELS: Record<(typeof LIMIT_FIELDS)[number], string> = {
 
 export interface SettingsDraft {
   policy: Record<string, string>;
+  enforcement: Enforcement;
   escalation: string;
   answerMode: Settings["answer_mode"];
   testCap: string;
@@ -41,7 +73,8 @@ export interface SettingsDraft {
 export class SettingsForm {
   static fromSettings(s: Settings): SettingsDraft {
     return {
-      policy: Object.fromEntries(POLICY_FIELDS.map((f) => [f.key, String(s.gateway_policy[f.key])])),
+      policy: Object.fromEntries(POLICY_FIELDS.map((f) => [f.key, String(s.gateway_policy[f.key] ?? POLICY_DEFAULTS[f.key] ?? "")])),
+      enforcement: s.gateway_policy.enforcement === "monitor" ? "monitor" : "enforce",
       escalation: s.gateway_policy.ban_escalation_hours.join(", "),
       answerMode: s.answer_mode,
       testCap: s.test_spend_cap_usd,
@@ -60,12 +93,16 @@ export class SettingsForm {
   static validate(d: SettingsDraft): Record<string, string> {
     const e: Record<string, string> = {};
     for (const f of POLICY_FIELDS) {
-      const n = Number(d.policy[f.key]);
-      if (d.policy[f.key]!.trim() === "" || !Number.isInteger(n) || n < f.min || n > f.max) e[f.key] = `Enter a whole number from ${f.min} to ${f.max}.`;
+      const text = (d.policy[f.key] ?? "").trim();
+      const n = Number(text);
+      if (f.decimal) {
+        if (!/^\d+(\.\d{1,2})?$/.test(text) || n < f.min || n > f.max) e[f.key] = `Enter a number from ${f.min} to ${f.max}, such as 0.5.`;
+      } else if (text === "" || !Number.isInteger(n) || n < f.min || n > f.max) e[f.key] = `Enter a whole number from ${f.min} to ${f.max}.`;
     }
     const w = Number(d.policy.warn_at), t = Number(d.policy.throttle_at), b = Number(d.policy.ban_at);
     if (!e.warn_at && !e.throttle_at && !(w < t)) e.throttle_at = "Set this above the warn score.";
     if (!e.throttle_at && !e.ban_at && !(t < b)) e.ban_at = "Set this above the throttle score.";
+    if (!e.throttle_at && !e.soft_score_cap && Number(d.policy.soft_score_cap) < t) e.soft_score_cap = "Set this at or above the throttle score.";
     if (!SettingsForm.parseEscalation(d.escalation)) e.escalation = "Enter hours separated by commas, such as 1, 24, 168.";
     if (!/^\d{1,6}(\.\d{1,6})?$/.test(d.testCap.trim())) e.testCap = "Enter an amount such as 1.00. Use 0 to turn test runs off.";
     for (const k of LIMIT_FIELDS) {
@@ -80,6 +117,7 @@ export class SettingsForm {
       gateway_policy: {
         ...current.gateway_policy,
         ...Object.fromEntries(POLICY_FIELDS.map((f) => [f.key, Number(d.policy[f.key])])),
+        enforcement: d.enforcement,
         ban_escalation_hours: SettingsForm.parseEscalation(d.escalation) ?? current.gateway_policy.ban_escalation_hours,
       },
       answer_mode: d.answerMode,
@@ -187,10 +225,19 @@ function SettingsEditor({ settings }: { settings: Settings }) {
 
         <FormSection title="Scoring and bans" description="Each bad message adds points to the sender's address. Points fade over the half-life; crossing a threshold warns, throttles, then bans.">
           <div className="grid cols-3">
-            {POLICY_FIELDS.map((f) => (
+            {POLICY_FIELDS.filter((f) => f.group === "score").map((f) => (
               <TextField key={f.key} label={f.label} inputMode="numeric" value={d.policy[f.key] ?? ""} onChange={(v) => setPolicy(f.key, v)} error={errors[f.key]} />
             ))}
             <TextField label="Ban length for repeat offences (hours)" hint="One value per offence, separated by commas." value={d.escalation} onChange={(v) => { setSaved(false); setD({ ...d, escalation: v }); }} error={errors.escalation} />
+          </div>
+        </FormSection>
+
+        <FormSection title="Who gets banned" description="A high score alone does not ban. Soft signals, such as off-topic questions, can only warn and slow a visitor down. A ban also needs hard evidence, such as a forged request header, or repeated medium signals, such as abusive messages.">
+          <div className="grid cols-3">
+            <SelectField label="Enforcement" value={d.enforcement} onChange={(v) => { setSaved(false); setD({ ...d, enforcement: v === "monitor" ? "monitor" : "enforce" }); }} options={ENFORCEMENT_OPTIONS} hint={d.enforcement === "monitor" ? "Nobody is banned. Would-be bans are written to the app log." : "Bans happen when a score and the evidence both call for one."} />
+            {POLICY_FIELDS.filter((f) => f.group === "graded").map((f) => (
+              <TextField key={f.key} label={f.label} inputMode={f.decimal ? "decimal" : "numeric"} value={d.policy[f.key] ?? ""} onChange={(v) => setPolicy(f.key, v)} error={errors[f.key]} hint={f.hint} />
+            ))}
           </div>
         </FormSection>
 
