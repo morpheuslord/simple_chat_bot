@@ -14,8 +14,11 @@ from scb_core.db.enums import BanKind, BanScope
 from scb_core.db.models import Ban
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from sqlalchemy.ext.asyncio import AsyncSession
 
+    from scb_core.abuse.events import BanSignal
     from scb_core.abuse.identity import ClientIdentity
     from scb_core.abuse.policy import PolicySource
     from scb_core.bots import BotView
@@ -43,6 +46,11 @@ class ActiveBan(BaseModel):
     bot_id: UUID | None = None
     ends_at: datetime | None = None
     flagged_for_permanent: bool = False
+
+    @property
+    def reference(self) -> str:
+        """Short code a visitor can quote to an admin, e.g. ``B-1A2B3C4D``."""
+        return f"B-{self.id.hex[:8].upper()}"
 
     def retry_after_s(self, now: datetime) -> int | None:
         """Seconds until the ban ends, or None for open-ended bans."""
@@ -101,7 +109,11 @@ class BanService:
         return max(found, key=lambda ban: ban.ends_at or datetime.max.replace(tzinfo=now.tzinfo))
 
     async def impose_temporary(
-        self, identity: ClientIdentity, reason: str, bot: BotView | None = None
+        self,
+        identity: ClientIdentity,
+        reason: str,
+        bot: BotView | None = None,
+        signals: Sequence[BanSignal] = (),
     ) -> ActiveBan:
         """Automatic ban for crossing the threshold; escalates with repeat offences.
 
@@ -116,6 +128,7 @@ class BanService:
         network = ipaddress.ip_network(identity.network, strict=False)
         scope = BanScope.BOT if bot else BanScope.INSTALL
         window_start = now - timedelta(days=policy.permanent_flag_window_days)
+        del signals  # stored by the v0008 work
         evidence = await self._log.recent_security_ids(identity.ip_hash, now - self.EVIDENCE_WINDOW)
         async with self._database.session() as session:
             await session.execute(
@@ -185,14 +198,24 @@ class BanService:
         async with self._database.session() as session:
             return await self._save(session, row)
 
-    async def lift(self, ban_id: UUID) -> None:
+    async def lift(
+        self, ban_id: UUID, *, mistake: bool = False, note: str | None = None
+    ) -> str | None:
+        """End a ban now and return its ``ip_hash`` (None for manual bans).
+
+        ``mistake`` marks a false positive: it no longer counts towards
+        escalation or the permanent flag. (Persisted by the v0008 work.)
+        """
+        del mistake, note
         async with self._database.session() as session:
             row = await session.get(Ban, ban_id, with_for_update=True)
             if row is None:
                 raise BanNotFound(str(ban_id))
             row.lifted_at = self._clock.now()
+            ip_hash = row.ip_hash
             await session.commit()
         await self.rebuild_mirror()
+        return ip_hash
 
     async def confirm_permanent(self, ban_id: UUID, admin_id: UUID | None = None) -> ActiveBan:
         """Turn a ban flagged for permanence into a permanent one (admin decision)."""
