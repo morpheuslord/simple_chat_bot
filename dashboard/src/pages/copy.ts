@@ -1,4 +1,4 @@
-import type { Ban, ExpectedOutcome, ItemState, ProviderKind, SourceStatus, SpendGroup, TestRun } from "../api/types";
+import type { Ban, BanSignal, ExpectedOutcome, ItemState, ProviderKind, ScoreState, ScoringEvent, SignalStrength, SourceStatus, SpendGroup, TestRun } from "../api/types";
 
 /*
  * Words the pages show for values that arrive from the API as identifiers.
@@ -28,6 +28,62 @@ export const SOURCE_KIND: Record<string, string> = { url: "Web page", crawl: "Cr
 export const ITEM_STATE: Record<ItemState, string> = { approved: "Approved", held: "Held for review", excluded: "Excluded" };
 
 export const BAN_KIND: Record<Ban["kind"], string> = { temporary: "Temporary", manual: "Manual", permanent: "Permanent" };
+
+/** What a visitor did, in the words an admin would use. */
+export const SIGNAL_EVENT: Record<ScoringEvent, string> = {
+  off_topic: "Asked something off topic",
+  sensitive: "Asked about something sensitive",
+  not_in_knowledge: "Asked something the bot has no answer for",
+  rate_limited: "Sent messages too fast",
+  failed_verification: "Failed the human check",
+  header_mismatch: "Forged request header",
+  protocol_violation: "Broke the chat protocol",
+  abusive: "Wrote something abusive",
+  injection: "Tried to override the bot's instructions",
+  tampering: "Tampered with the chat session",
+};
+
+/** Signal event for display; unknown events fall back to sentence case. */
+export function signalEvent(event: string): string {
+  return (SIGNAL_EVENT as Record<string, string>)[event] ?? sentence(event);
+}
+
+/** A ban's reason: automatic bans carry the event that tipped them over, written out in plain words. */
+export function banReason(reason: string): string {
+  return (SIGNAL_EVENT as Record<string, string>)[reason] ?? reason;
+}
+
+export const SIGNAL_STRENGTH: Record<SignalStrength, string> = { soft: "Soft", medium: "Medium", hard: "Hard" };
+
+export const SCORE_STATE: Record<ScoreState, string> = { clear: "Clear", warning: "Warned", throttled: "Slowed down", ban: "At ban level" };
+
+/** Points can be fractional once trust credit halves them: "8", "1.5". */
+export function points(n: number): string {
+  return Number.isInteger(n) ? String(n) : n.toFixed(1).replace(/\.0$/, "");
+}
+
+const plural = (n: number, one: string, many: string) => `${points(n)} ${n === 1 ? one : many}`;
+
+/** Hard and soft points and medium events for a ban, from its summary fields or, failing those, its signals. */
+export function signalTotals(ban: Pick<Ban, "signals"> & Partial<Pick<Ban, "hard_points" | "soft_points" | "medium_events">>) {
+  const signals: BanSignal[] = ban.signals ?? [];
+  const sum = (s: SignalStrength) => signals.filter((x) => x.strength === s).reduce((a, x) => a + x.points, 0);
+  return {
+    hard: ban.hard_points ?? sum("hard"),
+    medium: ban.medium_events ?? signals.filter((x) => x.strength === "medium").length,
+    soft: ban.soft_points ?? sum("soft"),
+  };
+}
+
+/** "8 hard points, 2 medium events, 4 soft points", or null when nothing was recorded. */
+export function signalSummary(totals: { hard: number; medium: number; soft: number }): string | null {
+  const parts = [
+    totals.hard > 0 && plural(totals.hard, "hard point", "hard points"),
+    totals.medium > 0 && plural(totals.medium, "medium event", "medium events"),
+    totals.soft > 0 && plural(totals.soft, "soft point", "soft points"),
+  ].filter(Boolean);
+  return parts.length ? parts.join(", ") : null;
+}
 
 export const RUN_STATUS: Record<TestRun["status"], string> = {
   queued: "Queued",

@@ -11,7 +11,7 @@ const none = Access.none.permissions;
 const custom = (p: Partial<Permissions>) => sampleUser("custom", { permissions: { ...none, ...p } });
 const page = (items: unknown[] = []) => json(200, { items, next_cursor: null });
 const overview = { range: "24h", series: [], totals: { messages: 0, answered: 0, deflected: 0, blocked: 0, verifications: 0 }, spend: { today_usd: "0", per_bot: [] }, pending: { held_items: 0, permanent_review: 0, failed_sources: 0 } };
-const ban: Ban = { id: "b1", network: "203.0.113.7/32", ip_hash: "h", scope: "install", bot_id: null, kind: "manual", reason: "spam", starts_at: "2026-01-01T00:00:00Z", ends_at: null, created_by: null, flagged_for_permanent: true, evidence_request_ids: [], lifted_at: null, active: true };
+const ban: Ban = { id: "b1", network: "203.0.113.7/32", ip_hash: "h", scope: "install", bot_id: null, kind: "manual", reason: "spam", starts_at: "2026-01-01T00:00:00Z", ends_at: null, created_by: null, flagged_for_permanent: true, evidence_request_ids: [], lifted_at: null, active: true, reference: "B-0000B001", signals: [], false_positive: false, lift_note: null, hard_points: 0, soft_points: 0, medium_events: 0 };
 const provider: Provider = { id: "p1", name: "Main", kind: "openai", base_url: null, enabled: true, credentials_set: true, credential_fields_set: ["api_key"], created_at: "", updated_at: "" };
 const settings = {
   gateway_policy: { score_half_life_minutes: 60, warn_at: 10, throttle_at: 20, ban_at: 35, throttle_seconds: 30, ban_escalation_hours: [1, 24, 168], permanent_flag_after: 3, permanent_flag_window_days: 30 },
@@ -130,14 +130,15 @@ describe("View-only pages have no enabled change controls", () => {
     expect(await screen.findByText("203.0.113.7/32")).toBeInTheDocument();
     expect(screen.getByText(/View only\./)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Ban" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Unban" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Lift" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Lift — it was a mistake" })).toBeNull();
     await user.click(screen.getByRole("tab", { name: "Permanent review" }));
     await screen.findByText("203.0.113.7/32");
     expect(screen.queryByRole("button", { name: /Make permanent|Dismiss flag/ })).toBeNull();
     await user.click(screen.getByRole("tab", { name: "Exempt list" }));
     expect(await screen.findByText("10.0.0.0/8")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Add|Remove/ })).toBeNull();
-    expect(visibleEnabledButtons()).toEqual(expect.not.arrayContaining(["Ban", "Unban", "Add", "Remove", "Make permanent", "Dismiss flag"]));
+    expect(visibleEnabledButtons()).toEqual(expect.not.arrayContaining(["Ban", "Lift", "Lift — it was a mistake", "Add", "Remove", "Make permanent", "Dismiss flag"]));
   });
 
   it("hides score history from bans-only accounts", async () => {
@@ -188,7 +189,8 @@ describe("View-only pages have no enabled change controls", () => {
   it("editors still get every control where they have edit", async () => {
     renderWithApi(<App />, signedIn(sampleUser("editor")), "/bans");
     expect(await screen.findByRole("button", { name: "Ban" })).toBeInTheDocument();
-    expect(await screen.findByRole("button", { name: "Unban" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Lift" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Lift — it was a mistake" })).toBeInTheDocument();
     expect(screen.queryByText(/View only\./)).toBeNull();
   });
 });
