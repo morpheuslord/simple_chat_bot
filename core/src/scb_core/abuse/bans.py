@@ -10,6 +10,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, ValidationError
 from sqlalchemy import func, or_, select
 
+from scb_core.abuse.events import BanSignal
 from scb_core.db.enums import BanKind, BanScope
 from scb_core.db.models import Ban
 
@@ -18,7 +19,6 @@ if TYPE_CHECKING:
 
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    from scb_core.abuse.events import BanSignal
     from scb_core.abuse.identity import ClientIdentity
     from scb_core.abuse.policy import PolicySource
     from scb_core.bots import BotView
@@ -27,7 +27,20 @@ if TYPE_CHECKING:
     from scb_core.redis_store import RedisStore
     from scb_core.request_log import RequestLog
 
-__all__ = ["ActiveBan", "BanKind", "BanNotFound", "BanScope", "BanService"]
+__all__ = ["ActiveBan", "BanKind", "BanNotFound", "BanScope", "BanService", "load_signals"]
+
+LIFT_NOTE_MAX = 500
+
+
+def load_signals(raw: Sequence[object]) -> list[BanSignal]:
+    """The signals stored on a ban row, skipping any entry that no longer parses."""
+    signals: list[BanSignal] = []
+    for item in raw:
+        try:
+            signals.append(BanSignal.model_validate(item))
+        except ValidationError:
+            continue
+    return signals
 
 
 class BanNotFound(LookupError):
@@ -128,7 +141,7 @@ class BanService:
         network = ipaddress.ip_network(identity.network, strict=False)
         scope = BanScope.BOT if bot else BanScope.INSTALL
         window_start = now - timedelta(days=policy.permanent_flag_window_days)
-        del signals  # stored by the v0008 work
+        stored = [signal.model_dump(mode="json") for signal in signals]
         evidence = await self._log.recent_security_ids(identity.ip_hash, now - self.EVIDENCE_WINDOW)
         async with self._database.session() as session:
             await session.execute(
@@ -154,6 +167,7 @@ class BanService:
                     Ban.network == network,
                     Ban.kind == BanKind.TEMPORARY,
                     Ban.starts_at >= window_start,
+                    Ban.false_positive.is_(False),
                 )
             )
             prior = int(prior or 0)
@@ -168,6 +182,7 @@ class BanService:
                 ends_at=now + policy.ban_duration(prior),
                 flagged_for_permanent=prior + 1 >= policy.permanent_flag_bans,
                 evidence_request_ids=evidence,
+                signals=stored,
             )
             return await self._save(session, row)
 
@@ -203,15 +218,20 @@ class BanService:
     ) -> str | None:
         """End a ban now and return its ``ip_hash`` (None for manual bans).
 
-        ``mistake`` marks a false positive: it no longer counts towards
-        escalation or the permanent flag. (Persisted by the v0008 work.)
+        ``mistake`` marks a false positive: the ban no longer counts towards
+        escalation or the permanent flag and its own permanent flag is cleared.
+        ``note`` (cut to 500 characters) is kept with the lift.
         """
-        del mistake, note
         async with self._database.session() as session:
             row = await session.get(Ban, ban_id, with_for_update=True)
             if row is None:
                 raise BanNotFound(str(ban_id))
             row.lifted_at = self._clock.now()
+            if note:
+                row.lift_note = note[:LIFT_NOTE_MAX]
+            if mistake:
+                row.false_positive = True
+                row.flagged_for_permanent = False
             ip_hash = row.ip_hash
             await session.commit()
         await self.rebuild_mirror()
