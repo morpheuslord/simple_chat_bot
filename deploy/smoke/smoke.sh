@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Smoke test for a deployed stack. Run it on the lab host, from the repo root.
+# Smoke test for a deployed stack. Run it on the Docker host, from the repo root.
 #
 #   CHAT_URL=https://chat.example.com ./deploy/smoke/smoke.sh
 #   CHAT_URL=https://chat.example.com BOT_ID=b_xxxx ALLOWED_ORIGIN=https://host.example.com \
@@ -84,7 +84,8 @@ SERVICES_JSON="$WORK/ps.json"
 if ! "${COMPOSE[@]}" ps --all --format json >"$SERVICES_JSON" 2>"$WORK/ps.err"; then
   fail "docker compose ps ($(head -n1 "$WORK/ps.err"))"
 else
-  # Prints one "service|state|health|exit|published_ports" line per container.
+  # Prints one "service|state|health|exit|published_ports|published_targets"
+  # line per container (targets are the container ports behind them).
   # Handles both output styles of compose (one JSON per line, or one array).
   python3 -I - "$SERVICES_JSON" >"$WORK/services.txt" <<'PY'
 import json, sys
@@ -99,14 +100,19 @@ for r in rows:
         for p in (r.get("Publishers") or [])
         if p.get("PublishedPort")
     )
+    targets = ",".join(
+        str(p.get("TargetPort"))
+        for p in (r.get("Publishers") or [])
+        if p.get("PublishedPort")
+    )
     print("|".join([
         r.get("Service", ""), r.get("State", ""), r.get("Health", ""),
-        str(r.get("ExitCode", "")), published,
+        str(r.get("ExitCode", "")), published, targets,
     ]))
 PY
 
   # Migrations run inside api-admin, so every service is long-running.
-  EXPECTED="postgres redis api-public api-admin worker dashboard cloudflared"
+  EXPECTED="postgres redis api-public api-admin worker dashboard cloudflared console-tunnel"
   for svc in $EXPECTED; do
     line="$(grep "^$svc|" "$WORK/services.txt" || true)"
     if [[ -z "$line" ]]; then
@@ -114,9 +120,11 @@ PY
       continue
     fi
     IFS='|' read -r _ state health code _ <<<"$line"
-    if [[ "$svc" == "cloudflared" ]]; then
-      # The cloudflared image has no healthcheck, so running is the best signal.
-      if [[ "$state" == "running" ]]; then pass "cloudflared running"; else fail "cloudflared: state=$state"; fi
+    if [[ "$svc" == "cloudflared" || "$svc" == "console-tunnel" ]]; then
+      # Neither tunnel has a container healthcheck, so running is the best signal.
+      # console-tunnel idles while remote access is off; its connector state is
+      # on the dashboard's Access and security page.
+      if [[ "$state" == "running" ]]; then pass "$svc running"; else fail "$svc: state=$state"; fi
     else
       if [[ "$state" == "running" && "$health" == "healthy" ]]; then
         pass "$svc healthy"
@@ -126,26 +134,45 @@ PY
     fi
   done
 
-  # A leftover one-shot container (like the old migrate service) makes Komodo report UNHEALTHY.
+  # A leftover one-shot container (like the old migrate service) makes compose
+  # managers report the stack as unhealthy.
   exited="$(awk -F'|' '$2 == "exited" {print $1}' "$WORK/services.txt" | tr '\n' ' ')"
   if [[ -z "$exited" ]]; then pass "no exited containers in the stack"; else fail "exited containers: $exited"; fi
 
-  # Nothing but the dashboard may publish a host port.
+  # Only the dashboard (DASHBOARD_PORT) and api-public (PUBLIC_API_PORT) publish
+  # host ports.
   for svc in postgres redis; do
     ports="$(grep "^$svc|" "$WORK/services.txt" | cut -d'|' -f5 || true)"
     if [[ -z "$ports" ]]; then pass "$svc publishes no host port"; else fail "$svc publishes host port(s): $ports"; fi
   done
-  for svc in api-public api-admin worker cloudflared; do
+  for svc in api-admin worker cloudflared console-tunnel; do
     ports="$(grep "^$svc|" "$WORK/services.txt" | cut -d'|' -f5 || true)"
-    if [[ -n "$ports" ]]; then fail "$svc publishes host port(s): $ports (only the dashboard should)"; fi
+    if [[ -n "$ports" ]]; then fail "$svc publishes host port(s): $ports (it should not)"; fi
   done
 fi
+
+# The console listener (8088) is for the console tunnel only, never the host.
+dash_targets="$(grep "^dashboard|" "$WORK/services.txt" 2>/dev/null | cut -d'|' -f6 || true)"
+if [[ ",$dash_targets," == *",8088,"* ]]; then fail "dashboard publishes the console port 8088"; else pass "dashboard does not publish the console port 8088"; fi
+
+# Both tunnel targets must answer on the shared compose network: the chat
+# tunnel's service is http://api-public:8080, the console tunnel's is
+# http://dashboard:8088. Probed from console-tunnel (api image, has Python);
+# any HTTP status counts, only a failed connection fails.
+NET_PROBE='import sys, urllib.request, urllib.error
+try:
+    urllib.request.urlopen(sys.argv[1], timeout=5)
+except urllib.error.HTTPError:
+    pass'
+check "api-public:8080 reachable on the compose network" "${COMPOSE[@]}" exec -T console-tunnel python -c "$NET_PROBE" http://api-public:8080/loader.js
+check "dashboard:8088 reachable on the compose network" "${COMPOSE[@]}" exec -T console-tunnel python -c "$NET_PROBE" http://dashboard:8088/
 
 check "scb-worker healthcheck inside worker" "${COMPOSE[@]}" exec -T worker scb-worker healthcheck
 check "scb-api healthcheck inside api-public (8080)" "${COMPOSE[@]}" exec -T api-public scb-api healthcheck --port 8080
 check "scb-api healthcheck inside api-admin (8081)" "${COMPOSE[@]}" exec -T api-admin scb-api healthcheck --port 8081
 check "api-admin ran the migrations" bash -c "$(printf '%q ' "${COMPOSE[@]}") logs api-admin | grep -q 'database is up to date'"
 check "api-admin dropped root (serving process is uid 10001)" "${COMPOSE[@]}" exec -T api-admin sh -c 'grep -Eq "^Uid:[[:space:]]+10001[[:space:]]" /proc/1/status'
+# shellcheck disable=SC2016  # the $(...) runs inside the container, not here
 check "media folder is owned by 10001 inside api-public" "${COMPOSE[@]}" exec -T api-public sh -c 'test "$(stat -c %u:%g /data/media)" = 10001:10001'
 
 # Belt and braces: nothing listens on the database or cache ports on a non-loopback address.

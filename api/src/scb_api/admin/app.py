@@ -21,7 +21,9 @@ from .ports import (
     BanAdminService,
     BotService,
     Clock,
+    ConnectorStatusSource,
     CostService,
+    DomainProbe,
     EphemeralStore,
     KnowledgeService,
     LabService,
@@ -29,6 +31,8 @@ from .ports import (
     PlaygroundService,
     PriceService,
     ProviderService,
+    RecoveryCodeStore,
+    RemoteAccessStore,
     RequestLogService,
     Sealer,
     SessionStore,
@@ -40,22 +44,25 @@ from .routes.gateway import BanRoutes, RequestLogRoutes
 from .routes.knowledge import KnowledgeRoutes
 from .routes.lab import CostRoutes, PlaygroundRoutes
 from .routes.providers import ProviderRoutes
-from .routes.system import AdminRoutes, SettingsRoutes
+from .routes.system import AdminRoutes, RemoteAccessRoutes, SettingsRoutes
 from .security.audit import AuditRecorder
-from .security.cloudflare import (
-    CloudflareAccessMiddleware,
-    CloudflareAccessVerifier,
-    HttpJwksSource,
-    JwksSource,
-)
+from .security.cloudflare import JwksSource
 from .security.cookies import CookiePolicy
 from .security.guard import AuthGuard, ClientIp
 from .security.limits import BodyLimitMiddleware
 from .security.passwords import PasswordHasher
+from .security.recovery import RecoveryCodes
+from .security.remote import AccessVerifiers, RemoteAccessMiddleware, RemoteAccessSettings
 from .security.sessions import SessionManager
 from .security.throttle import LoginThrottle
 from .security.totp import TotpPolicy, TotpService
 from .security.uploads import UploadValidator
+from .services.remote_access import (
+    HttpDomainProbe,
+    MemoryRemoteAccessStore,
+    NoConnectorStatus,
+    RemoteAccessService,
+)
 
 API_PREFIX = "/api/v1"
 
@@ -83,6 +90,12 @@ class AdminServices:
     cost: CostService
     password_hasher: PasswordHasher | None = None
     jwks: JwksSource | None = None
+    # Left as None: no recovery codes are issued or accepted.
+    recovery_codes: RecoveryCodeStore | None = None
+    # Left as None (tests): settings kept in memory, no connector, a real HTTPS probe.
+    remote_access: RemoteAccessStore | None = None
+    connector_status: ConnectorStatusSource | None = None
+    domain_probe: DomainProbe | None = None
 
 
 class RequestContextMiddleware(BaseHTTPMiddleware):
@@ -113,8 +126,8 @@ class AdminAppFactory:
         self._s = services
         hasher = services.password_hasher or PasswordHasher()
         self._hasher = hasher
-        self._cookies = CookiePolicy(config)
         self._client_ip = ClientIp(config)
+        self._cookies = CookiePolicy(config, self._client_ip)
         self._sessions = SessionManager(
             config,
             services.clock,
@@ -128,6 +141,10 @@ class AdminAppFactory:
         self._uploads = UploadValidator(Path(config.media_dir) / UploadValidator.STAGING_DIR)
         self._totp = TotpService(services.clock, services.sealer, services.ephemeral)
         totp_policy = TotpPolicy(services.settings)
+        recovery = None
+        if services.recovery_codes is not None:
+            key = config.recovery_code_key or RecoveryCodes.key_from(config.csrf_key)
+            recovery = RecoveryCodes(key, services.recovery_codes)
         self._auth = AuthService(
             services.directory,
             hasher,
@@ -135,11 +152,24 @@ class AdminAppFactory:
             self._sessions,
             LoginThrottle(config, services.ephemeral),
             totp_policy,
+            recovery,
         )
         self._accounts = AdminAccountService(
-            services.directory, hasher, self._sessions, totp_policy
+            services.directory, hasher, self._sessions, totp_policy, recovery
         )
         self._bootstrap = AdminBootstrapper(config, services.directory, hasher)
+        remote_store = services.remote_access or MemoryRemoteAccessStore()
+        self._remote_settings = RemoteAccessSettings(config, remote_store, services.clock)
+        self._remote = RemoteAccessService(
+            config,
+            self._remote_settings,
+            remote_store,
+            services.sealer,
+            services.connector_status or NoConnectorStatus(),
+            services.domain_probe or HttpDomainProbe(),
+            services.ephemeral,
+            services.clock,
+        )
 
     def build(self) -> FastAPI:
         app = FastAPI(
@@ -176,6 +206,7 @@ class AdminAppFactory:
             ProviderRoutes(a, s.providers, s.prices),
             AdminRoutes(a, self._accounts),
             SettingsRoutes(a, s.settings, s.overview, self._accounts),
+            RemoteAccessRoutes(a, self._remote, self._cookies, self._client_ip),
             PlaygroundRoutes(a, s.playground, s.test_lab),
             CostRoutes(a, s.cost),
         ]
@@ -192,13 +223,13 @@ class AdminAppFactory:
     def _add_middleware(self, app: FastAPI) -> None:
         # Added innermost first: the last one added runs first.
         app.add_middleware(BodyLimitMiddleware)
-        if self._config.cloudflare_access_enabled:
-            assert self._config.cf_access_team_domain and self._config.cf_access_aud
-            team = self._config.cf_access_team_domain
-            domain = team if "." in team else f"{team}.cloudflareaccess.com"
-            keys = self._s.jwks or HttpJwksSource(domain, self._s.clock)
-            verifier = CloudflareAccessVerifier(domain, self._config.cf_access_aud, keys)
-            app.add_middleware(CloudflareAccessMiddleware, verifier=verifier)
+        # Access from the environment or the saved settings, and the console route rules.
+        app.add_middleware(
+            RemoteAccessMiddleware,
+            settings=self._remote_settings,
+            verifiers=AccessVerifiers(self._s.clock, self._s.jwks),
+            client_ip=self._client_ip,
+        )
         app.add_middleware(RequestContextMiddleware)
 
     @asynccontextmanager

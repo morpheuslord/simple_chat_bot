@@ -12,6 +12,7 @@ from datetime import datetime
 from typing import Any, Protocol
 from uuid import UUID
 
+from scb_core.abuse import BanSignal, ScoreState
 from scb_core.db.enums import AdminRole
 from scb_core.pipeline.cache import CacheStats
 
@@ -63,6 +64,7 @@ from .schemas.providers import (
 )
 from .schemas.security import (
     BanCreate,
+    BanLift,
     BanOut,
     ExemptionCreate,
     ExemptionOut,
@@ -101,9 +103,17 @@ class AdminRecord:
 
 @dataclass
 class SessionRecord:
+    """A signed-in session. Only the hash of its token is ever stored."""
+
     admin_id: UUID
     token_hash: str
     expires_at: datetime
+    id: UUID
+    created_at: datetime
+    last_seen_at: datetime
+    ip: str | None = None
+    user_agent: str | None = None
+    route: str = "local"  # "local" (LAN listener) or "console" (the console tunnel)
 
 
 class AdminDirectory(Protocol):
@@ -141,10 +151,96 @@ class SessionStore(Protocol):
         expires_at: datetime,
         ip: str | None,
         user_agent: str | None,
-    ) -> None: ...
+        route: str = "local",
+        now: datetime | None = None,
+    ) -> None:
+        """Store a new session. `now` (the app clock) fills created_at and last_seen_at."""
+        ...
+
     async def get(self, token_hash: str) -> SessionRecord | None: ...
+    async def touch(self, token_hash: str, at: datetime) -> None:
+        """Record that the session was used at `at`."""
+        ...
+
+    async def list_for_admin(self, admin_id: UUID) -> list[SessionRecord]:
+        """The admin's sessions, newest activity first."""
+        ...
+
     async def delete(self, token_hash: str) -> None: ...
-    async def delete_for_admin(self, admin_id: UUID, keep_hash: str | None = None) -> None: ...
+    async def delete_by_id(self, admin_id: UUID, session_id: UUID) -> bool:
+        """Delete one of this admin's sessions. False when they have none with that id."""
+        ...
+
+    async def delete_for_admin(self, admin_id: UUID, keep_hash: str | None = None) -> int:
+        """Delete the admin's sessions (all but `keep_hash`); returns how many went."""
+        ...
+
+    async def delete_stale(self, expired_by: datetime, idle_before: datetime | None) -> int:
+        """Delete every session that expired by `expired_by` or was last used before
+        `idle_before` (None: no idle limit); returns how many went."""
+        ...
+
+
+class RecoveryCodeStore(Protocol):
+    """Keyed hashes of an admin's unused two-factor recovery codes."""
+
+    async def replace(self, admin_id: UUID, code_hashes: Sequence[str]) -> None:
+        """Swap the admin's whole set for these hashes."""
+        ...
+
+    async def consume(self, admin_id: UUID, code_hash: str) -> bool:
+        """Remove one matching code; True only for the one caller that removed it."""
+        ...
+
+    async def count(self, admin_id: UUID) -> int: ...
+    async def clear(self, admin_id: UUID) -> None: ...
+
+
+@dataclass
+class RemoteAccessRecord:
+    """The stored remote access settings (the `remote_access` row in `settings`)."""
+
+    enabled: bool = False
+    console_domain: str | None = None
+    tunnel_token_sealed: bytes | None = None
+    access_team_domain: str | None = None
+    access_aud: str | None = None
+
+
+class RemoteAccessStore(Protocol):
+    async def load(self) -> RemoteAccessRecord: ...
+    async def save(self, record: RemoteAccessRecord) -> None: ...
+
+
+@dataclass
+class ConnectorStatus:
+    """What the console-tunnel supervisor last reported."""
+
+    state: str  # stopped | starting | connected | error
+    connections: int
+    detail: str | None
+    updated_at: datetime | None
+
+
+class ConnectorStatusSource(Protocol):
+    async def read(self) -> ConnectorStatus | None:
+        """The latest report, or None when no supervisor has reported lately."""
+        ...
+
+
+@dataclass
+class DomainProbeResult:
+    """One HTTPS request to the console domain: the status, a short body, or the failure."""
+
+    status: int | None
+    body: str = ""
+    location: str | None = None
+    cf_ray: bool = False  # the answer came through Cloudflare
+    error: str | None = None
+
+
+class DomainProbe(Protocol):
+    async def probe(self, domain: str) -> DomainProbeResult: ...
 
 
 class EphemeralStore(Protocol):
@@ -156,6 +252,10 @@ class EphemeralStore(Protocol):
     async def put_if_absent(self, key: str, value: str, ttl_s: int) -> bool: ...
     async def increment(self, key: str, ttl_s: int) -> int:
         """Add one; the expiry is set when the key is created."""
+        ...
+
+    async def decrement(self, key: str) -> None:
+        """Take one back; never below zero, and a missing key stays missing."""
         ...
 
     async def ttl(self, key: str) -> int:
@@ -245,11 +345,45 @@ class IngestionQueue(Protocol):
     async def enqueue_source(self, source_id: UUID) -> None: ...
 
 
+class ScoreExplanationView(Protocol):
+    """What `AbuseGuard.explain` returns (`scb_core.abuse.ScoreExplanation`)."""
+
+    @property
+    def score(self) -> float: ...
+    @property
+    def state(self) -> ScoreState: ...
+    @property
+    def hard_points(self) -> float: ...
+    @property
+    def medium_events(self) -> int: ...
+    @property
+    def good_replies(self) -> int: ...
+    @property
+    def trusted(self) -> bool: ...
+    @property
+    def signals(self) -> Sequence[BanSignal]: ...
+
+
+class AbuseInspector(Protocol):
+    """The parts of the gateway's `AbuseGuard` the admin app uses."""
+
+    async def explain(self, ip_hash: str) -> ScoreExplanationView:
+        """Score, state and the recent signals behind them."""
+        ...
+
+    async def forgive(self, ip_hash: str) -> None:
+        """Clear score, signals and the re-verify stamp (after a mistaken ban)."""
+        ...
+
+
 class BanActions(Protocol):
     """Changes to bans and exemptions; they must also update the gateway's Redis copies."""
 
     async def impose_manual(self, body: BanCreate, admin_id: UUID) -> UUID: ...
-    async def lift(self, ban_id: UUID) -> None: ...
+    async def lift(self, ban_id: UUID, *, mistake: bool = False, note: str | None = None) -> None:
+        """End a ban. `mistake` marks it a false positive and forgives the network's score."""
+        ...
+
     async def confirm_permanent(self, ban_id: UUID, admin_id: UUID) -> None: ...
     async def dismiss_flag(self, ban_id: UUID) -> None: ...
     async def add_exemption(self, body: ExemptionCreate, admin_id: UUID) -> UUID: ...
@@ -274,7 +408,7 @@ class BanAdminService(Protocol):
         self, status: str, scope: str | None, bot_id: UUID | None, page: PageParams
     ) -> Page[BanOut]: ...
     async def create_manual(self, body: BanCreate, admin_id: UUID) -> BanOut: ...
-    async def lift(self, ban_id: UUID) -> BanOut: ...
+    async def lift(self, ban_id: UUID, body: BanLift | None = None) -> BanOut: ...
     async def permanent_review(self, page: PageParams) -> Page[BanOut]: ...
     async def confirm_permanent(self, ban_id: UUID, admin_id: UUID) -> BanOut: ...
     async def dismiss_flag(self, ban_id: UUID) -> BanOut: ...

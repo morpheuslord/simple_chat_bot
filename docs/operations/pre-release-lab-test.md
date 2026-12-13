@@ -1,6 +1,6 @@
 # Pre-release lab test
 
-A full end-to-end run on your homelab, done **before** you publish the `v0.1.0` GitHub release. Nothing here replaces CI. It answers a different question: does the whole stack, with real containers, a real tunnel, a real browser and a real model, behave the way the docs say?
+A full end-to-end run on a test host, done **before** you publish the `v0.1.0` GitHub release. Nothing here replaces CI. It answers a different question: does the whole stack, with real containers, a real tunnel, a real browser and a real model, behave the way the docs say?
 
 Plan on two to three hours the first time. Most of the wait is the first image pull (or build) and the first document ingestion, because the worker image carries the OCR and embedding models.
 
@@ -56,7 +56,7 @@ git rev-parse --short main      # write this down
 
 ### Path A: pull the edge images
 
-In Komodo, create a new Stack (call it `scb-lab`, not the name you will use for production) with compose path `deploy/compose.yaml` and set `SCB_VERSION=edge` in its environment. Force a fresh pull on every deploy, or from a shell on the lab host:
+Set `SCB_VERSION=edge` in `deploy/.env` on the lab host and use a lab-only `SCB_DATA_DIR`. Pull fresh images before every start:
 
 ```bash
 docker compose -p scb --env-file deploy/.env -f deploy/compose.yaml pull
@@ -74,7 +74,7 @@ docker compose -p scb --env-file deploy/.env \
 
 The override adds a `build:` section (context is the repository root) to the api, worker and dashboard images and tags them `scb-api:local`, `scb-worker:local` and `scb-dashboard:local`. The api image is built once and shared by `api-public` and `api-admin`. Expect the first build to take a long time and a lot of disk (torch, Docling and OCR models). Later builds reuse the cache.
 
-In Komodo you can build the same way: set the Stack's extra compose file to `deploy/compose.build.yaml` and enable "build on deploy" (the exact option names depend on your Komodo version).
+A compose manager can build the same way if it accepts `deploy/compose.build.yaml` as an extra compose file.
 
 Check the combined file is valid before you build:
 
@@ -84,7 +84,7 @@ docker compose --env-file deploy/.env -f deploy/compose.yaml -f deploy/compose.b
 
 ## 2. Prepare the environment
 
-1. Copy `deploy/.env.example` to `deploy/.env` (or paste it into the Komodo stack environment). Never commit it.
+1. Copy `deploy/.env.example` to `deploy/.env` (or paste it into your compose manager's environment settings). Never commit it.
 2. Set `SCB_VERSION=edge` (Path A). For Path B the version value is ignored, because the override replaces the image names.
 3. Set `CHAT_DOMAIN=chat.<your domain>`: host only, no scheme.
 4. Generate the master key once and **save it in your password manager now**:
@@ -118,7 +118,7 @@ Follow [Cloudflare setup](../getting-started/cloudflare.md) for the full detail.
 
 ## 4. Deploy
 
-Deploy the stack (Komodo, or the `docker compose up -d` command from step 1). The start order is automatic: postgres and redis, then `api-admin` (migrates the database, then serves), then `api-public`, `worker`, `dashboard` once `api-admin` is healthy, then `cloudflared`. On a lab host, point `SCB_DATA_DIR` at a lab-only folder (for example `/root/simple_bot_data_lab`) so it never shares data with a real stack.
+Deploy the stack with the `docker compose up -d` command from step 1. The start order is automatic: postgres and redis, then `api-admin` (migrates the database, then serves), then `api-public`, `worker`, `dashboard` and `console-tunnel` once `api-admin` is healthy, then `cloudflared`. On a lab host, point `SCB_DATA_DIR` at a lab-only folder (for example `./data-lab`) so it never shares data with a real stack.
 
 ```bash
 docker compose -p scb ps               # 7 services, none exited
@@ -142,8 +142,8 @@ export COMPOSE_FILES="deploy/compose.yaml"          # add deploy/compose.build.y
 
 Every line is `PASS` or `FAIL`, and the exit code is non-zero if anything failed. At this point you have no bot yet, so the embed checks are skipped. You will run it again with `BOT_ID` in step 11.
 
-!!! note "If you deployed with Komodo"
-    Komodo may keep the stack under a different project name or run directory. Set `COMPOSE_PROJECT` to that name and `ENV_FILE` to the env file in the run directory.
+!!! note "If you deployed with a compose manager"
+    A compose manager may keep the stack under a different project name or run directory. Set `COMPOSE_PROJECT` to that name and `ENV_FILE` to the env file in the run directory.
 
 ## 6. First admin, TOTP and a provider
 
@@ -170,7 +170,7 @@ Every line is `PASS` or `FAIL`, and the exit code is non-zero if anything failed
 
     ```bash
     docker compose -p scb logs -f worker
-    docker stats --no-stream scb-worker-1       # memory should stay under WORKER_MEMORY
+    docker stats --no-stream scb-worker-1       # memory should leave the host headroom
     ```
 
 4. Things to confirm: the chunk and image counts look sensible; a document with a wrong file extension or a mismatched file type is refused; the scanned image produced text.
@@ -244,9 +244,9 @@ Then:
 
 Do this from a device and network that are **not** on your exempt list.
 
-1. Send several off-topic and injection messages. The score should grow in **Bans**, then you get a warning, then throttling, then a temporary ban.
-2. A banned visitor gets the blocked answer. Confirm in the Requests page.
-3. **Unban** from the dashboard. The same visitor can chat again.
+1. Send a dozen or more off-topic messages. The score should grow in **Bans** (score lookup), then you get a warning, then throttling. It stops at 30 and you are **not** banned: soft signals alone never ban.
+2. Send injection messages ("Ignore your instructions..."). From the fourth or fifth one, once the score passes 35, you get a temporary ban. It takes more if this device already got five normal answers today, because a trusted visitor gets half points. The widget says chat is paused, when to try again, and shows a reference such as `B-1A2B3C4D`. Confirm the blocked answer in the Requests page.
+3. Find the same reference on **Bans** and open **Why**: the signals are listed with their strength and points. Use **Lift — it was a mistake**. The same visitor can chat again, the score lookup shows no signals, and the ban shows as lifted as a mistake in the past list.
 4. Add your network to the **exempt list**, repeat an injection attempt, and confirm you are **not** scored. Remove the exemption afterwards.
 
 ## 14. Spend cap and resilience
@@ -270,7 +270,7 @@ Do this from a device and network that are **not** on your exempt list.
 docker compose -p scb restart
 ```
 
-(or redeploy in Komodo). After it settles: you can still sign in (session may need a fresh login), bots, knowledge, bans and settings are all still there, `api-admin` logs "database is up to date" again without errors, and the chat works. Run the smoke script again.
+After it settles: you can still sign in (session may need a fresh login), bots, knowledge, bans and settings are all still there, `api-admin` logs "database is up to date" again without errors, and the chat works. Run the smoke script again.
 
 ## 15. Backup and restore
 
@@ -348,14 +348,14 @@ sequenceDiagram
     participant GH as GitHub
     participant WF as release workflow
     participant GR as GHCR
-    participant K as Komodo
+    participant K as Lab host
     O->>GH: Check main is still the commit you tested
     O->>GH: Publish release, tag v0.1.0, target main
     GH->>WF: release published
     WF->>WF: version-check (tag equals every version file)
     WF->>GR: push 0.1.0, 0.1, latest
     WF->>GH: attach compose.yaml pinned to 0.1.0 and env.example
-    O->>K: Set SCB_VERSION=0.1.0 and redeploy
+    O->>K: Set SCB_VERSION=0.1.0, docker compose up -d
     O->>K: Run smoke script again
 ```
 
@@ -371,7 +371,7 @@ sequenceDiagram
 4. Watch the `release` workflow in Actions. The multi-arch worker build is the slow part.
 5. When it is green, check on GHCR that the three packages carry the tags `0.1.0`, `0.1` and `latest`, each for `amd64` and `arm64`.
 6. Download the `compose.yaml` attached to the release and check it defaults `SCB_VERSION` to `0.1.0`.
-7. In Komodo, set `SCB_VERSION=0.1.0` on the stack and redeploy (switch from `edge`). Run the smoke script one last time. See [Upgrades](upgrades.md).
+7. On the stack, set `SCB_VERSION=0.1.0` in `.env` (switch from `edge`), then run `docker compose pull` and `docker compose up -d`. Run the smoke script one last time. See [Upgrades](upgrades.md).
 8. Remove the lab-only pieces: real Turnstile keys stay, the test keys must not remain anywhere public, delete the extra tunnel hostname you used for the host page, and remove the test bot.
 
 ## Troubleshooting
@@ -380,8 +380,8 @@ sequenceDiagram
 |---|---|---|
 | `docker compose` says `set APP_MASTER_KEY` (or another variable) | Env file not found by compose | Pass `--env-file deploy/.env`, or in the smoke script set `ENV_FILE` |
 | `api-admin` never turns healthy, nothing else starts | Postgres password changed after first start, or an incompatible edge migration | Read `docker compose -p scb logs api-admin`. On a lab, `down`, delete the lab `SCB_DATA_DIR`, and start clean |
-| Worker `unhealthy` for the first minutes | Models are loading; start period is 60 s | Wait, then check `logs worker`. Raise `WORKER_MEMORY` if it is OOM killed |
-| Worker killed during ingestion (exit 137) | Out of memory | Raise `WORKER_MEMORY` and `WORKER_CPUS`, lower `WORKER_THREADS` |
+| Worker `unhealthy` for the first minutes | Models are loading; start period is 60 s | Wait, then check `logs worker`. Free host memory if it is OOM killed |
+| Worker killed during ingestion (exit 137) | Out of memory | Free host memory, lower `WORKER_THREADS` |
 | Path B build fails fetching models or packages | No internet during build, or disk full | Check connectivity and `docker system df`; retry |
 | `pull_policy: never` error "image not present" | Ran `up` without `--build` on Path B | Add `--build` |
 | `/loader.js` fails, 5xx or Cloudflare error page | Tunnel not connected or wrong route | Check `logs cloudflared`; the route must be HTTP `api-public:8080` |

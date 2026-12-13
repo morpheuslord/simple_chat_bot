@@ -1,3 +1,4 @@
+import { solidMark } from "./Brand";
 import { Look } from "./Look";
 import { DiagramRenderer, type DiagramTheme } from "./DiagramRenderer";
 import { MessageRenderer } from "./MessageRenderer";
@@ -16,19 +17,9 @@ const COUNTER_FROM = 0.8;
 // Phones get the full-screen layout; the loader goes full screen there too.
 const COMPACT_SCREEN_PX = 520;
 
-// Small 24x24 icons. "cut" parts take the accent colour so they read as holes.
-type IconPart = { d: string; kind: "fill" | "stroke" | "cut" };
-const dot = (cx: number): IconPart => ({ d: `M${cx - 1.2} 11a1.2 1.2 0 1 0 2.4 0a1.2 1.2 0 1 0-2.4 0Z`, kind: "cut" });
-const ICONS: Record<LauncherIcon | "close" | "send", IconPart[]> = {
-  chat: [
-    {
-      d: "M12 3.5c4.97 0 9 3.36 9 7.5s-4.03 7.5-9 7.5c-.98 0-1.93-.13-2.82-.37L4.5 20.5l1.13-3.73C4 15.42 3 13.3 3 11c0-4.14 4.03-7.5 9-7.5Z",
-      kind: "fill",
-    },
-    dot(8),
-    dot(12),
-    dot(16),
-  ],
+// Small 24x24 icons. The "chat" icon is the Margin mark from Brand.ts.
+type IconPart = { d: string; kind: "fill" | "stroke" };
+const ICONS: Record<Exclude<LauncherIcon, "chat"> | "close" | "send", IconPart[]> = {
   sparkle: [
     {
       d: "M10.5 4l1.6 4.6a3 3 0 0 0 1.8 1.8l4.6 1.6-4.6 1.6a3 3 0 0 0-1.8 1.8L10.5 20l-1.6-4.6a3 3 0 0 0-1.8-1.8L2.5 12l4.6-1.6a3 3 0 0 0 1.8-1.8Z",
@@ -62,6 +53,14 @@ export interface PanelEvents {
 
 export type PanelMode = "bubble" | "panel";
 
+// A button inside a notice, such as "Try again".
+export interface NoticeAction {
+  label: string;
+  run(): void;
+}
+
+export type NoticeTone = "info" | "warn";
+
 // The chat view. It owns the DOM only; the logic lives in ChatController.
 export class ChatPanel {
   private readonly root: HTMLElement;
@@ -81,9 +80,13 @@ export class ChatPanel {
   // The palette's current custom properties, which diagrams are drawn with.
   private tokens: Record<string, string> = {};
   private lightbox: HTMLElement | null = null;
+  // What had focus before the image preview opened, to give it back on close.
+  private lightboxOpener: HTMLElement | null = null;
   private starters: HTMLElement | null = null;
   private teaser: HTMLElement | null = null;
   private teaserTimer: ReturnType<typeof setTimeout> | null = null;
+  // The "still working" line shown under a slow answer.
+  private slow: HTMLElement | null = null;
   // The last frame sent to the host page, so unchanged sizes are not resent.
   private lastFrame = "";
   private opened: boolean;
@@ -197,19 +200,21 @@ export class ChatPanel {
   private readonly onSchemeChange = (): void => this.applyLook();
 
   // Diagrams sit in the bot bubble, so they take its colours. A drawing keeps
-  // the colours it was made with; they all pass contrast on that bubble.
+  // the colours it was made with; they all pass contrast on that bubble. The
+  // fallbacks are Margin's light defaults, the same as widget.css.
   private diagramTheme(): DiagramTheme {
     const t = this.tokens;
     const flat = this.root.dataset.messages === "flat";
-    const background = (flat ? t["--scb-bg"] : t["--scb-bot"]) ?? "#f1f2f3";
+    const surface = t["--scb-bg"] ?? "#ffffff";
+    const sunken = t["--scb-bot"] ?? "#f3f4f8";
     const font = this.doc.defaultView?.getComputedStyle(this.root).fontFamily ?? "";
     return {
       dark: this.root.dataset.scheme === "dark",
-      background,
-      node: (flat ? t["--scb-bot"] : t["--scb-bg"]) ?? "#ffffff",
-      text: t["--scb-bot-text"] ?? "#111827",
-      border: t["--scb-focus"] ?? "#2563eb",
-      line: t["--scb-muted"] ?? "#5b6170",
+      background: flat ? surface : sunken,
+      node: flat ? sunken : surface,
+      text: t["--scb-bot-text"] ?? "#1c2030",
+      border: t["--scb-focus"] ?? "#3341d6",
+      line: t["--scb-muted"] ?? "#5d6377",
       fontFamily: font || "ui-sans-serif, system-ui, sans-serif",
     };
   }
@@ -256,12 +261,18 @@ export class ChatPanel {
     return typeof icon === "string" && icon ? this.renderer.safeUrl(icon) : null;
   }
 
-  private icon(name: keyof typeof ICONS, className: string): SVGSVGElement {
+  private icon(name: keyof typeof ICONS | "chat", className: string): SVGSVGElement {
+    if (name === "chat") {
+      const mark = solidMark(this.doc, className);
+      mark.dataset.icon = name;
+      return mark;
+    }
     const svg = this.doc.createElementNS(SVG_NS, "svg");
     svg.setAttribute("viewBox", "0 0 24 24");
     svg.setAttribute("aria-hidden", "true");
     svg.setAttribute("focusable", "false");
     svg.setAttribute("class", className);
+    svg.dataset.icon = name;
     for (const part of ICONS[name]) {
       const path = this.doc.createElementNS(SVG_NS, "path");
       path.setAttribute("d", part.d);
@@ -271,29 +282,18 @@ export class ChatPanel {
     return svg;
   }
 
-  // The first letter of the title, plus the next capitalised word's, e.g. "FA".
-  private initials(): string {
-    const letters = this.title()
-      .split(/\s+/)
-      .map((word) => Array.from(word).find((ch) => /[\p{L}\p{N}]/u.test(ch)) ?? "")
-      .filter(Boolean);
-    const second = letters.slice(1).find((ch) => /\p{Lu}/u.test(ch)) ?? "";
-    return `${letters[0] ?? ""}${second}`.toUpperCase() || "?";
-  }
-
-  // The bot's logo, or a monogram drawn from the title. The letters live in a
-  // data attribute that CSS shows, so they never leak into message text.
+  // The bot's logo, or the Margin solid mark drawn straight on the panel.
   private avatar(large: boolean): HTMLElement {
-    const box = this.el("span", large ? "scb-avatar scb-avatar-lg" : "scb-avatar");
-    box.setAttribute("aria-hidden", "true");
     const logo = this.logoUrl();
+    const box = this.el("span", `scb-avatar${large ? " scb-avatar-lg" : ""}${logo ? "" : " scb-avatar-brand"}`);
+    box.setAttribute("aria-hidden", "true");
     if (logo) {
       const img = this.el("img", large ? "scb-logo" : undefined);
       img.src = logo;
       img.alt = "";
       box.appendChild(img);
     } else {
-      box.dataset.initials = this.initials();
+      box.appendChild(this.icon("chat", "scb-avatar-mark"));
     }
     return box;
   }
@@ -421,8 +421,14 @@ export class ChatPanel {
   }
 
   private readonly onKeydown = (e: KeyboardEvent): void => {
+    if (e.key === "Tab" && this.lightbox) {
+      // The preview is modal and its close button is its only control.
+      e.preventDefault();
+      this.lightbox.querySelector<HTMLElement>(".scb-lightbox-close")?.focus();
+      return;
+    }
     if (e.key !== "Escape") return;
-    if (this.lightbox) this.closeLightbox();
+    if (this.lightbox) this.closeLightbox(true);
     else if (this.mode === "bubble" && this.opened) this.close();
   };
 
@@ -569,6 +575,7 @@ export class ChatPanel {
   // The starter questions stay last until the visitor's first message.
   addMessage(role: Role, text: string, images: readonly ReplyImage[] = []): void {
     this.typing.remove();
+    this.setSlow(null);
     if (role === "user") this.dropStarters();
     this.log.appendChild(this.renderer.renderMessage(role, text, images));
     if (this.starters) this.log.appendChild(this.starters);
@@ -581,6 +588,7 @@ export class ChatPanel {
       this.log.scrollTop = this.log.scrollHeight;
     } else {
       this.typing.remove();
+      this.setSlow(null);
     }
   }
 
@@ -591,7 +599,7 @@ export class ChatPanel {
     this.applyInputState();
   }
 
-  // A blocked visitor can no longer type. Pass true to lock for good.
+  // A blocked visitor can no longer type until the block is lifted.
   setBlocked(blocked: boolean): void {
     this.blocked = blocked;
     if (blocked) this.dropStarters();
@@ -622,6 +630,64 @@ export class ChatPanel {
     style.height = needed > 0 ? `${Math.min(needed, MAX_INPUT_PX)}px` : "";
   }
 
+  // Adds a notice to the conversation: what went wrong and, with an action,
+  // the one thing the visitor can do about it. Returns the row so the caller
+  // can take it away once it no longer holds.
+  addNotice(text: string, tone: NoticeTone = "info", action: NoticeAction | null = null): HTMLElement {
+    this.typing.remove();
+    this.setSlow(null);
+    const row = this.renderer.renderMessage("system", "");
+    row.classList.add("scb-notice");
+    row.dataset.tone = tone;
+    const bubble = row.querySelector(".scb-bubble") ?? row;
+    bubble.replaceChildren(this.el("span", "scb-notice-text", text));
+    if (action) {
+      const button = this.el("button", "scb-notice-action", action.label);
+      button.type = "button";
+      button.addEventListener("click", () => {
+        button.disabled = true;
+        action.run();
+      });
+      bubble.appendChild(button);
+    }
+    this.log.appendChild(row);
+    if (this.starters) this.log.appendChild(this.starters);
+    this.log.scrollTop = this.log.scrollHeight;
+    return row;
+  }
+
+  // The notice for a visitor whose chat is paused: what happened and when to
+  // come back, then the reference code to quote to the site owner, if any.
+  // It sits in the log, whose polite live region reads it out like any notice.
+  addPausedNotice(text: string, reference: string | null, referenceLead: string): HTMLElement {
+    const row = this.addNotice(text, "warn");
+    row.classList.add("scb-paused");
+    if (reference) {
+      const line = this.el("span", "scb-ref-line", `${referenceLead} `);
+      const code = this.el("code", "scb-ref", reference);
+      code.setAttribute("dir", "ltr");
+      line.appendChild(code);
+      (row.querySelector(".scb-bubble") ?? row).appendChild(line);
+    }
+    return row;
+  }
+
+  // A calm line under the typing dots while an answer takes a while.
+  setSlow(text: string | null): void {
+    if (text === null || !this.typing.isConnected) {
+      this.slow?.remove();
+      this.slow = null;
+      return;
+    }
+    if (!this.slow) {
+      this.slow = this.el("p", "scb-slow");
+      this.slow.setAttribute("role", "status");
+    }
+    this.slow.textContent = text;
+    this.typing.after(this.slow);
+    this.log.scrollTop = this.log.scrollHeight;
+  }
+
   setStatus(text: string | null): void {
     this.status.textContent = text ?? "";
   }
@@ -636,6 +702,8 @@ export class ChatPanel {
 
   private enlarge(image: ReplyImage): void {
     this.closeLightbox();
+    const active = this.doc.activeElement as HTMLElement | null;
+    this.lightboxOpener = active && this.panel.contains(active) ? active : null;
     const overlay = this.el("div", "scb-lightbox");
     overlay.setAttribute("role", "dialog");
     overlay.setAttribute("aria-modal", "true");
@@ -650,19 +718,25 @@ export class ChatPanel {
     close.type = "button";
     close.setAttribute("aria-label", "Close image");
     close.appendChild(this.icon("close", "scb-close-icon"));
-    close.addEventListener("click", () => this.closeLightbox());
+    close.addEventListener("click", () => this.closeLightbox(true));
     overlay.appendChild(close);
     overlay.addEventListener("click", (e) => {
-      if (e.target === overlay) this.closeLightbox();
+      if (e.target === overlay) this.closeLightbox(true);
     });
     this.lightbox = overlay;
     this.panel.appendChild(overlay);
     close.focus();
   }
 
-  private closeLightbox(): void {
-    this.lightbox?.remove();
+  // Pass true when the visitor closed it, so focus goes back to the image
+  // they opened instead of being lost with the removed preview.
+  private closeLightbox(refocus = false): void {
+    if (!this.lightbox) return;
+    this.lightbox.remove();
     this.lightbox = null;
+    const opener = this.lightboxOpener;
+    this.lightboxOpener = null;
+    if (refocus && opener?.isConnected) opener.focus();
   }
 
   destroy(): void {

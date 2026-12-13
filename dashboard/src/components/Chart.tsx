@@ -2,20 +2,37 @@ import { Bar, BarChart, CartesianGrid, Legend, Line, LineChart, ResponsiveContai
 import type { ReplyLabel } from "../api/types";
 import { Empty } from "./ui";
 
-// Mid-tone colours that stay readable on both the light and dark surface. The first is the console's signal colour.
-export const PALETTE = ["#2aa3ad", "#d29a3a", "#6aa874", "#d0503f", "#9a82c9", "#8a949c", "#b8577e", "#a7a04a"];
+// Mid-tone colours that stay readable on both the light and dark surface. The first is the Margin ultramarine.
+export const PALETTE = ["#5965e8", "#d29a3a", "#4fa679", "#d0503f", "#9a82c9", "#8a90a3", "#b8577e", "#a7a04a"];
 
-// Reply labels keep the same colour on every chart: the signal colour for answers, warm for deflections, red for abuse.
+// Reply labels keep the same colour on every chart: the accent for answers, warm for deflections, red for abuse.
 export const LABEL_COLORS: Record<ReplyLabel, string> = {
-  answered: "#2aa3ad",
-  pleasantry: "#86c3c8",
+  answered: "#5965e8",
+  pleasantry: "#a3aaf2",
   not_in_knowledge: "#d29a3a",
-  unavailable: "#8a949c",
+  unavailable: "#8a90a3",
   off_topic: "#d9774a",
   sensitive: "#9a82c9",
   injection: "#d0503f",
   abusive: "#b8577e",
 };
+
+// Plain names for the reply labels, so a legend never shows a raw identifier like not_in_knowledge.
+export const LABEL_NAMES: Record<ReplyLabel, string> = {
+  answered: "Answered",
+  pleasantry: "Pleasantry",
+  not_in_knowledge: "Not in knowledge",
+  unavailable: "Unavailable",
+  off_topic: "Off topic",
+  sensitive: "Sensitive",
+  injection: "Prompt injection",
+  abusive: "Abusive",
+};
+
+/** The name shown for a series: a reply label gets its plain name, anything else is shown as given. */
+export function seriesName(label: string): string {
+  return Object.hasOwn(LABEL_NAMES, label) ? LABEL_NAMES[label as ReplyLabel] : label;
+}
 
 export interface ChartSeries {
   key: string;
@@ -48,10 +65,11 @@ export function SeriesChart({ data, xKey, series, kind = "bar", stacked = true, 
       <Tooltip
         formatter={tooltipFormat}
         cursor={{ fill: "var(--accent-soft)", stroke: "var(--line-strong)" }}
-        contentStyle={{ background: "var(--surface)", border: "1px solid var(--line)", borderRadius: 6, color: "var(--text)", fontSize: 12.5, boxShadow: "var(--shadow-pop)" }}
+        contentStyle={{ background: "var(--surface)", border: "1px solid var(--line)", borderRadius: 10, color: "var(--text)", fontSize: 12.5, boxShadow: "var(--shadow-pop)" }}
         labelStyle={{ color: "var(--muted)", marginBottom: 4 }}
       />
-      <Legend wrapperStyle={{ fontSize: 12, paddingTop: 6 }} iconType="square" iconSize={9} />
+      {/* Legend text stays in the body colour; only the swatch carries the series colour. */}
+      <Legend wrapperStyle={{ fontSize: 12.5, paddingTop: 8 }} iconType="square" iconSize={9} formatter={(value: string) => <span style={{ color: "var(--muted)" }}>{value}</span>} />
     </>
   );
   return (
@@ -61,14 +79,14 @@ export function SeriesChart({ data, xKey, series, kind = "bar", stacked = true, 
           <LineChart data={data}>
             {axes}
             {series.map((s, i) => (
-              <Line key={s.key} dataKey={s.key} name={s.label} stroke={s.color ?? PALETTE[i % PALETTE.length]} dot={false} strokeWidth={1.75} />
+              <Line key={s.key} dataKey={s.key} name={seriesName(s.label)} stroke={s.color ?? PALETTE[i % PALETTE.length]} dot={false} strokeWidth={1.75} />
             ))}
           </LineChart>
         ) : (
           <BarChart data={data}>
             {axes}
             {series.map((s, i) => (
-              <Bar key={s.key} dataKey={s.key} name={s.label} fill={s.color ?? PALETTE[i % PALETTE.length]} stackId={stacked ? "a" : undefined} maxBarSize={36} />
+              <Bar key={s.key} dataKey={s.key} name={seriesName(s.label)} fill={s.color ?? PALETTE[i % PALETTE.length]} stackId={stacked ? "a" : undefined} maxBarSize={36} />
             ))}
           </BarChart>
         )}

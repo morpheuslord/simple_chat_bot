@@ -31,6 +31,10 @@ DEFAULT_TRUSTED_PROXIES: tuple[IPv4Network | IPv6Network, ...] = tuple(
     )
 )
 
+# A dashboard session ends after this long without a request (its absolute
+# lifetime is separate). The worker's purge uses the same figure.
+ADMIN_SESSION_IDLE_TTL_S = 30 * 60
+
 
 class Environment(StrEnum):
     PRODUCTION = "production"
@@ -95,14 +99,23 @@ class AppSettings(BaseSettings):
     dashboard_bind: str = "127.0.0.1"
     # Comma-separated networks, e.g. "172.18.0.0/16"; an empty value trusts no proxy.
     admin_trusted_proxies: Annotated[tuple[IPvAnyNetwork, ...], NoDecode] = DEFAULT_TRUSTED_PROXIES
+    # Who may tell the public API the visitor's address (CF-Connecting-IP, else
+    # X-Forwarded-For): the cloudflared connector, which reaches api-public over
+    # the compose network. The default covers loopback and the private ranges
+    # Docker hands out. Env PUBLIC_TRUSTED_PROXIES, same format as above.
+    public_trusted_proxies: Annotated[tuple[IPvAnyNetwork, ...], NoDecode] = DEFAULT_TRUSTED_PROXIES
     otel_exporter_otlp_endpoint: str | None = None
+    # Remote access: the console-tunnel service re-reads its settings this often
+    # (seconds) and runs this cloudflared binary. The token itself is in the database.
+    console_tunnel_poll_s: float = Field(default=10.0, ge=1, le=300)
+    cloudflared_path: str = "cloudflared"
 
     @field_validator("environment", mode="before")
     @classmethod
     def _environment_lowercase(cls, value: object) -> object:
         return value.lower() if isinstance(value, str) else value
 
-    @field_validator("admin_trusted_proxies", mode="before")
+    @field_validator("admin_trusted_proxies", "public_trusted_proxies", mode="before")
     @classmethod
     def _trusted_proxies_from_text(cls, value: object) -> object:
         if isinstance(value, str):

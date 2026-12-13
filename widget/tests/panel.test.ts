@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { MARK_BUBBLE, MARK_DOT, MARK_VIEWBOX } from "../src/widget/Brand";
 import { ChatPanel, type PanelEvents, type PanelMode } from "../src/widget/ChatPanel";
 import type { BotLook } from "../src/widget/types";
 import { buildHarness, makeConfig, settle } from "./support";
@@ -150,25 +151,17 @@ describe("composer", () => {
 });
 
 describe("header and messages", () => {
-  it("shows a monogram from the title, outside the message text", async () => {
+  it("without a logo both avatars are the Margin solid mark, outside the message text", async () => {
     const h = buildHarness({ config: { look: { title: "Fieldline Sales Assistant" } } });
     await settle();
-    expect(h.host.querySelector<HTMLElement>(".scb-avatar-lg")?.dataset.initials).toBe("FS");
-    expect(h.host.querySelector<HTMLElement>(".scb-bot .scb-avatar")?.dataset.initials).toBe("FS");
+    const header = h.host.querySelector(".scb-avatar-lg.scb-avatar-brand svg.scb-avatar-mark");
+    expect(header?.getAttribute("viewBox")).toBe(MARK_VIEWBOX);
+    expect(header?.querySelector("path.scb-mark-bubble")?.getAttribute("d")).toBe(MARK_BUBBLE);
+    expect(header?.querySelector("circle.scb-mark-dot")?.getAttribute("r")).toBe(String(MARK_DOT.r));
+    expect(header?.getAttribute("aria-hidden")).toBe("true");
+    expect(h.host.querySelector(".scb-bot .scb-avatar.scb-avatar-brand svg.scb-avatar-mark")).not.toBeNull();
     expect(h.texts()[0]).toBe("Hello there");
     expect(h.host.querySelector(".scb-presence")?.textContent).toBe("Usually replies instantly");
-  });
-
-  it.each([
-    ["Chat with us", "C"],
-    ["acme", "A"],
-    ["  ", "C"],
-    ["¡Hola Mundo!", "HM"],
-    ["日本 Support", "日S"],
-    ["!!! ???", "?"],
-  ])("monogram for %j is %j", (title, initials) => {
-    const { q } = mountPanel("panel", { title });
-    expect(q<HTMLElement>(".scb-avatar-lg").dataset.initials).toBe(initials);
   });
 
   it("uses the logo for both avatars when there is one", () => {
@@ -176,6 +169,8 @@ describe("header and messages", () => {
     panel.addMessage("bot", "hi");
     expect(q(".scb-avatar-lg img.scb-logo")).not.toBeNull();
     expect(q(".scb-bot .scb-avatar img")?.getAttribute("alt")).toBe("");
+    expect(q(".scb-avatar-brand")).toBeNull();
+    expect(q(".scb-avatar svg")).toBeNull();
   });
 
   it("puts avatars only beside bot messages, and the typing dots too", () => {
@@ -222,6 +217,35 @@ describe("header and messages", () => {
     h.host.querySelector<HTMLButtonElement>(".scb-thumb")?.click();
     expect(h.host.querySelector(".scb-panel > .scb-lightbox")).not.toBeNull();
     expect(document.activeElement?.getAttribute("aria-label")).toBe("Close image");
+  });
+
+  it("keeps focus in the image preview and gives it back when it closes", async () => {
+    const h = buildHarness({ mode: "bubble" });
+    h.panel.open();
+    await settle();
+    h.server.queueChat(
+      () =>
+        new Response(
+          JSON.stringify({ reply: "pic", label: "answered", images: [{ url: "/v1/media/i?sig=s", caption: "Ports" }], messages_left: 5, notice: null }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+    );
+    await h.send("x");
+    const thumb = h.host.querySelector<HTMLButtonElement>(".scb-thumb");
+    thumb?.focus();
+    thumb?.click();
+    const tab = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
+    document.dispatchEvent(tab);
+    expect(tab.defaultPrevented).toBe(true);
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("Close image");
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(h.host.querySelector(".scb-lightbox")).toBeNull();
+    expect(document.activeElement).toBe(thumb);
+    // Escape closed only the preview; the chat stays open.
+    expect(h.panel.isOpen()).toBe(true);
+    thumb?.click();
+    h.host.querySelector<HTMLButtonElement>(".scb-lightbox-close")?.click();
+    expect(document.activeElement).toBe(thumb);
   });
 });
 
@@ -333,7 +357,7 @@ describe("theme", () => {
 });
 
 describe("look options", () => {
-  it("a bot without the new options gets the original header, launcher and sizes", () => {
+  it("a bot without look options gets the Margin header, launcher and sizes", () => {
     const { root, q } = mountPanel("bubble");
     expect(root.dataset).toMatchObject({
       side: "right",
@@ -341,12 +365,19 @@ describe("look options", () => {
       density: "comfortable",
       shadow: "soft",
       messages: "bubbles",
-      header: "gradient",
+      header: "minimal",
       launcher: "circle",
     });
     expect(root.style.getPropertyValue("--scb-font-size")).toBe("15px");
     expect(root.style.getPropertyValue("--scb-launcher-size")).toBe("56px");
-    expect(root.style.getPropertyValue("--scb-panel-radius")).toBe("20px");
+    expect(root.style.getPropertyValue("--scb-panel-radius")).toBe("16px");
+    expect(root.style.getPropertyValue("--scb-bubble-radius")).toBe("16px");
+    expect(root.style.getPropertyValue("--scb-accent")).toBe("#3341d6");
+    expect(root.style.getPropertyValue("--scb-user")).toBe("#1c2030");
+    expect(root.style.getPropertyValue("--scb-bot")).toBe("#f3f4f8");
+    expect(q("svg.scb-launcher-open")?.getAttribute("data-icon")).toBe("chat");
+    expect(q("svg.scb-launcher-open path.scb-mark-bubble")?.getAttribute("d")).toBe(MARK_BUBBLE);
+    expect(q("svg.scb-launcher-open circle.scb-mark-dot")).not.toBeNull();
     expect(q(".scb-presence")?.textContent).toBe("Usually replies instantly");
     expect(q(".scb-header > .scb-avatar-lg")).not.toBeNull();
     expect(q(".scb-launcher-label")).toBeNull();
@@ -378,7 +409,8 @@ describe("look options", () => {
     expect(style).not.toContain("evil");
     expect(style).not.toContain("url(");
     expect(root.dataset.font).toBe("system");
-    expect(root.style.getPropertyValue("--scb-user")).toBe(root.style.getPropertyValue("--scb-accent"));
+    // A rejected bubble colour falls back to Margin's ink bubble.
+    expect(root.style.getPropertyValue("--scb-user")).toBe(root.style.getPropertyValue("--scb-text"));
   });
 
   it("applies the owner's bubble and header colours", () => {
@@ -419,6 +451,16 @@ describe("look options", () => {
     expect(drawn.length).toBeGreaterThan(0);
     const other = mountPanel("bubble", { launcher: { icon: icon === "chat" ? "help" : "chat" } });
     expect(paths(other.q("svg.scb-launcher-open"))).not.toEqual(drawn);
+  });
+
+  it("builds the mark from SVG elements, never from markup", () => {
+    const { q } = mountPanel("bubble", {});
+    const mark = q<SVGSVGElement>("svg.scb-launcher-open");
+    expect(mark.namespaceURI).toBe("http://www.w3.org/2000/svg");
+    expect(Array.from(mark.children, (c) => c.localName)).toEqual(["path", "circle"]);
+    for (const child of Array.from(mark.children)) expect(child.namespaceURI).toBe("http://www.w3.org/2000/svg");
+    // The close icon is still there for the open state.
+    expect(q("svg.scb-launcher-close")).not.toBeNull();
   });
 
   it("an uploaded bubble icon wins over the icon preset", () => {
@@ -629,5 +671,42 @@ describe("frame layout", () => {
     bubble.panel.close();
     expect(bubble.events.onLayout).toHaveBeenCalledTimes(1);
     expect(mountPanel("panel").events.onLayout).not.toHaveBeenCalled();
+  });
+});
+
+describe("notices", () => {
+  it("shows a notice with one action that runs once and can be removed", () => {
+    const { panel, host } = mountPanel();
+    const run = vi.fn();
+    const row = panel.addNotice("We could not reach the assistant.", "warn", { label: "Try now", run });
+    expect(row.classList.contains("scb-notice")).toBe(true);
+    expect(row.dataset.tone).toBe("warn");
+    expect(row.querySelector(".scb-notice-text")?.textContent).toBe("We could not reach the assistant.");
+    const button = row.querySelector<HTMLButtonElement>(".scb-notice-action")!;
+    expect(button.type).toBe("button");
+    button.click();
+    button.click();
+    expect(run).toHaveBeenCalledTimes(1);
+    row.remove();
+    expect(host.querySelector(".scb-notice")).toBeNull();
+  });
+
+  it("keeps notice text as text", () => {
+    const { panel, host } = mountPanel();
+    panel.addNotice('<img src=x onerror="alert(1)">');
+    expect(host.querySelector(".scb-notice img")).toBeNull();
+    expect(host.querySelector(".scb-notice-action")).toBeNull();
+  });
+
+  it("shows the slow line only while the typing dots show", () => {
+    const { panel, host } = mountPanel();
+    panel.setSlow("Still working");
+    expect(host.querySelector(".scb-slow")).toBeNull();
+    panel.showTyping(true);
+    panel.setSlow("Still working");
+    expect(host.querySelector(".scb-typing + .scb-slow")?.textContent).toBe("Still working");
+    panel.addMessage("bot", "Done");
+    expect(host.querySelector(".scb-slow")).toBeNull();
+    expect(host.querySelector(".scb-typing")).toBeNull();
   });
 });

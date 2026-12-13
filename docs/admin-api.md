@@ -33,7 +33,7 @@ server logs a warning once. Every login and `/auth/me` response has
 | Cookie (secure / plain-http name) | Flags | Purpose |
 |---|---|---|
 | `__Host-scb_pending` / `scb_pending` | HttpOnly, SameSite=Strict, 5 min | after password step, before TOTP |
-| `__Host-scb_session` / `scb_session` | HttpOnly, SameSite=Strict, 12 h absolute | the signed-in session |
+| `__Host-scb_session` / `scb_session` | HttpOnly, SameSite=Strict, 12 h absolute, 30 min idle | the signed-in session |
 | `__Host-scb_csrf` / `scb_csrf` | SameSite=Strict, readable by JS | CSRF token (also returned in JSON) |
 
 The CSRF token is also in the JSON of `POST /auth/login`, `POST /auth/totp/verify` and
@@ -163,8 +163,13 @@ are audited (`admin.auth.totp_failed`, `admin.auth.totp_locked`). Success sets t
 cookie, rotates the CSRF cookie, clears pending:
 
 ```ts
-type SessionResponse = { admin: Admin; csrf_token: string; insecure_transport: boolean };
+type SessionResponse = { admin: Admin; csrf_token: string; insecure_transport: boolean;
+                         recovery_codes_left: number };   // 0 when none were made
 ```
+
+The `code` field also takes a two-factor recovery code (such as `k7m2-9xqp`) in place of
+the 6-digit code. Each recovery code works once. Using one is audited as
+`admin.auth.recovery_code_used` with the number left.
 
 ### `POST /auth/totp/setup`
 Needs the pending cookie of an admin with no TOTP yet (else `409`; `429` while the
@@ -210,6 +215,31 @@ Body `{ code }`: a current code. Turns the caller's two-factor off. `409` when i
 set up; `403 totp_required` when it is required for the caller (checked before the
 code); `401 invalid_code` for a wrong or reused code. Ends the caller's other sessions.
 Audited as `admin.auth.totp_disabled` (refusals `admin.auth.totp_disable_refused`).
+
+### `POST /auth/totp/recovery-codes` -> `{ codes: string[] }`
+Body `{ code }`: a current 6-digit code. Makes 10 new recovery codes and returns them
+once. The old set stops working at once. `409` when two-factor is not set up, `401
+invalid_code` for a wrong code. Audited as `admin.auth.recovery_codes_new`.
+
+### Sessions
+
+Any signed-in user, own sessions only.
+
+```ts
+type AdminSession = { id: UUID; current: boolean;
+                      device: string;            // "Firefox on Linux", "Unknown browser"
+                      ip: string | null; user_agent: string | null;
+                      route: "console" | "local";
+                      created_at: string; last_seen_at: string; expires_at: string };
+```
+
+- `GET /auth/sessions` -> `{ items: AdminSession[]; idle_timeout_s: number;
+  absolute_timeout_s: number }`. A session ends after `idle_timeout_s` (30 min) without
+  a request, or `absolute_timeout_s` (12 h) after sign-in.
+- `DELETE /auth/sessions/{id}` -> `204`. Revoking the current session signs you out and
+  clears the cookies. Audited as `admin.auth.session_revoked`.
+- `POST /auth/sessions/revoke-others` -> `{ revoked: number }`. Ends every other session
+  of the caller. Audited as `admin.auth.sessions_revoked`.
 
 ## 3. Bots
 
@@ -342,7 +372,14 @@ type Ban = { id: UUID; network: string; ip_hash: string | null; scope: "install"
   bot_id: UUID | null; kind: "temporary"|"manual"|"permanent"; reason: string;
   starts_at: string; ends_at: string | null; created_by: UUID | null;
   flagged_for_permanent: boolean; evidence_request_ids: number[]; lifted_at: string | null;
-  active: boolean };
+  active: boolean;
+  reference: string;               // "B-" + 8 hex, upper case; the code the visitor sees
+  signals: BanSignal[];            // the evidence when it was imposed (empty for manual bans)
+  hard_points: number; soft_points: number; medium_events: number;   // summed from signals
+  false_positive: boolean;         // lifted as a mistake; left out of escalation
+  lift_note: string | null };
+type BanSignal = { event: string; strength: "soft"|"medium"|"hard"; points: number; at: string };
+type ScoreState = "clear"|"warning"|"throttled"|"ban";
 type Exemption = { id: UUID; network: string; note: string; created_by: UUID | null;
                    created_at: string };
 ```
@@ -351,11 +388,11 @@ type Exemption = { id: UUID; network: string; note: string; created_by: UUID | n
 |---|---|---|
 | GET | `/bans` | `status=active\|past\|all` (default active), `scope`, `bot_id`; `Page<Ban>` |
 | POST | `/bans` | manual ban `{ network (IP or CIDR); scope?: "install"; bot_id?; reason; duration_hours?: number \| null (null = until lifted) }` -> `201 Ban`. `422` for networks wider than /16 (v4) or /48 (v6), or when `scope` and `bot_id` disagree (a bot ban needs `bot_id`; an install ban must not have one). Goes through the gateway ban service, so it applies on the next visitor request. |
-| POST | `/bans/{id}/lift` | `Ban` (unban) |
+| POST | `/bans/{id}/lift` | optional body `{ mistake?: boolean (default false); note?: string \| null (max 500) }` -> `Ban`. No body is a plain lift: the ban ends and the address's score is cleared. With `mistake: true` the ban is also marked `false_positive` (out of escalation and the permanent flag, flag cleared), `note` is kept as `lift_note`, and the address's score, signals and forced re-verify are cleared. Audited as `ban.lift` |
 | GET | `/bans/permanent-review` | bans with `flagged_for_permanent` and not yet confirmed: `Page<Ban>` |
 | POST | `/bans/{id}/confirm-permanent` | `Ban` (kind becomes `permanent`) |
 | POST | `/bans/{id}/dismiss-flag` | `Ban` |
-| GET | `/scores/{ip_hash}` | score history for an address (`current_score` is the gateway's live decayed score): `{ ip_hash; current_score: number; events: RequestRow[] }` (security events, newest 200) |
+| GET | `/scores/{ip_hash}` | why an address stands where it does: `{ ip_hash; current_score: number; score: number (same value); state: ScoreState; hard_points: number; medium_events: number; good_replies: number; trusted: boolean; signals: BanSignal[]; events: RequestRow[] }`. `current_score` is the gateway's live decayed score; `state` shows `throttled` when the score is past the ban threshold without enough evidence; `hard_points` and `medium_events` count inside the evidence window; `good_replies` are normal answers in the last 24 hours; `events` are the stored security events, newest 200 |
 | GET | `/exemptions` | `Page<Exemption>` |
 | POST | `/exemptions` | `{ network; note }` -> `201 Exemption` (`409` if present, `422` for networks wider than /16 or /48) |
 | DELETE | `/exemptions/{id}` | `204` |
@@ -412,10 +449,19 @@ type Settings = {
     warn_at: number; throttle_at: number; ban_at: number;
     throttle_seconds: number; ban_escalation_hours: number[];   // [1, 24, 168]
     permanent_flag_after: number; permanent_flag_window_days: number;
+    enforcement: "enforce" | "monitor";        // monitor: log would-be bans, ban no one
+    soft_score_cap: number;                    // 30; 1-1000, at or above throttle_at
+    hard_points_for_ban: number;               // 10; 1-1000
+    medium_events_for_ban: number;             // 4; 1-100
+    signal_window_s: number;                   // 3600; 60-604800
+    trusted_after_replies: number;             // 5; 1-1000
+    trusted_point_factor: number;              // 0.5; 0-1
   };
   answer_mode: "single_pass" | "two_pass";
   test_spend_cap_usd: string;                  // 1.00 until an admin saves another value
   defaults: { limits: BotConfig["limits"] };   // applied to newly created bots
+  require_totp: boolean;                       // every dashboard user must set up two-factor
+  auto_price_updates: boolean;                 // the worker refreshes model prices daily
   environment: {                                // read-only, from env; never secret values
     chat_domain: string; retention_days: number;
     turnstile_site_key: string;
@@ -427,7 +473,7 @@ type Settings = {
 
 - `GET /settings` -> `Settings`
 - `PATCH /settings` body: any of `gateway_policy`, `answer_mode`, `test_spend_cap_usd`,
-  `defaults`, `require_totp` (each replaced whole; `environment` is rejected) -> `Settings`
+  `defaults`, `require_totp`, `auto_price_updates` (each replaced whole; `environment` is rejected) -> `Settings`
 - `require_totp` (boolean, default `false`): every dashboard user must use two-factor.
   Switching it on needs the caller to have two-factor (`409` otherwise) and signs out
   everyone without it; saving it again while on changes nothing. Audited in
@@ -435,6 +481,32 @@ type Settings = {
 - `auto_price_updates` (boolean, default `true`) in `Settings`/`PATCH /settings` turns the worker's daily
   genai-prices refresh on or off (off for installs without internet)
 - `POST /settings/signing-keys/rotate` -> `{ rotated_at: string }`
+
+### Remote access
+
+The [remote console](getting-started/remote-console.md): the dashboard on its own domain
+through its own Cloudflare tunnel.
+
+```ts
+type RemoteAccess = {
+  enabled: boolean; console_domain: string | null; chat_domain: string;
+  token_set: boolean;                         // the tunnel token is write-only
+  access_team_domain: string | null; access_aud: string | null;
+  access_from_environment: boolean;           // CF_ACCESS_* set in the environment win
+  connector: { state: "not_deployed" | "stopped" | "starting" | "connected" | "error";
+               connections: number; detail: string | null; updated_at: string | null };
+  checks: { id: "connector" | "domain" | "access" | "cookies";
+            state: "ok" | "warn" | "fail" | "unknown"; title: string; detail: string }[];
+  checked_at: string | null;
+};
+```
+
+- `GET /system/remote-access` (`settings: view`) -> `RemoteAccess`
+- `PUT /system/remote-access` (owner only) body `{ enabled; console_domain;
+  tunnel_token?; access_team_domain; access_aud }` -> `RemoteAccess`. `tunnel_token` is
+  stored sealed: `null` or absent keeps the stored one, `""` clears it.
+- `POST /system/remote-access/check` (`settings: view`) -> `RemoteAccess` with fresh
+  checks.
 
 ## 9. Users and access
 

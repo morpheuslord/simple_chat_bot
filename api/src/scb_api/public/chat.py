@@ -46,6 +46,8 @@ class ChatController:
     _REMEMBERED = frozenset(
         {ReplyLabel.PLEASANTRY, ReplyLabel.ANSWERED, ReplyLabel.NOT_IN_KNOWLEDGE}
     )
+    # Only a real answer counts as good use; pleasantries are too cheap to earn trust.
+    _GOOD = frozenset({ReplyLabel.ANSWERED})
     _WITHHELD = "(earlier message withheld)"
     _SEQ = re.compile(r"^[1-9][0-9]{0,8}$")
     _BEARER = re.compile(r"^Bearer ([A-Za-z0-9._~+/=-]{1,2048})$")
@@ -114,12 +116,15 @@ class ChatController:
             raise GatewayRejection(ErrorCode.UNAVAILABLE, reason, bot=bot)
 
         reply = await self._answer(bot, claims.sid, body.message)
-        score_delta = 0
+        score_delta: float = 0
         notice_state = standing.state
         for event in reply.events:
             outcome = await self._gateway.guard.record(event, identity, bot)
             score_delta += outcome.points
             notice_state = outcome.state
+        if not reply.events and reply.label in self._GOOD:
+            # Normal answered replies earn trust credit against soft and medium signals.
+            await self._gateway.guard.record_good(identity, bot)
         remaining = max(0, policy.session_absolute_ttl_s - int(self._age(progress.created_at)))
         await self._sessions.remember(
             claims.sid,
@@ -135,7 +140,7 @@ class ChatController:
             reply=reply.text,
             label=reply.label.value,
             event=reply.events[0] if reply.events else None,
-            score_delta=score_delta,
+            score_delta=round(score_delta),
             details=self._details(request, seq, reply),
         )
         if self._usage is not None:

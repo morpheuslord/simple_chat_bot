@@ -2,11 +2,13 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { REPLY_LABELS } from "../api/types";
-import { useApi } from "../app/context";
+import { useApi, useAuth } from "../app/context";
 import { LABEL_COLORS, SeriesChart } from "../components/Chart";
 import { BotSelect } from "../components/pickers";
 import { Card, Empty, ErrorNote, Loading, PageHead, SelectField, Stat } from "../components/ui";
 import { Format } from "../lib/format";
+import { sentence } from "./copy";
+import "../styles/pages.css";
 
 export function OverviewPage() {
   const api = useApi();
@@ -14,6 +16,9 @@ export function OverviewPage() {
   const [botId, setBotId] = useState("");
   const q = useQuery({ queryKey: ["overview", range, botId], queryFn: () => api.overview(range, botId || undefined), refetchInterval: 60_000 });
   const o = q.data;
+  const { can } = useAuth();
+  const canEditBots = can("bots", "edit");
+  const quiet = !!o && o.totals.messages === 0;
 
   const rows = (o?.series ?? []).map((s) => ({
     bucket: range === "24h" ? new Date(s.bucket).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : s.bucket.slice(0, 10),
@@ -28,8 +33,17 @@ export function OverviewPage() {
         <SelectField label="Range" value={range} onChange={setRange} options={[{ value: "24h", label: "Last 24 hours" }, { value: "7d", label: "Last 7 days" }, { value: "30d", label: "Last 30 days" }]} />
         <BotSelect value={botId} onChange={setBotId} allowAll />
       </PageHead>
-      <ErrorNote error={q.error} />
-      {q.isPending && <Loading />}
+      {q.error && (
+        <>
+          <ErrorNote error={q.error} />
+          <div className="row page-retry">
+            <button type="button" className="small" disabled={q.isFetching} onClick={() => void q.refetch()}>
+              {q.isFetching ? "Trying again…" : "Try again"}
+            </button>
+          </div>
+        </>
+      )}
+      {q.isPending && <Loading label="Loading traffic and spend" />}
       {o && (
         <>
           <div className="readouts">
@@ -70,23 +84,35 @@ export function OverviewPage() {
               </ul>
             </Card>
           )}
-          <Card title="Requests over time, by label">
-            <SeriesChart
-              data={rows}
-              xKey="bucket"
-              series={REPLY_LABELS.map((l) => ({ key: l, label: l, color: LABEL_COLORS[l] }))}
-              summary={`Stacked bars of requests per ${range === "24h" ? "hour" : "day"} by reply label`}
-            />
-          </Card>
-          <div className="grid cols-2 top">
-            <Card title="Verifications and blocks">
-              <SeriesChart data={rows} xKey="bucket" kind="line" series={[{ key: "verifications", label: "Verifications" }, { key: "blocks", label: "Blocks" }]} summary="Lines of verifications and blocks over time" height={180} />
+          {quiet ? (
+            <Empty action={can("playground", "edit") ? <Link className="btn small" to="/playground">Try a bot in the playground</Link> : undefined}>
+              No visitor messages in this range yet. Traffic, verifications and blocks show up here as soon as someone chats with one of your bots.
+            </Empty>
+          ) : (
+            <Card title="Requests over time, by reply type">
+              <SeriesChart
+                data={rows}
+                xKey="bucket"
+                series={REPLY_LABELS.map((l) => ({ key: l, label: sentence(l), color: LABEL_COLORS[l] }))}
+                summary={`Stacked bars of requests per ${range === "24h" ? "hour" : "day"} by reply type`}
+              />
             </Card>
+          )}
+          <div className="grid cols-2 top">
+            {!quiet && (
+              <Card title="Verifications and blocks">
+                <SeriesChart data={rows} xKey="bucket" kind="line" series={[{ key: "verifications", label: "Verifications" }, { key: "blocks", label: "Blocks" }]} summary="Lines of verifications and blocks over time" height={180} />
+              </Card>
+            )}
             <Card title="Spend today per bot">
-              {o.spend.per_bot.length === 0 && <Empty>No bots to show yet.</Empty>}
+              {o.spend.per_bot.length === 0 && (
+                <Empty action={canEditBots ? <Link className="btn small primary" to="/bots/new">Create a bot</Link> : undefined}>
+                  You have no bots yet, so nothing has been spent.
+                </Empty>
+              )}
               {o.spend.per_bot.length > 0 && (
                 <div className="table-wrap">
-                  <table>
+                  <table className="stack-table">
                     <thead>
                       <tr>
                         <th>Bot</th>
@@ -100,10 +126,10 @@ export function OverviewPage() {
                         const used = Number(b.cap_usd) > 0 ? Number(b.today_usd) / Number(b.cap_usd) : null;
                         return (
                           <tr key={b.bot_id}>
-                            <td>{b.name}</td>
-                            <td className="num">{Format.usd(b.today_usd)}</td>
-                            <td className="num">{Format.usd(b.cap_usd)}</td>
-                            <td className="num">
+                            <td data-label="Bot">{b.name}</td>
+                            <td className="num" data-label="Spent">{Format.usd(b.today_usd)}</td>
+                            <td className="num" data-label="Cap">{Format.usd(b.cap_usd)}</td>
+                            <td className="num" data-label="Used">
                               {used === null ? (
                                 Format.dash
                               ) : (

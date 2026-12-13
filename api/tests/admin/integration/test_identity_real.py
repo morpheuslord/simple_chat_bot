@@ -4,17 +4,21 @@ from __future__ import annotations
 
 import asyncio
 import re
+from datetime import timedelta
 from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
 from scb_api.admin.errors import Conflict
+from scb_api.admin.ports import RemoteAccessRecord
 from scb_api.admin.runtime import AdminRuntime
+from scb_api.admin.security.sessions import SessionManager
 from scb_api.admin.services.identity import AdminIpHasher, SqlAuditSink
+from scb_api.admin.services.remote_access import SqlRemoteAccessStore
 from scb_core.abuse import IdentityResolver
 from scb_core.crypto import DecryptionError
 from scb_core.db.enums import AdminRole
-from scb_core.db.models import Admin, AdminSession, RequestRecord
+from scb_core.db.models import Admin, AdminRecoveryCode, AdminSession, RequestRecord
 from scb_core.redis_store import RedisStore
 from sqlalchemy import select, update
 
@@ -72,6 +76,33 @@ async def test_a_sealed_seed_copied_to_another_admin_does_not_work(real: RealHar
     real.csrf = r.json()["csrf_token"]
     resp = await real.post("/auth/totp/verify", json={"code": real.fresh_code()})
     assert resp.status_code == 500  # sealed to a different row; never accepted
+
+
+async def test_recovery_codes_are_stored_as_keyed_hashes_and_spent_once(
+    real: RealHarness,
+) -> None:
+    rec = await real.add_admin(totp=False)
+    r = await real.post("/auth/login", json={"email": EMAIL, "password": PASSWORD})
+    real.csrf = r.json()["csrf_token"]
+    secret = (await real.post("/auth/totp/setup")).json()["secret"]
+    ok = await real.post("/auth/totp/verify", json={"code": real.fresh_code(secret)})
+    codes = ok.json()["recovery_codes"]
+    assert len(codes) == 10 and ok.json()["recovery_codes_left"] == 10
+    async with real.database.session() as s:
+        rows = list(await s.scalars(select(AdminRecoveryCode)))
+    assert len(rows) == 10 and {row.admin_id for row in rows} == {rec.id}
+    assert not any(c.replace("-", "") in row.code_hash for c in codes for row in rows)
+    real.csrf = ok.json()["csrf_token"]
+    assert (await real.post("/auth/logout")).status_code == 204
+    r = await real.post("/auth/login", json={"email": EMAIL, "password": PASSWORD})
+    real.csrf = r.json()["csrf_token"]
+    used = await real.post("/auth/totp/verify", json={"code": codes[0]})
+    assert used.status_code == 200 and used.json()["recovery_codes_left"] == 9
+    real.csrf = used.json()["csrf_token"]
+    off = await real.post("/auth/totp/disable", json={"code": real.fresh_code(secret)})
+    assert off.status_code == 200, off.text
+    async with real.database.session() as s:
+        assert not list(await s.scalars(select(AdminRecoveryCode)))
 
 
 async def test_login_throttle_lives_in_redis(real: RealHarness, redis_store: RedisStore) -> None:
@@ -279,3 +310,61 @@ class TestRolesOnPostgres:
         assert [e.event for e in events] == ["admin.admin.create", "admin.admin.update"]
         assert events[1].details["role"] == "custom"
         assert "another-long-password" not in str([e.details for e in events])
+
+
+async def test_session_list_touch_and_revoke_in_the_database(real: RealHarness) -> None:
+    """Sessions from two sign-ins: listed with their route, touched, revoked one by one."""
+    assert real.client is not None
+    # The console route is refused while remote access is off, so turn it on first.
+    await SqlRemoteAccessStore(real.database).save(
+        RemoteAccessRecord(
+            enabled=True, console_domain="console.example.com", tunnel_token_sealed=b"x"
+        )
+    )
+    real.client.headers["X-SCB-Route"] = "console"
+    rec = await real.add_admin()
+    await real.sign_in()
+    real.client.headers.pop("X-SCB-Route")
+    first = real.client.cookies["__Host-scb_session"]
+    real.client.cookies.clear()
+    await real.sign_in()
+    listed = (await real.get("/auth/sessions")).json()["items"]
+    assert [(s["current"], s["route"]) for s in listed] == [(True, "local"), (False, "console")]
+    async with real.database.session() as s:
+        rows = {r.id: r for r in await s.scalars(select(AdminSession))}
+    assert all(r.created_at == r.last_seen_at for r in rows.values())
+
+    real.clock.advance(61)
+    assert (await real.get("/auth/me")).status_code == 200
+    async with real.database.session() as s:
+        seen = await s.scalar(
+            select(AdminSession.last_seen_at).where(AdminSession.id == UUID(listed[0]["id"]))
+        )
+    assert seen == real.clock.now()
+
+    store = real.services.sessions
+    assert not await store.delete_by_id(uuid4(), UUID(listed[1]["id"]))
+    assert await store.delete_by_id(rec.id, UUID(listed[1]["id"]))
+    left = {r.token_hash for r in await store.list_for_admin(rec.id)}
+    assert SessionManager.hash_token(first) not in left and len(left) == 1
+    assert (await real.post("/auth/sessions/revoke-others")).json() == {"revoked": 0}
+
+
+async def test_stale_sessions_are_purged_in_the_database(real: RealHarness) -> None:
+    """Expired and idle rows go; live ones stay. A sign-in runs the purge."""
+    rec = await real.add_admin()
+    store = real.services.sessions
+    now = real.clock.now()
+    hour = timedelta(hours=1)
+    await store.create(rec.id, "a" * 64, now - hour, None, None, now=now - 2 * hour)  # expired
+    await store.create(rec.id, "b" * 64, now + hour, None, None, now=now - hour)  # idle
+    await store.create(rec.id, "c" * 64, now + hour, None, None, now=now)  # live
+    assert await store.delete_stale(now, None) == 1
+    assert {r.token_hash[0] for r in await store.list_for_admin(rec.id)} == {"b", "c"}
+    assert await store.delete_stale(now, now - timedelta(minutes=30)) == 1
+    assert {r.token_hash[0] for r in await store.list_for_admin(rec.id)} == {"c"}
+
+    real.clock.advance(3 * 3600)  # "c" is now idle too; signing in clears it
+    await real.sign_in()
+    assert "c" * 64 not in {r.token_hash for r in await store.list_for_admin(rec.id)}
+    assert len(await store.list_for_admin(rec.id)) == 1

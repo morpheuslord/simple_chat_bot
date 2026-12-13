@@ -23,11 +23,19 @@ local value = tonumber(redis.call('HGET', KEYS[1], 'v') or '0')
 local stamp = tonumber(redis.call('HGET', KEYS[1], 't') or ARGV[1])
 local elapsed = now - stamp
 if elapsed < 0 then elapsed = 0 end
-local score = value * (0.5 ^ (elapsed / half_life)) + points
+local decayed = value * (0.5 ^ (elapsed / half_life))
+local added = points
+local cap = tonumber(ARGV[5])
+if cap ~= nil then
+  local room = cap - decayed
+  if room < 0 then room = 0 end
+  if added > room then added = room end
+end
+local score = decayed + added
 if score < 0.001 then score = 0 end
 redis.call('HSET', KEYS[1], 'v', string.format('%.6f', score), 't', ARGV[1])
 redis.call('EXPIRE', KEYS[1], ARGV[4])
-return string.format('%.6f', score)
+return {string.format('%.6f', score), string.format('%.6f', added)}
 """
 
     DEFAULT_HALF_LIFE_S = 3600
@@ -41,15 +49,35 @@ return string.format('%.6f', score)
         self, ip_hash: str, points: float, half_life_s: int = DEFAULT_HALF_LIFE_S
     ) -> float:
         """Add points (after decaying what is there) and return the new score."""
+        score, _ = await self.add_capped(ip_hash, points, None, half_life_s)
+        return score
+
+    async def add_capped(
+        self,
+        ip_hash: str,
+        points: float,
+        cap: float | None,
+        half_life_s: int = DEFAULT_HALF_LIFE_S,
+    ) -> tuple[float, float]:
+        """Add points without taking the score above ``cap`` (None: no cap).
+
+        Returns ``(new score, points actually added)``. A score already at or
+        over the cap stays where it is and nothing is added. Decay, cap and
+        add happen in one atomic step, so concurrent requests cannot overshoot.
+        """
         if points < 0 or half_life_s <= 0:
             raise ValueError("points cannot be negative and half-life must be positive")
+        if cap is not None and cap < 0:
+            raise ValueError("the cap cannot be negative")
         args: list[str | int | float] = [
             repr(self._clock.now().timestamp()),
             half_life_s,
             repr(float(points)),
             half_life_s * self.KEEP_HALF_LIVES,
+            "" if cap is None else repr(float(cap)),
         ]
-        return float(await self._script(keys=[self._key(ip_hash)], args=args))
+        score, added = await self._script(keys=[self._key(ip_hash)], args=args)
+        return float(score), float(added)
 
     async def current(self, ip_hash: str, half_life_s: int = DEFAULT_HALF_LIFE_S) -> float:
         """Decayed score right now, without changing anything."""

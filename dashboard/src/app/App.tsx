@@ -1,8 +1,9 @@
 import { Suspense, lazy, useState } from "react";
-import { Link, NavLink, Navigate, Route, Routes } from "react-router-dom";
+import { Link, NavLink, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import type { Area } from "../api/types";
 import { NoAccess, RequireAccess } from "../components/access";
-import { Banner, BrandMark, InsecureBanner, Loading } from "../components/ui";
+import { ErrorBoundary } from "../components/ErrorBoundary";
+import { Banner, BrandLockup, InsecureBanner, Loading, OfflineBanner } from "../components/ui";
 import { Access } from "../lib/access";
 import { LoginPage } from "../pages/Login";
 import { useAuth } from "./context";
@@ -18,28 +19,33 @@ const RequestsPage = lazy(() => import("../pages/Requests").then((m) => ({ defau
 const SettingsPage = lazy(() => import("../pages/Settings").then((m) => ({ default: m.SettingsPage })));
 const AdminsPage = lazy(() => import("../pages/Admins").then((m) => ({ default: m.AdminsPage })));
 const AccountPage = lazy(() => import("../pages/Account").then((m) => ({ default: m.AccountPage })));
+const SecurityPage = lazy(() => import("../pages/Security").then((m) => ({ default: m.SecurityPage })));
 
-// Each entry is shown only when the account can at least view its area. Overview reads the request log.
-const NAV: { label: string; items: { to: string; label: string; area: Area }[] }[] = [
+// Each entry with an area is shown only when the account can at least view it; entries without one
+// are for everyone signed in. Overview reads the request log.
+const NAV: { label: string; items: { to: string; label: string; area?: Area }[] }[] = [
   { label: "Operate", items: [{ to: "/", label: "Overview", area: "requests" }, { to: "/requests", label: "Requests", area: "requests" }, { to: "/bans", label: "Bans", area: "bans" }] },
   { label: "Content", items: [{ to: "/bots", label: "Bots", area: "bots" }, { to: "/knowledge", label: "Knowledge", area: "knowledge" }, { to: "/playground", label: "Playground", area: "playground" }] },
   { label: "Spend", items: [{ to: "/cost", label: "Cost analysis", area: "cost" }, { to: "/providers", label: "Providers & pricing", area: "providers" }] },
-  { label: "System", items: [{ to: "/settings", label: "Settings", area: "settings" }, { to: "/users", label: "Users", area: "users" }] },
+  { label: "System", items: [{ to: "/settings", label: "Settings", area: "settings" }, { to: "/users", label: "Users", area: "users" }, { to: "/security", label: "Access and security" }] },
 ];
 
 /** Overview when the account can read it, otherwise the first page it can open. */
 function Home() {
   const { can } = useAuth();
   if (can("requests", "view")) return <OverviewPage />;
-  const first = NAV.flatMap((g) => g.items).find((i) => i.to !== "/" && can(i.area, "view"));
+  // Only area pages count: a user who can open none of them gets the explanation, not the security page.
+  const first = NAV.flatMap((g) => g.items).find((i) => i.to !== "/" && i.area && can(i.area, "view"));
   return first ? <Navigate to={first.to} replace /> : <NoAccess />;
 }
 
 function Shell() {
-  const { admin, access, can, insecure, notice, dismissNotice, signOut } = useAuth();
+  const { admin, access, can, insecure, notice, dismissNotice, signOut, recoveryCodesLeft } = useAuth();
+  const location = useLocation();
   const [menuOpen, setMenuOpen] = useState(false);
   const [hideTotpNudge, setHideTotpNudge] = useState(false);
-  const groups = NAV.map((g) => ({ ...g, items: g.items.filter((i) => can(i.area, "view")) })).filter((g) => g.items.length > 0);
+  const [hideCodesNudge, setHideCodesNudge] = useState(false);
+  const groups = NAV.map((g) => ({ ...g, items: g.items.filter((i) => !i.area || can(i.area, "view")) })).filter((g) => g.items.length > 0);
   return (
     <div className="shell">
       <a className="skip-link" href="#content">
@@ -48,11 +54,7 @@ function Shell() {
       <aside className={`sidebar ${menuOpen ? "open" : ""}`}>
         <div className="sidebar-top">
           <Link to="/" className="brand" onClick={() => setMenuOpen(false)}>
-            <BrandMark />
-            <span>
-              <span className="brand-name">Simple Chat Bot</span>
-              <span className="brand-sub">Operations console</span>
-            </span>
+            <BrandLockup tagline="Console" />
           </Link>
           <button type="button" className="menu-toggle small" aria-expanded={menuOpen} aria-controls="main-nav" onClick={() => setMenuOpen((o) => !o)}>
             {menuOpen ? "Close" : "Menu"}
@@ -96,6 +98,7 @@ function Shell() {
       </aside>
       <main className="main" id="content" tabIndex={-1}>
         <div className="main-inner">
+          <OfflineBanner />
           {insecure && <InsecureBanner />}
           {notice && (
             <Banner tone="warn">
@@ -118,28 +121,51 @@ function Shell() {
               </div>
             </Banner>
           )}
-          <Suspense fallback={<Loading />}>
-            <Routes>
-              <Route path="/" element={<Home />} />
-              <Route path="/bots/*" element={<RequireAccess area="bots"><BotsPage /></RequireAccess>} />
-              <Route path="/knowledge" element={<RequireAccess area="knowledge"><KnowledgePage /></RequireAccess>} />
-              <Route path="/requests" element={<RequireAccess area="requests"><RequestsPage /></RequireAccess>} />
-              <Route path="/bans" element={<RequireAccess area="bans"><BansPage /></RequireAccess>} />
-              <Route path="/playground" element={<RequireAccess area="playground"><PlaygroundPage /></RequireAccess>} />
-              <Route path="/cost" element={<RequireAccess area="cost"><CostPage /></RequireAccess>} />
-              <Route path="/providers" element={<RequireAccess area="providers"><ProvidersPage /></RequireAccess>} />
-              <Route path="/settings" element={<RequireAccess area="settings"><SettingsPage /></RequireAccess>} />
-              <Route path="/users/*" element={<RequireAccess area="users"><AdminsPage /></RequireAccess>} />
-              <Route path="/account" element={<AccountPage />} />
-              {/* The page used to be called Admins; old links and bookmarks still land on it. */}
-              <Route path="/admins/*" element={<Navigate to="/users" replace />} />
-              <Route path="*" element={<Navigate to="/" replace />} />
-            </Routes>
-          </Suspense>
+          {/* Running low after using codes. With none made at all, Access and security asks instead of every page. */}
+          {admin?.totp_enrolled && recoveryCodesLeft > 0 && recoveryCodesLeft <= 2 && !hideCodesNudge && location.pathname !== "/security" && (
+            <Banner tone="warn">
+              <div className="row between">
+                <span>
+                  You have {recoveryCodesLeft} recovery {recoveryCodesLeft === 1 ? "code" : "codes"} left.{" "}
+                  <Link to="/security">Make a new set</Link> so you can still sign in if you lose your phone.
+                </span>
+                <button type="button" className="small ghost" onClick={() => setHideCodesNudge(true)}>Dismiss</button>
+              </div>
+            </Banner>
+          )}
+          {/* A crash in one page keeps the navigation; moving to another page clears it. */}
+          <ErrorBoundary scope="page" resetKey={location.pathname}>
+            <Suspense fallback={<Loading />}>
+              <Routes>
+                <Route path="/" element={<Home />} />
+                <Route path="/bots/*" element={<RequireAccess area="bots"><BotsPage /></RequireAccess>} />
+                <Route path="/knowledge" element={<RequireAccess area="knowledge"><KnowledgePage /></RequireAccess>} />
+                <Route path="/requests" element={<RequireAccess area="requests"><RequestsPage /></RequireAccess>} />
+                <Route path="/bans" element={<RequireAccess area="bans"><BansPage /></RequireAccess>} />
+                <Route path="/playground" element={<RequireAccess area="playground"><PlaygroundPage /></RequireAccess>} />
+                <Route path="/cost" element={<RequireAccess area="cost"><CostPage /></RequireAccess>} />
+                <Route path="/providers" element={<RequireAccess area="providers"><ProvidersPage /></RequireAccess>} />
+                <Route path="/settings" element={<RequireAccess area="settings"><SettingsPage /></RequireAccess>} />
+                <Route path="/users/*" element={<RequireAccess area="users"><AdminsPage /></RequireAccess>} />
+                <Route path="/account" element={<AccountPage />} />
+                <Route path="/security" element={<SecurityPage />} />
+                {/* The page used to be called Admins; old links and bookmarks still land on it. */}
+                <Route path="/admins/*" element={<Navigate to="/users" replace />} />
+                <Route path="*" element={<Navigate to="/" replace />} />
+              </Routes>
+            </Suspense>
+          </ErrorBoundary>
         </div>
       </main>
     </div>
   );
+}
+
+/** Sends a signed-out visitor to sign-in and remembers where they were going. */
+function ToSignIn() {
+  const location = useLocation();
+  const from = `${location.pathname}${location.search}`;
+  return <Navigate to="/login" replace state={from !== "/" ? { from } : undefined} />;
 }
 
 export function App() {
@@ -155,7 +181,7 @@ export function App() {
     return (
       <Routes>
         <Route path="/login" element={<LoginPage insecure={insecure} />} />
-        <Route path="*" element={<Navigate to="/login" replace />} />
+        <Route path="*" element={<ToSignIn />} />
       </Routes>
     );
   }

@@ -1,10 +1,10 @@
 site_name: Simple Chat Bot
-site_description: A self-hosted, source-locked website chatbot platform. Documentation for version 0.1.0.
+site_description: A self-hosted, source-locked website chatbot platform. Documentation for version 1.0.0.
 site_url: https://morpheuslord.github.io/simple_chat_bot/
 repo_url: https://github.com/morpheuslord/simple_chat_bot
 repo_name: morpheuslord/simple_chat_bot
 edit_uri: edit/main/docs/
-copyright: Simple Chat Bot 0.1.0
+copyright: Simple Chat Bot 1.0.0
 
 # Material for MkDocs is in maintenance mode (critical fixes until 2027-05-05).
 # Its authors now build a successor called Zensical. Material still builds this
@@ -110,17 +110,18 @@ nav:
       - Session lifecycle: flows/session-lifecycle.md
       - Admin login: flows/admin-login.md
       - Release pipeline: flows/release-pipeline.md
-      - Komodo deploy: flows/komodo-deploy.md
+      - Compose deploy: flows/compose-deploy.md
   - Getting started:
       - getting-started/index.md
       - Prerequisites: getting-started/prerequisites.md
       - Cloudflare setup: getting-started/cloudflare.md
-      - Komodo stack: getting-started/komodo.md
+      - Docker Compose: getting-started/docker-compose.md
       - First admin: getting-started/first-admin.md
       - Providers and prices: getting-started/first-provider.md
       - First bot: getting-started/first-bot.md
       - Embedding on your site: getting-started/embedding.md
       - Verify it works: getting-started/verify.md
+      - Remote console: getting-started/remote-console.md
   - Configuration:
       - configuration/index.md
       - Environment variables: configuration/environment.md
@@ -141,6 +142,7 @@ nav:
       - Cost analysis: dashboard/cost-analysis.md
       - Providers and pricing: dashboard/providers.md
       - Settings: dashboard/settings.md
+      - Access and security: dashboard/security.md
       - Users and access: dashboard/admins.md
   - Knowledge guide:
       - knowledge/index.md

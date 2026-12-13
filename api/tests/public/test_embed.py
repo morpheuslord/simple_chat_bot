@@ -53,7 +53,7 @@ async def test_embed_page_carries_config_and_csp(harness: Harness) -> None:
         "logo_url": None,
         "bubble_icon_url": None,
         "bubble_position": "right",
-        "colors": {"accent": "#2563EB", "background": "#FFFFFF", "text": "#111827"},
+        "colors": {"accent": "#3341D6", "background": "#FFFFFF", "text": "#111827"},
         "placeholder": "Type your question...",
         "theme": "auto",
         "typography": {"font": "system", "size": 15},
@@ -131,7 +131,7 @@ async def test_branded_look_reaches_the_widget(harness: Harness) -> None:
     look = harness.config_of(await harness.embed())["look"]
     # Unset optional colours are left out rather than sent as null.
     assert look["colors"] == {
-        "accent": "#2563EB",
+        "accent": "#3341D6",
         "background": "#FFFFFF",
         "text": "#111827",
         "user_bubble": "#0F766E",

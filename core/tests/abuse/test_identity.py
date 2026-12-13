@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from ipaddress import ip_network
+
 import pytest
 from scb_core.abuse.identity import ClientIdentity, IdentityResolver, InvalidClientAddress
 
@@ -128,3 +130,116 @@ class TestCountry:
         self, resolver: IdentityResolver, raw: str | None, expected: str | None
     ) -> None:
         assert resolver.resolve(["198.51.100.4"], "ua", raw).country == expected
+
+
+class TestPeerTrust:
+    """CF-Connecting-IP counts only when cloudflared (a trusted peer) sent the request."""
+
+    def test_trusted_peer_uses_the_cloudflare_headers(self, resolver: IdentityResolver) -> None:
+        identity = resolver.resolve_from_peer("172.18.0.5", ["203.0.113.7"], "ua", "DE")
+        assert identity.ip == "203.0.113.7" and identity.country == "DE"
+
+    def test_untrusted_peer_cannot_choose_its_address(self, resolver: IdentityResolver) -> None:
+        identity = resolver.resolve_from_peer("198.51.100.9", ["203.0.113.7"], "ua", "DE")
+        assert identity.ip == "198.51.100.9"
+        assert identity.ip_hash == resolver.resolve(["198.51.100.9"]).ip_hash
+        assert identity.country is None  # its country header is just as untrusted
+
+    def test_untrusted_peer_without_the_header_is_still_identified(
+        self, resolver: IdentityResolver
+    ) -> None:
+        assert resolver.resolve_from_peer("198.51.100.9", []).ip == "198.51.100.9"
+
+    @pytest.mark.parametrize("values", [[], ["garbage"], ["203.0.113.7", "203.0.113.8"]])
+    def test_trusted_peer_must_send_one_clean_address(
+        self, resolver: IdentityResolver, values: list[str]
+    ) -> None:
+        with pytest.raises(InvalidClientAddress):
+            resolver.resolve_from_peer("10.0.0.2", values)
+
+    def test_missing_peer_is_refused(self, resolver: IdentityResolver) -> None:
+        with pytest.raises(InvalidClientAddress):
+            resolver.resolve_from_peer(None, ["203.0.113.7"])
+
+    def test_ipv4_mapped_peer_is_matched_as_ipv4(self, resolver: IdentityResolver) -> None:
+        assert resolver.resolve_from_peer("::ffff:10.1.2.3", ["203.0.113.7"]).ip == "203.0.113.7"
+
+    def test_trusted_networks_are_configurable(self) -> None:
+        resolver = IdentityResolver(KEY, (ip_network("192.0.2.0/24"),))
+        assert resolver.resolve_from_peer("192.0.2.10", ["203.0.113.7"]).ip == "203.0.113.7"
+        assert resolver.resolve_from_peer("10.0.0.2", ["203.0.113.7"]).ip == "10.0.0.2"
+
+    def test_no_trusted_networks_means_the_header_is_never_read(self) -> None:
+        resolver = IdentityResolver(KEY, ())
+        assert resolver.resolve_from_peer("127.0.0.1", ["203.0.113.7"]).ip == "127.0.0.1"
+
+    @pytest.mark.parametrize("peer", [None, "", "not-an-ip", "1" * 100])
+    def test_odd_peers_are_not_trusted(self, resolver: IdentityResolver, peer: str | None) -> None:
+        assert resolver.is_trusted_peer(peer) is False
+
+
+class TestForwardedFor:
+    """X-Forwarded-For is a fallback for a trusted peer that sent no CF-Connecting-IP."""
+
+    def test_cf_connecting_ip_wins_over_forwarded_for(self, resolver: IdentityResolver) -> None:
+        identity = resolver.resolve_from_peer(
+            "172.18.0.5", ["203.0.113.7"], forwarded_for=["198.51.100.1"]
+        )
+        assert identity.ip == "203.0.113.7"
+
+    def test_trusted_peer_falls_back_to_forwarded_for(self, resolver: IdentityResolver) -> None:
+        identity = resolver.resolve_from_peer(
+            "172.18.0.5", [], "ua", "FR", forwarded_for=["203.0.113.7"]
+        )
+        assert (identity.ip, identity.country) == ("203.0.113.7", "FR")
+
+    def test_right_most_untrusted_hop_is_the_visitor(self, resolver: IdentityResolver) -> None:
+        # The visitor may prepend anything; only hops added by our own proxies count.
+        identity = resolver.resolve_from_peer(
+            "172.18.0.5", [], forwarded_for=["1.2.3.4, 203.0.113.7", "10.0.0.3"]
+        )
+        assert identity.ip == "203.0.113.7"
+
+    def test_all_trusted_hops_use_the_left_most(self, resolver: IdentityResolver) -> None:
+        identity = resolver.resolve_from_peer(
+            "172.18.0.5", [], forwarded_for=["192.168.1.20, 10.0.0.3"]
+        )
+        assert identity.ip == "192.168.1.20"
+
+    def test_untrusted_peer_cannot_use_forwarded_for(self, resolver: IdentityResolver) -> None:
+        identity = resolver.resolve_from_peer(
+            "198.51.100.9", [], "ua", "DE", forwarded_for=["203.0.113.7"]
+        )
+        assert (identity.ip, identity.country) == ("198.51.100.9", None)
+
+    @pytest.mark.parametrize(
+        "values",
+        [
+            [""],
+            ["203.0.113.7,"],
+            ["203.0.113.7, , 10.0.0.3"],
+            ["garbage"],
+            ["203.0.113.7:443"],
+            ["unknown, 10.0.0.3"],
+            [", ".join(["10.0.0.1"] * 40)],
+            ["1" * 2000],
+        ],
+    )
+    def test_hostile_forwarded_for_is_refused(
+        self, resolver: IdentityResolver, values: list[str]
+    ) -> None:
+        with pytest.raises(InvalidClientAddress):
+            resolver.resolve_from_peer("10.0.0.2", [], forwarded_for=values)
+
+    def test_hops_left_of_the_visitor_are_not_inspected(self, resolver: IdentityResolver) -> None:
+        # Junk the visitor wrote before the real hop does not stop the request.
+        identity = resolver.resolve_from_peer(
+            "10.0.0.2", [], forwarded_for=["not-an-ip, 203.0.113.7"]
+        )
+        assert identity.ip == "203.0.113.7"
+
+    def test_default_trusts_docker_private_ranges(self, resolver: IdentityResolver) -> None:
+        for peer in ("172.17.0.2", "172.31.255.1", "10.5.0.4", "192.168.0.9", "127.0.0.1"):
+            assert resolver.is_trusted_peer(peer), peer
+        assert not resolver.is_trusted_peer("172.32.0.1")
+        assert not resolver.is_trusted_peer("203.0.113.7")

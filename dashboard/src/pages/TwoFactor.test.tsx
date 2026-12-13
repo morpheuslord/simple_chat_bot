@@ -37,7 +37,7 @@ describe("Login: optional two-factor", () => {
     const user = userEvent.setup();
     const { calls } = renderWithApi(<App />, loginRoute("totp_setup_offered", (_m, p) => (p === "/auth/totp/skip" ? json(200, { admin: lax, csrf_token: "s" }) : undefined)));
     await passwordStep(user);
-    expect(await screen.findByRole("img", { name: "TOTP QR code" })).toBeInTheDocument();
+    expect(await screen.findByRole("img", { name: "QR code to scan with your authenticator app" })).toBeInTheDocument();
     expect(screen.getByText(/skip this for now/)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Skip for now" }));
     expect(await screen.findByText(/Two-factor sign-in is off for your account/)).toBeInTheDocument();
@@ -48,7 +48,7 @@ describe("Login: optional two-factor", () => {
     const user = userEvent.setup();
     renderWithApi(<App />, loginRoute("totp_setup_required"));
     await passwordStep(user);
-    expect(await screen.findByRole("img", { name: "TOTP QR code" })).toBeInTheDocument();
+    expect(await screen.findByRole("img", { name: "QR code to scan with your authenticator app" })).toBeInTheDocument();
     expect(screen.getByText(/required for your account/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Skip for now" })).toBeNull();
   });
@@ -72,12 +72,15 @@ describe("Login: optional two-factor", () => {
     await waitFor(() => expect(screen.queryByLabelText("6-digit code")).toBeNull());
   });
 
-  it("an expired pending login on skip shows the error and stays on the form", async () => {
+  it("an expired pending login on skip says so and goes back to the password step", async () => {
     const user = userEvent.setup();
     renderWithApi(<App />, loginRoute("totp_setup_offered", (_m, p) => (p === "/auth/totp/skip" ? err(401, "unauthenticated", "Sign in required.") : undefined)));
     await passwordStep(user);
     await user.click(await screen.findByRole("button", { name: "Skip for now" }));
-    expect(await screen.findByText("Sign in required.")).toBeInTheDocument();
+    expect(await screen.findByText("This sign-in took too long, so it was cancelled.")).toBeInTheDocument();
+    expect(screen.getByText("Enter your email and password again.")).toBeInTheDocument();
+    expect(screen.getByLabelText("Email")).toBeInTheDocument();
+    expect(screen.queryByRole("img", { name: "QR code to scan with your authenticator app" })).toBeNull();
   });
 });
 
@@ -133,7 +136,7 @@ describe("Your account: two-factor", () => {
     const code = screen.getByLabelText("6-digit code");
     await user.type(code, "111111");
     await user.click(screen.getByRole("button", { name: "Turn on two-factor" }));
-    expect(await screen.findByText("That code is not valid.")).toBeInTheDocument();
+    expect(await screen.findByText("That code did not work.")).toBeInTheDocument();
     expect(code).toHaveValue("");
     await user.type(code, "65x4321");
     await user.click(screen.getByRole("button", { name: "Turn on two-factor" }));

@@ -33,6 +33,18 @@ export class AdminApi {
   logout = () => this.client.post<void>("/auth/logout");
   changePassword = (current_password: string, new_password: string) =>
     this.client.post<void>("/auth/password", { current_password, new_password });
+  /** A fresh set of recovery codes; replaces the old set. A wrong code is a 401 that does not end the session. */
+  makeRecoveryCodes = (code: string) => this.client.post<T.RecoveryCodes>("/auth/totp/recovery-codes", { code }, { skipAuthRedirect: true });
+
+  // Your own signed-in devices. Revoking the current one signs you out and clears the cookies.
+  sessions = () => this.client.get<T.SessionList>("/auth/sessions");
+  revokeSession = (id: string) => this.client.delete<void>(`/auth/sessions/${encodeURIComponent(id)}`);
+  revokeOtherSessions = () => this.client.post<{ revoked: number }>("/auth/sessions/revoke-others");
+
+  // Remote access: the console on its own domain through its own Cloudflare Tunnel.
+  remoteAccess = () => this.client.get<T.RemoteAccess>("/system/remote-access");
+  updateRemoteAccess = (body: T.RemoteAccessUpdate) => this.client.put<T.RemoteAccess>("/system/remote-access", body);
+  checkRemoteAccess = () => this.client.post<T.RemoteAccess>("/system/remote-access/check");
 
   // Bots
   bots = () => this.client.get<T.Page<T.Bot>>("/bots");
@@ -91,7 +103,8 @@ export class AdminApi {
   permanentReview = () => this.client.get<T.Page<T.Ban>>("/bans/permanent-review");
   createBan = (body: { network: string; reason: string; duration_hours: number | null; scope?: "install" | "bot"; bot_id?: string }) =>
     this.client.post<T.Ban>("/bans", body);
-  liftBan = (id: string) => this.client.post<T.Ban>(`/bans/${id}/lift`);
+  /** Plain lift sends no body; `{ mistake: true }` also clears the score and keeps the ban out of escalation. */
+  liftBan = (id: string, body?: T.LiftBan) => this.client.post<T.Ban>(`/bans/${id}/lift`, body);
   confirmPermanent = (id: string) => this.client.post<T.Ban>(`/bans/${id}/confirm-permanent`);
   dismissFlag = (id: string) => this.client.post<T.Ban>(`/bans/${id}/dismiss-flag`);
   score = (ipHash: string) => this.client.get<T.ScoreHistory>(`/scores/${encodeURIComponent(ipHash)}`);

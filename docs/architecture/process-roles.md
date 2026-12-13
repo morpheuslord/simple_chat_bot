@@ -1,6 +1,6 @@
 # Process roles
 
-One API image starts in one of two serving roles, or runs a one-off command such as `migrate`. A separate, heavier worker image handles ingestion.
+One API image starts in one of two serving roles, runs the console tunnel, or runs a one-off command such as `migrate`. A separate, heavier worker image handles ingestion.
 
 ```mermaid
 flowchart LR
@@ -16,6 +16,7 @@ flowchart LR
 | Command | What it does |
 |---|---|
 | `scb-api serve public` or `serve admin` `[--migrate] [--host H] [--port P]` | Run one app (defaults `127.0.0.1:8080`). `--migrate` upgrades the database to head first and does not serve if that fails. Access logs are off, so media signatures in query strings are never logged. Compose uses `--host 0.0.0.0` with port 8080 for `public` and `--migrate` plus port 8081 for `admin`. Started as root, `serve` first hands `MEDIA_DIR` to the `app` user and drops root (see below) |
+| `scb-api console-tunnel` | Run the remote console's tunnel supervisor (the `console-tunnel` service). See below |
 | `scb-api migrate` | Alembic upgrade to head, then exit. Kept for manual use; compose no longer runs it as a service |
 | `scb-api healthcheck [--host H] [--port P]` | `GET /healthz` on the local app (defaults `127.0.0.1:8080`). Exit 0 on `200`, 1 otherwise (used by Docker) |
 | `scb-api bots create --name ... --origin ... [--origin ...]` | Create a bot (with default config) from the CLI and print its public ID. `--origin` is required and repeatable |
@@ -29,7 +30,7 @@ flowchart LR
 - Admin routes are not mounted in this process at all.
 - Serves `loader.js`, the embed page, widget assets, session, chat and signed media.
 - No OpenAPI or `/docs` routes. Every unknown path returns 404 with no body.
-- The port is not published to the host.
+- Visitors reach it only through the chat tunnel. Compose also publishes it on the host (`PUBLIC_API_PORT`) for local testing.
 
 ## `admin`
 
@@ -43,18 +44,33 @@ flowchart LR
 
 `api-admin` runs `serve admin --migrate`: it upgrades the database to head, then starts serving. `api-public`, `worker` and `dashboard` wait on `service_healthy` for `api-admin`, so the schema is current before they start and only one process ever runs Alembic. If the migration fails, `api-admin` exits without serving, never turns healthy, and nothing downstream starts. Read its logs first.
 
-There used to be a one-shot `migrate` service. It exited with code 0 by design, which Komodo reported as an unhealthy stack, so 0.1.1 removed it. `scb-api migrate` still works for manual runs, for example `docker compose -p <project> exec api-admin scb-api migrate`.
+There used to be a one-shot `migrate` service. It exited with code 0 by design, which compose managers reported as an unhealthy stack, so 0.1.1 removed it. `scb-api migrate` still works for manual runs, for example `docker compose -p <project> exec api-admin scb-api migrate`.
 
 ## Starting as root, then dropping it
 
-Host bind mounts arrive owned by root, but the app runs as `app` (uid/gid 10001 in both the API and worker images). So `api-admin` starts as root (`user: "0:0"`, with only `CHOWN`, `SETUID` and `SETGID` added back) and `scb-api serve` does this before any database or network work:
+Host bind mounts arrive owned by root, but the app runs as `app` (uid/gid 10001 in both the API and worker images). So `api-admin` starts as root (`user: "0:0"` in `compose.yaml`) and `scb-api serve` does this before any database or network work:
 
 1. Look up the `app` user. If it does not exist, refuse to run as root and exit 2.
 2. Chown everything under `MEDIA_DIR` that `app` does not already own. Symlinks are changed themselves, never followed.
-3. Drop supplementary groups, then switch gid and uid to `app` for good. A non-root process keeps none of the added capabilities, and `no-new-privileges` stops it gaining any back.
+3. Drop supplementary groups, then switch gid and uid to `app` for good. From then on the process has no root rights.
 4. If `MEDIA_DIR` is still not writable, exit 2 with the host command that fixes it: `chown -R 10001:10001 "$SCB_DATA_DIR/media"`.
 
 Started as any other user (the `api-public` and `worker` containers, local development), none of this runs.
+
+## `console-tunnel`
+
+The api image also runs the remote console's connector: `scb-api console-tunnel`. It
+serves no HTTP port and needs no inbound traffic.
+
+- It reads the on/off switch and the sealed tunnel token that an owner saves under
+  **Access and security**.
+- While remote access is on, it runs the bundled `cloudflared` with that token, and
+  restarts it when the settings change.
+- While remote access is off, it stops `cloudflared` and idles.
+- It publishes the connector's state to Redis, which the dashboard shows as the
+  **Tunnel connector** check.
+
+See [Remote console](../getting-started/remote-console.md).
 
 ## The worker
 
@@ -68,7 +84,7 @@ The worker runs three things in one process:
 
 Signing keys are not rotated here. The API processes rotate them lazily (see [Key rotation](../operations/key-rotation.md)).
 
-It has CPU (`WORKER_CPUS`), thread (`WORKER_THREADS`) and memory (`WORKER_MEMORY`) limits so large scanned PDFs cannot starve the rest of the stack. The job loop is tuned with `WORKER_CONCURRENCY` and `WORKER_JOB_TIMEOUT_S` (see [Environment variables](../configuration/environment.md#worker-tunables)). `SIGTERM` stops claiming new jobs and gives running ones 25 seconds to finish.
+`WORKER_THREADS` caps the threads the embedding and OCR models use. The default compose file sets no CPU or memory limit on the container; add one in your own override file if the host runs other work. The job loop is tuned with `WORKER_CONCURRENCY` and `WORKER_JOB_TIMEOUT_S` (see [Environment variables](../configuration/environment.md#worker-tunables)). `SIGTERM` stops claiming new jobs and gives running ones 25 seconds to finish.
 
 ## Health checks
 
@@ -80,3 +96,5 @@ It has CPU (`WORKER_CPUS`), thread (`WORKER_THREADS`) and memory (`WORKER_MEMORY
 | `api-admin` | `scb-api healthcheck --port 8081` every 30 s; every 5 s during a 180 s start period that covers the migrations |
 | `dashboard` | image `HEALTHCHECK` fetches nginx's own `GET /healthz`, which returns `ok` |
 | `worker` | image `HEALTHCHECK` calling `scb-worker healthcheck`, which exits 1 when the Redis heartbeat is older than 60 s |
+| `console-tunnel` | none (the compose file turns off the api image's check, since this service serves no HTTP port); its connector state shows on **Access and security** |
+| `cloudflared` | none; running is enough |

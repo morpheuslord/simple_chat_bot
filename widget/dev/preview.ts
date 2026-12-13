@@ -4,25 +4,39 @@
 //
 // The chat runs in a srcdoc iframe, like the production iframe, so the
 // loader's sizing and the transparent bubble frame are exercised for real.
+//
+// It opens on the default look: Margin, what a bot gets before its owner
+// changes anything (no colours or shape options are sent). Touching any of
+// the look toggles switches to "custom" and sends them. "Phone" shows the chat
+// in a 320px-wide frame, the narrowest phone the widget supports.
+//
+// The "State" toggle makes the stand-in API misbehave on the next message,
+// to show each graceful state: a slow answer, a provider failure, no
+// connection, a failed human check, an expired session, a rate limit and a
+// paused (banned) chat.
 import widgetCss from "../src/widget/widget.css?inline";
 import { Loader } from "../src/loader/Loader";
 import { ChatApi } from "../src/widget/ChatApi";
-import { ChatController } from "../src/widget/ChatController";
+import { ChatController, type Connectivity } from "../src/widget/ChatController";
 import { ChatPanel, type PanelMode } from "../src/widget/ChatPanel";
 import { HostBridge } from "../src/widget/HostBridge";
 import { SessionManager } from "../src/widget/SessionManager";
 import { TurnstileGate } from "../src/widget/TurnstileGate";
-import type { BotLook, FontPreset, ReplyImage, ScbConfig, Theme } from "../src/widget/types";
+import type { BotLook, FontPreset, LauncherIcon, ReplyImage, ScbConfig, Theme } from "../src/widget/types";
 
 // The loader only trusts messages from this origin; the preview fakes them.
 const CHAT_ORIGIN = "https://chat.preview.invalid";
-const ACCENTS = ["#2563eb", "#0f766e", "#7c3aed", "#e11d48", "#f59e0b", "#111827"];
+// Margin ultramarine first; the rest show that any brand colour stays readable.
+const ACCENTS = ["#3341d6", "#0f766e", "#7c3aed", "#e11d48", "#f59e0b", "#1c2030"];
 
 type Shape = NonNullable<BotLook["shape"]>;
 type LauncherShape = NonNullable<NonNullable<BotLook["launcher"]>["shape"]>;
 type HeaderStyle = NonNullable<NonNullable<BotLook["header"]>["style"]>;
 
 interface Settings {
+  // "default" sends no look options, so the widget shows Margin as is.
+  look: "default" | "custom";
+  viewport: "desktop" | "phone";
   theme: Theme;
   mode: PanelMode;
   accent: string;
@@ -30,27 +44,39 @@ interface Settings {
   side: "left" | "right";
   font: FontPreset;
   launcher: LauncherShape;
+  icon: LauncherIcon;
   header: HeaderStyle;
   messages: NonNullable<Shape["message_style"]>;
   density: NonNullable<Shape["density"]>;
   shadow: NonNullable<Shape["shadow"]>;
   // "empty" starts closed with no history, to show the teaser and starter questions.
   chat: "sample" | "empty";
+  state: Scenario;
 }
 
+// What the stand-in API does with the next message.
+type Scenario = "normal" | "slow" | "provider" | "offline" | "turnstile" | "expired" | "limited" | "banned";
+
 const CHOICES = {
+  look: ["default", "custom"],
+  viewport: ["desktop", "phone"],
   theme: ["light", "dark", "auto"],
   mode: ["bubble", "panel"],
   side: ["right", "left"],
   host: ["light", "dark"],
   font: ["system", "humanist", "geometric", "serif", "mono", "rounded"],
   launcher: ["circle", "rounded-square", "pill"],
-  header: ["gradient", "solid", "minimal"],
+  icon: ["chat", "sparkle", "help", "headset"],
+  header: ["minimal", "solid", "gradient"],
   messages: ["bubbles", "flat"],
   density: ["comfortable", "compact"],
   shadow: ["soft", "none", "strong"],
   chat: ["sample", "empty"],
+  state: ["normal", "slow", "provider", "offline", "turnstile", "expired", "limited", "banned"],
 } as const satisfies Record<Exclude<keyof Settings, "accent">, readonly string[]>;
+
+// The toggles that are part of a bot's look; changing one leaves the default.
+const LOOK_KEYS: readonly (keyof Settings)[] = ["accent", "font", "launcher", "icon", "header", "messages", "density", "shadow"];
 
 const PORT_DIAGRAM = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300">
 <rect width="400" height="300" fill="#eef2f7"/>
@@ -61,20 +87,73 @@ const PORT_DIAGRAM = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 3
 <text x="200" y="265" font-family="sans-serif" font-size="16" fill="#334155" text-anchor="middle">FL-400 front panel</text>
 </svg>`;
 
-// Scripted answers for the stand-in API, with a typing delay.
-class MockBackend {
+// Scripted answers for the stand-in API, with a typing delay. The chosen
+// scenario applies to the first message only, so a retry then succeeds.
+class MockBackend implements Connectivity {
   private turn = 0;
+  private armed: boolean;
+  private up = true;
+  private readonly listeners: (() => void)[] = [];
 
-  constructor(private readonly image: ReplyImage) {}
+  constructor(
+    private readonly image: ReplyImage,
+    private readonly scenario: Scenario,
+  ) {
+    this.armed = scenario !== "normal";
+  }
 
   readonly fetch: typeof fetch = async (input, init) => {
     const path = String(input);
     const body = JSON.parse(String(init?.body ?? "{}")) as { message?: string };
-    await MockBackend.wait(path === "/v1/chat" ? 1400 : 250);
+    const misbehave = path === "/v1/chat" && this.armed;
+    if (misbehave) this.armed = false;
+    await MockBackend.wait(path === "/v1/chat" ? (misbehave && this.scenario === "slow" ? 11_000 : 1400) : 250);
     if (path === "/v1/session/challenge") return MockBackend.json({ challenge_id: "c1", nonce: "n1", action: "chat" });
     if (path === "/v1/session/verify") return MockBackend.json({ session_key: "preview", expires_in: 3600, messages_left: 50 });
+    if (misbehave) {
+      const failure = this.failure();
+      if (failure) return failure;
+    }
     return MockBackend.json(this.reply(body.message ?? ""));
   };
+
+  // The response for this scenario, or null to answer normally after all.
+  private failure(): Response | null {
+    switch (this.scenario) {
+      case "provider":
+        return MockBackend.json({ error: "unavailable", request_id: "preview" }, 503);
+      case "expired":
+        // The widget renews its session quietly and sends again.
+        return MockBackend.json({ error: "reverify", request_id: "preview" }, 401);
+      case "limited":
+        return MockBackend.json({ error: "slow_down", request_id: "preview" }, 429, { "Retry-After": "45" });
+      case "banned":
+        // A graded ban: the notice says when to come back and quotes the reference.
+        return MockBackend.json(
+          { error: "blocked", request_id: "preview", retry_after_s: 1200, reference: "B-1A2B3C4D" },
+          403,
+          { "Retry-After": "1200" },
+        );
+      case "offline":
+        // The connection drops; it comes back by itself after 6 seconds.
+        this.up = false;
+        setTimeout(() => {
+          this.up = true;
+          for (const fn of this.listeners) fn();
+        }, 6000);
+        throw new TypeError("Failed to fetch");
+      default:
+        return null;
+    }
+  }
+
+  online(): boolean {
+    return this.up;
+  }
+
+  onOnline(fn: () => void): void {
+    this.listeners.push(fn);
+  }
 
   private reply(message: string): Record<string, unknown> {
     const base = { label: "answered", images: [] as ReplyImage[], messages_left: 40, notice: null };
@@ -92,10 +171,14 @@ class MockBackend {
     return { ...base, reply: answers[this.turn % answers.length] };
   }
 
+  // In the "turnstile" scenario the first check fails, the next one passes.
   installTurnstile(win: Window): void {
+    let failNext = this.scenario === "turnstile";
     (win as Window & { turnstile?: unknown }).turnstile = {
-      render: (_el: HTMLElement, opts: { callback: (t: string) => void }) => {
-        setTimeout(() => opts.callback("preview-token"), 500);
+      render: (_el: HTMLElement, opts: { callback: (t: string) => void; "error-callback": (code?: string) => boolean }) => {
+        const fail = failNext;
+        failNext = false;
+        setTimeout(() => (fail ? opts["error-callback"]("110100") : opts.callback("preview-token")), 500);
         return "preview-widget";
       },
       remove: () => undefined,
@@ -106,8 +189,8 @@ class MockBackend {
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
 
-  private static json(data: unknown): Response {
-    return new Response(JSON.stringify(data), { status: 200, headers: { "Content-Type": "application/json" } });
+  private static json(data: unknown, status = 200, headers: Record<string, string> = {}): Response {
+    return new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json", ...headers } });
   }
 }
 
@@ -125,18 +208,22 @@ class PreviewStage {
     const pick = <T extends string>(key: string, allowed: readonly T[], fallback: T): T =>
       allowed.find((v) => v === params.get(key)) ?? fallback;
     this.settings = {
+      look: pick("look", CHOICES.look, "default"),
+      viewport: pick("viewport", CHOICES.viewport, "desktop"),
       theme: pick("theme", CHOICES.theme, "light"),
       mode: pick("mode", CHOICES.mode, "bubble"),
-      accent: pick("accent", ACCENTS, ACCENTS[0] ?? "#2563eb"),
+      accent: pick("accent", ACCENTS, ACCENTS[0] ?? "#3341d6"),
       host: pick("host", CHOICES.host, "light"),
       side: pick("side", CHOICES.side, "right"),
       font: pick("font", CHOICES.font, "system"),
       launcher: pick("launcher", CHOICES.launcher, "circle"),
-      header: pick("header", CHOICES.header, "gradient"),
+      icon: pick("icon", CHOICES.icon, "chat"),
+      header: pick("header", CHOICES.header, "minimal"),
       messages: pick("messages", CHOICES.messages, "bubbles"),
       density: pick("density", CHOICES.density, "comfortable"),
       shadow: pick("shadow", CHOICES.shadow, "soft"),
       chat: pick("chat", CHOICES.chat, "sample"),
+      state: pick("state", CHOICES.state, "normal"),
     };
     const blob = new Blob([PORT_DIAGRAM], { type: "image/svg+xml" });
     this.image = { url: URL.createObjectURL(blob), caption: "FL-400 front panel and port layout" };
@@ -186,6 +273,8 @@ class PreviewStage {
       return box;
     };
     this.controls.replaceChildren(
+      group("Look", "look", CHOICES.look),
+      group("Viewport", "viewport", CHOICES.viewport),
       group("Theme", "theme", CHOICES.theme),
       group("Mode", "mode", CHOICES.mode),
       group("Side", "side", CHOICES.side),
@@ -193,16 +282,19 @@ class PreviewStage {
       group("Accent", "accent", ACCENTS, true),
       group("Font", "font", CHOICES.font),
       group("Launcher", "launcher", CHOICES.launcher),
+      group("Icon", "icon", CHOICES.icon),
       group("Header", "header", CHOICES.header),
       group("Messages", "messages", CHOICES.messages),
       group("Density", "density", CHOICES.density),
       group("Shadow", "shadow", CHOICES.shadow),
       group("Conversation", "chat", CHOICES.chat),
+      group("State", "state", CHOICES.state),
     );
   }
 
   private update(change: Partial<Settings>): void {
-    this.settings = { ...this.settings, ...change };
+    const custom = Object.keys(change).some((key) => LOOK_KEYS.includes(key as keyof Settings));
+    this.settings = { ...this.settings, ...change, ...(custom ? { look: "custom" as const } : {}) };
     const url = new URL(this.doc.location.href);
     for (const [key, value] of Object.entries(this.settings)) url.searchParams.set(key, value);
     try {
@@ -217,8 +309,12 @@ class PreviewStage {
     this.renderControls();
     this.doc.documentElement.dataset.host = this.settings.host;
     this.unmount();
+    // A phone shows the chat full screen in a 320px frame, as the loader does there.
+    const phone = this.settings.viewport === "phone";
     const frame =
-      this.settings.mode === "bubble" ? this.startLoader() : this.slot.appendChild(this.el("iframe", "pv-inline"));
+      this.settings.mode === "bubble" && !phone
+        ? this.startLoader()
+        : this.slot.appendChild(this.el("iframe", phone ? "pv-inline pv-phone" : "pv-inline"));
     frame.title = "Chat assistant";
     frame.addEventListener("load", () => this.mount(frame), { once: true });
     frame.srcdoc = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><style>${widgetCss}</style></head><body></body></html>`;
@@ -234,29 +330,41 @@ class PreviewStage {
     return frame;
   }
 
+  // The default look sends only what any bot has: a title, a placeholder, the
+  // theme and position, and starter questions, so Margin's defaults show.
+  private look(): BotLook {
+    const s = this.settings;
+    const common: BotLook = {
+      title: "Fieldline Assistant",
+      theme: s.theme,
+      bubble_position: s.side,
+      placeholder: "Ask about gateways, protocols or deployment",
+      starter_questions: ["Which protocols are supported?", "Show me the FL-400 ports", "How long is the buffer?"],
+    };
+    if (s.look === "default") return common;
+    return {
+      ...common,
+      colors: { accent: s.accent, background: "#FFFFFF", text: "#1C2030" },
+      typography: { font: s.font },
+      shape: { message_style: s.messages, density: s.density, shadow: s.shadow },
+      header: { style: s.header, subtitle: "Usually replies in seconds" },
+      launcher: {
+        shape: s.launcher,
+        icon: s.icon,
+        label: "Ask Fieldline",
+        teaser: "Sizing a gateway? I can help you pick one.",
+        teaser_delay_s: 2,
+      },
+    };
+  }
+
   private config(): ScbConfig {
     return {
       bot_id: "preview",
       ticket: "preview-ticket",
       allowed_origins: [],
       turnstile_site_key: "preview",
-      look: {
-        title: "Fieldline Assistant",
-        theme: this.settings.theme,
-        bubble_position: this.settings.side,
-        placeholder: "Ask about gateways, protocols or deployment",
-        colors: { accent: this.settings.accent, background: "#FFFFFF", text: "#111827" },
-        typography: { font: this.settings.font },
-        shape: { message_style: this.settings.messages, density: this.settings.density, shadow: this.settings.shadow },
-        header: { style: this.settings.header, subtitle: "Usually replies in seconds" },
-        launcher: {
-          shape: this.settings.launcher,
-          label: "Ask Fieldline",
-          teaser: "Sizing a gateway? I can help you pick one.",
-          teaser_delay_s: 2,
-        },
-        starter_questions: ["Which protocols are supported?", "Show me the FL-400 ports", "How long is the buffer?"],
-      },
+      look: this.look(),
       messages: {
         greeting: "Hi! I can answer questions about Fieldline gateways, protocols and deployment.",
         privacy_notice: "Messages and your IP address are logged to run and protect this chat.",
@@ -269,7 +377,7 @@ class PreviewStage {
     const win = frame.contentWindow;
     const doc = frame.contentDocument;
     if (!win || !doc) return;
-    const backend = new MockBackend(this.image);
+    const backend = new MockBackend(this.image, this.settings.state);
     backend.installTurnstile(win);
     const config = this.config();
     const controller = new ChatController(
@@ -278,6 +386,9 @@ class PreviewStage {
       new SessionManager(config.bot_id, null),
       new TurnstileGate(config.turnstile_site_key, doc),
       this.bridge(frame),
+      undefined,
+      undefined,
+      backend,
     );
     const host = doc.body.appendChild(doc.createElement("div"));
     this.panel = new ChatPanel(host, config, this.settings.mode, controller.panelEvents());
@@ -298,7 +409,7 @@ class PreviewStage {
   // Hands the widget's postMessage calls to the loader as if they came from
   // the chat origin, which a srcdoc frame cannot really be.
   private bridge(frame: HTMLIFrameElement): HostBridge {
-    if (this.settings.mode === "panel") return new HostBridge(null);
+    if (this.settings.mode === "panel" || this.settings.viewport === "phone") return new HostBridge(null);
     const view = this.doc.defaultView;
     const parent = {
       postMessage: (data: unknown) =>
@@ -333,6 +444,7 @@ body { margin: 0; min-height: 100vh; background: var(--pv-bg); color: var(--pv-t
 .pv-kicker { margin: 0; font-weight: 600; color: var(--pv-muted); }
 .pv-lede { margin: 0; color: var(--pv-muted); font-size: 17px; }
 .pv-inline { display: block; width: 380px; max-width: 100%; height: 600px; border: 1px solid var(--pv-line); border-radius: 16px; overflow: hidden; }
+.pv-phone { width: 320px; height: 568px; border-radius: 24px; border-width: 8px; border-color: var(--pv-text); }
 `;
 
 new PreviewStage(document);

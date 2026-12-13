@@ -2,6 +2,7 @@ name: docs
 
 # Builds the MkDocs site and publishes it to GitHub Pages.
 # One-time setup: repository Settings, Pages, Source = "GitHub Actions".
+# Pull requests get the same strict build from the "Docs build" job in ci.yml.
 on:
   # Every push to main rebuilds and republishes the site, so it never lags
   # behind the code it documents.
@@ -9,36 +10,51 @@ on:
     branches: [main]
   workflow_dispatch:
 
-permissions:
-  contents: read
-  pages: write
-  id-token: write
+# Least privilege: nothing by default; each job asks only for what it needs.
+permissions: {}
 
+# One publish at a time; a publish in progress is never cancelled halfway.
 concurrency:
   group: pages
   cancel-in-progress: false
 
+env:
+  UV_VERSION: "0.11.32"
+
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      # configure-pages reads the Pages site settings.
+      pages: read
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
-      - name: Install docs dependencies
-        run: uv sync --only-group docs
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: uv.lock
       - name: Build (strict, so broken links fail the build)
-        run: uv run --only-group docs mkdocs build --strict
-      - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v3
+        run: uv run --locked --only-group docs mkdocs build --strict
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: site
 
   deploy:
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5

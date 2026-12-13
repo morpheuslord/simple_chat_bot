@@ -1,6 +1,6 @@
 # Environment variables
 
-Set these in the Komodo stack environment (or a `.env` file next to `compose.yaml`). The template is `deploy/.env.example`.
+Set these in the `.env` file next to `compose.yaml`, or in your compose manager's environment settings. The template is `env.example` on the release (`deploy/.env.example` in the repository).
 
 ## Application settings
 
@@ -19,10 +19,12 @@ Read by `scb_core.settings.AppSettings` in every app container.
 | `MEDIA_DIR` | no | `/data/media` | Where uploads (logos, bubble icons, knowledge source files) and extracted images live. Backed by the `media/` folder under `SCB_DATA_DIR`, shared by `api-public`, `api-admin` and `worker`. Compose fixes it to `/data/media`. |
 | `ADMIN_BOOTSTRAP_EMAIL` | first start | none | Email of the first admin. Set together with the password or the app refuses to start. |
 | `ADMIN_BOOTSTRAP_PASSWORD` | first start | none | Password of the first admin (at least 12 characters). Remove after first login. |
-| `CF_ACCESS_TEAM_DOMAIN` | no | none | Cloudflare Access team domain, such as `yourteam.cloudflareaccess.com`. Set together with `CF_ACCESS_AUD`. |
+| `CF_ACCESS_TEAM_DOMAIN` | no | none | Cloudflare Access team domain, such as `yourteam.cloudflareaccess.com`. Set together with `CF_ACCESS_AUD`. Passed to `api-admin` only. Set here, Access applies to every dashboard request, local ones too, and locks the fields on the [remote console](../getting-started/remote-console.md) form. Leave both empty to enter them in the dashboard instead. |
 | `CF_ACCESS_AUD` | no | none | Cloudflare Access application AUD tag. |
 | `DASHBOARD_BIND` | no | `127.0.0.1` | Also a field of `AppSettings`, but only compose uses it (see below). |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | no | none | Enables OpenTelemetry tracing to an OTLP backend. Message content is excluded. |
+| `PUBLIC_TRUSTED_PROXIES` | no | loopback and private ranges | Comma-separated networks allowed to tell `api-public` the visitor's address (`CF-Connecting-IP`, else `X-Forwarded-For`). The default (`127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, ::1/128, fc00::/7`) covers the `cloudflared` container on the compose network. Empty trusts nothing. The default compose file does not pass it; add it to `api-public`'s `environment` in an override file to narrow it, for example to your compose network's subnet. |
+| `ADMIN_TRUSTED_PROXIES` | no | loopback and private ranges | The same for `api-admin`, whose caller is the dashboard's nginx. Same format and default, and also not passed by the default compose file. |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | no | none | Enables OpenTelemetry tracing to an OTLP backend. Message content is excluded. The default compose file does not pass it; add it to the services' `environment` to use it. |
 | `HF_HUB_OFFLINE` | no | `1` | Set by compose. Forces the embedding model to load from the image, never the network. |
 
 ## Compose-only variables
@@ -31,19 +33,19 @@ Used by `compose.yaml`, not by the application.
 
 | Variable | Required | Default | Description |
 |---|:---:|---|---|
-| `SCB_VERSION` | no | `latest` (releases set it to the version) | Image tag for all three images: `0.1.1`, `0.1`, `latest` or `edge`. |
-| `SCB_DATA_DIR` | no | `/root/simple_bot_data` | Host folder for all persistent data. Compose bind-mounts `postgres/`, `redis/` and `media/` from it, and Docker creates them on first start. Back this folder up. |
+| `SCB_VERSION` | yes, in practice | set it in `.env` | Image tag for the three app images. Set an exact version such as `1.0.0`, so an upgrade happens only when you change it. `edge` follows `main` and is for testing only. |
+| `SCB_DATA_DIR` | yes | none | Host folder for all persistent data, for example `./data` or an absolute path. A relative path is relative to `compose.yaml`. Compose bind-mounts `postgres/`, `redis/` and `media/` from it, and Docker creates them on first start. Back this folder up. |
 | `POSTGRES_PASSWORD` | yes | none | Password for the bundled Postgres user `scb`. |
-| `TUNNEL_TOKEN` | yes | none | Cloudflare named tunnel token. |
+| `TUNNEL_TOKEN` | yes | none | Token of the chat tunnel, run by the `cloudflared` service. The remote console's tunnel token is pasted in the dashboard, not set here. |
 | `DASHBOARD_BIND` | no | `127.0.0.1` | Host address the dashboard publishes on. Use a LAN IP to reach it from your network. |
 | `DASHBOARD_PORT` | no | `8090` | Host port for the dashboard. |
-| `WORKER_CPUS` | no | `2.0` | CPU limit for the worker container. |
-| `WORKER_MEMORY` | no | `4g` | Memory limit for the worker container. |
-| `WORKER_THREADS` | no | `2` | Compose sets the worker's `OMP_NUM_THREADS` to this value (threads for the embedding model and OCR runtime). Keep it at or below `WORKER_CPUS`. |
+| `PUBLIC_API_PORT` | no | `8080` | Host port for `api-public`, for testing on the host. Visitors use the chat tunnel, so keep this port closed to the internet. It is published on every host address, and a machine on your private network that reaches it directly is inside the default `PUBLIC_TRUSTED_PROXIES`, so it can claim any visitor address. Firewall the port if you don't trust your network. |
+| `WORKER_THREADS` | no | `2` | Compose sets the worker's `OMP_NUM_THREADS` to this value (threads for the embedding model and OCR runtime). Keep it at or below the host's CPU count. |
+| `WORKER_PAGE_IMAGES` | no | `false` | Forwarded to the worker. See the table below. |
 
 ## Worker tunables
 
-Read by the worker process itself (`scb_worker.app.WorkerSettings`), not by the API. The compose file does **not** forward them, so to change one, add it to the `worker` service's `environment` in the stack.
+Read by the worker process itself (`scb_worker.app.WorkerSettings`), not by the API. The compose file forwards only `WORKER_PAGE_IMAGES`. To change another one, add it to the `worker` service's `environment` in `compose.yaml` or an override file.
 
 | Variable | Default | Description |
 |---|---|---|

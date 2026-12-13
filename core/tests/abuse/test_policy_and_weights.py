@@ -118,6 +118,35 @@ class TestGatewayPolicy:
         with pytest.raises(ValidationError):
             GatewayPolicy.model_validate(data)
 
+    @pytest.mark.parametrize(
+        ("stored", "cap"),
+        [
+            ({}, 30),
+            ({"throttle_threshold": 40, "ban_threshold": 60}, 40),
+            ({"throttle_threshold": 15, "ban_threshold": 25}, 24),
+            ({"warn_threshold": 5, "throttle_threshold": 12, "ban_threshold": 12}, 12),
+        ],
+    )
+    def test_policy_stored_before_graded_bans_gets_a_fitting_soft_cap(
+        self, stored: dict[str, object], cap: int
+    ) -> None:
+        policy = GatewayPolicy.model_validate(stored)
+        assert policy.soft_score_cap == cap
+        assert policy.throttle_threshold <= policy.soft_score_cap
+
+    @pytest.mark.parametrize(
+        "data",
+        [
+            {"soft_score_cap": 35},
+            {"soft_score_cap": 50},
+            {"soft_score_cap": 19},
+            {"throttle_threshold": 30, "ban_threshold": 30, "soft_score_cap": 31},
+        ],
+    )
+    def test_soft_cap_must_sit_between_throttle_and_ban(self, data: dict[str, object]) -> None:
+        with pytest.raises(ValidationError):
+            GatewayPolicy.model_validate(data)
+
     def test_policy_is_frozen(self) -> None:
         with pytest.raises(ValidationError):
             GatewayPolicy().warn_threshold = 1  # type: ignore[misc]

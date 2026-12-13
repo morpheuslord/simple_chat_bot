@@ -18,11 +18,11 @@ function dashboardTheme(host: HTMLElement): DiagramTheme {
   };
   const theme: DiagramTheme = {
     dark: doc.defaultView?.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false,
-    background: resolve("--surface", "#f9fafa"),
+    background: resolve("--surface", "#ffffff"),
     node: resolve("--field-bg", "#ffffff"),
-    text: resolve("--text", "#15191c"),
-    border: resolve("--accent", "#0a7681"),
-    line: resolve("--muted", "#58616a"),
+    text: resolve("--text", "#1c2030"),
+    border: resolve("--accent", "#3341d6"),
+    line: resolve("--muted", "#5d6377"),
     fontFamily: getComputedStyle(host).fontFamily || "system-ui, sans-serif",
   };
   probe.remove();

@@ -1,42 +1,23 @@
-# Production stack for Komodo (or plain `docker compose`). Images only, no builds.
+# Production stack for Simple Chat Bot. Images only, no builds.
 #
-# Configuration: every ${VAR} below is read from a `.env` file in the same
-# directory as this file. Copy `.env.example` to `.env` and fill it in.
-#   - Komodo: paste the contents of your .env into the Stack's "Environment"
-#     box. Komodo writes it to `.env` next to this file and runs
-#     `docker compose --env-file .env`, so nothing else is needed.
-#   - Plain docker compose: `docker compose --env-file .env up -d`
-#     (or keep the file named `.env` beside this one).
-# Required values stop the deploy with a clear "set X" message if missing.
+#   cp .env.example .env      # then fill it in
+#   docker compose up -d      # run from this folder
 #
-# Data: everything that must survive a redeploy lives in host folders under
-# SCB_DATA_DIR (default /root/simple_bot_data):
-#   postgres/  database files      redis/  cache and queue (append-only file)
-#   media/     uploads and extracted images, shared by api-public, api-admin
-#              and worker
-# Docker creates missing folders as root. Postgres and redis fix their own
-# folders; api-admin starts as root only to hand media/ to the app user
-# (uid 10001), then drops root for good before doing anything else.
-# On SELinux hosts the ":z" suffix lets the containers use these folders.
+# Every ${VAR} below is read from the .env file next to this file (or pass
+# --env-file). Required values stop the deploy with a "set X" message.
+# All services share the default compose network.
 #
-# Start-up order: postgres and redis become healthy, then api-admin runs the
-# database migrations and starts serving. Everything else waits until
-# api-admin is healthy, so only one container ever migrates and no one-shot
-# container is left behind in an "exited" state.
+# Data lives in host folders under SCB_DATA_DIR (set it in .env):
+#   postgres/  redis/  media/
 #
-# Network layout
-#   edge      cloudflared + api-public. Nothing else is on it, so the tunnel
-#             can reach the public API and nothing more.
-#   frontend  dashboard + api-admin (the dashboard's published port lives here).
-#   backend   internal (no internet): postgres, redis and every app container.
-#   egress    outbound internet for the apps that call LLM providers or crawl.
+# Two Cloudflare tunnels:
+#   cloudflared     the public chat. Token in .env (TUNNEL_TOKEN); its public
+#                   hostname points at http://api-public:8080.
+#   console-tunnel  the optional remote admin console. Token is pasted in the
+#                   dashboard (Settings, Access and security); its public
+#                   hostname points at http://dashboard:8088.
+# See cloudflared/README.md.
 name: scb
-
-x-hardening: &hardening
-  security_opt:
-    - no-new-privileges:true
-  cap_drop:
-    - ALL
 
 x-app-env: &app-env
   ENVIRONMENT: ${ENVIRONMENT:-production}
@@ -48,7 +29,6 @@ x-app-env: &app-env
   TURNSTILE_SECRET_KEY: ${TURNSTILE_SECRET_KEY:?set TURNSTILE_SECRET_KEY}
   RETENTION_DAYS: ${RETENTION_DAYS:-30}
   MEDIA_DIR: /data/media
-  OTEL_EXPORTER_OTLP_ENDPOINT:
   HF_HUB_OFFLINE: "1"
 
 services:
@@ -60,32 +40,24 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
       POSTGRES_DB: scb
     volumes:
-      - ${SCB_DATA_DIR:-/root/simple_bot_data}/postgres:/var/lib/postgresql/data:z
+      - ${SCB_DATA_DIR:?set SCB_DATA_DIR in .env}/postgres:/var/lib/postgresql/data:z
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U scb -d scb"]
       interval: 5s
       timeout: 5s
       retries: 20
-    security_opt:
-      - no-new-privileges:true
-    networks: [backend]
 
   redis:
     image: redis:8.8.6-alpine
     restart: unless-stopped
     command: ["redis-server", "--appendonly", "yes", "--save", "60", "1"]
     volumes:
-      - ${SCB_DATA_DIR:-/root/simple_bot_data}/redis:/data:z
+      - ${SCB_DATA_DIR:?set SCB_DATA_DIR in .env}/redis:/data:z
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       timeout: 3s
       retries: 20
-    read_only: true
-    <<: *hardening
-    # The image starts as root, chowns /data to its redis user, then drops root.
-    cap_add: [SETUID, SETGID, CHOWN]
-    networks: [backend]
 
   api-public:
     image: ghcr.io/morpheuslord/simple-chat-bot-api:${SCB_VERSION:-latest}
@@ -98,21 +70,14 @@ services:
       redis:
         condition: service_healthy
     volumes:
-      - ${SCB_DATA_DIR:-/root/simple_bot_data}/media:/data/media:z
-    read_only: true
-    tmpfs: [/tmp]
-    <<: *hardening
-    # No published port. Only cloudflared reaches this over the edge network.
-    expose: ["8080"]
-    networks: [edge, backend, egress]
+      - ${SCB_DATA_DIR:?set SCB_DATA_DIR in .env}/media:/data/media:z
+    ports:
+      - "${PUBLIC_API_PORT:-8080}:8080"
 
   api-admin:
     image: ghcr.io/morpheuslord/simple-chat-bot-api:${SCB_VERSION:-latest}
-    # Migrates the database to head, then serves. The only container that migrates.
     command: ["serve", "admin", "--migrate", "--host", "0.0.0.0", "--port", "8081"]
     restart: unless-stopped
-    # Starts as root only to chown the media folder to uid 10001, then switches
-    # to that user before migrating or serving (see PrivilegeDrop in cli.py).
     user: "0:0"
     environment:
       <<: *app-env
@@ -120,8 +85,6 @@ services:
       ADMIN_BOOTSTRAP_PASSWORD:
       CF_ACCESS_TEAM_DOMAIN:
       CF_ACCESS_AUD:
-      # Large uploads are spooled to disk under the media folder instead of the
-      # RAM-backed /tmp. api-admin creates this folder when it starts.
       TMPDIR: /data/media/.staging
     depends_on:
       postgres:
@@ -129,24 +92,14 @@ services:
       redis:
         condition: service_healthy
     volumes:
-      - ${SCB_DATA_DIR:-/root/simple_bot_data}/media:/data/media:z
+      - ${SCB_DATA_DIR:?set SCB_DATA_DIR in .env}/media:/data/media:z
     healthcheck:
       test: ["CMD", "scb-api", "healthcheck", "--port", "8081"]
       interval: 30s
       timeout: 5s
-      # Migrations run before the app listens, so give the first start room.
-      # Checks run every 5s during this window, so dependents start promptly.
       start_period: 180s
       start_interval: 5s
       retries: 3
-    read_only: true
-    tmpfs: [/tmp]
-    <<: *hardening
-    # CHOWN for the media folder, SETUID/SETGID to drop to the app user.
-    # Gone after the switch: a non-root process keeps no capabilities.
-    cap_add: [CHOWN, SETUID, SETGID]
-    expose: ["8081"]
-    networks: [frontend, backend, egress]
 
   worker:
     image: ghcr.io/morpheuslord/simple-chat-bot-worker:${SCB_VERSION:-latest}
@@ -162,17 +115,7 @@ services:
       redis:
         condition: service_healthy
     volumes:
-      - ${SCB_DATA_DIR:-/root/simple_bot_data}/media:/data/media:z
-    read_only: true
-    tmpfs:
-      - /tmp:size=2g
-    <<: *hardening
-    deploy:
-      resources:
-        limits:
-          cpus: ${WORKER_CPUS:-2.0}
-          memory: ${WORKER_MEMORY:-4g}
-    networks: [backend, egress]
+      - ${SCB_DATA_DIR:?set SCB_DATA_DIR in .env}/media:/data/media:z
 
   dashboard:
     image: ghcr.io/morpheuslord/simple-chat-bot-dashboard:${SCB_VERSION:-latest}
@@ -182,11 +125,6 @@ services:
         condition: service_healthy
     ports:
       - "${DASHBOARD_BIND:-127.0.0.1}:${DASHBOARD_PORT:-8090}:8080"
-    read_only: true
-    tmpfs:
-      - /tmp
-    <<: *hardening
-    networks: [frontend]
 
   cloudflared:
     image: cloudflare/cloudflared:2026.12.0
@@ -194,17 +132,21 @@ services:
     command: ["tunnel", "--no-autoupdate", "run"]
     environment:
       TUNNEL_TOKEN: ${TUNNEL_TOKEN:?set TUNNEL_TOKEN}
-    # The image's health check: the tunnel sends no traffic before the app answers.
     depends_on:
-      api-public:
-        condition: service_healthy
-    read_only: true
-    <<: *hardening
-    networks: [edge]
+      - api-public
 
-networks:
-  edge: {}
-  frontend: {}
-  backend:
-    internal: true
-  egress: {}
+  # Remote admin console tunnel. Reads the token and the on/off switch saved in
+  # the dashboard, runs cloudflared while remote access is on, and reports its
+  # state to the dashboard. With remote access off it idles.
+  console-tunnel:
+    image: ghcr.io/morpheuslord/simple-chat-bot-api:${SCB_VERSION:-latest}
+    command: ["console-tunnel"]
+    restart: unless-stopped
+    environment: *app-env
+    depends_on:
+      api-admin:
+        condition: service_healthy
+    # The api image's built-in health check probes an HTTP port this service
+    # does not serve, so it would always read unhealthy.
+    healthcheck:
+      disable: true

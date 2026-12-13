@@ -1,18 +1,27 @@
 # Cloudflare setup
 
-The stack uses a token-based named tunnel. `cloudflared` sits alone on the
-`edge` network with `api-public`, so it can reach the public API and nothing else.
+The stack uses two Cloudflare Tunnels, each with its own token and its own
+public hostname.
 
-## 1. Create the tunnel
+| Tunnel | Compose service | Token lives in | Public hostname | Service URL |
+|---|---|---|---|---|
+| Chat (required) | `cloudflared` | `TUNNEL_TOKEN` in `.env` | `chat.example.com` | `http://api-public:8080` |
+| Console (optional) | `console-tunnel` | pasted in the dashboard, stored sealed | `console.example.com` | `http://dashboard:8088` |
+
+Both run on the stack's default compose network, so Cloudflare reaches each
+service by its compose name (`api-public`, `dashboard`). The dashboard's port
+8088 is never published on the host; only the console tunnel uses it.
+
+## 1. Create the chat tunnel
 
 1. Zero Trust dashboard, Networks, Tunnels, Create a tunnel, type Cloudflared.
-2. Name it (for example `scb`). Copy the token from the install command
-   (the long string after `--token`) into `TUNNEL_TOKEN` in your env.
-3. Skip the connector install step: the compose stack runs it for you.
+2. Name it (for example `scb-chat`). Copy the token from the install command
+   (the long string after `--token`) into `TUNNEL_TOKEN` in your `.env`.
+3. Skip the connector install step: the `cloudflared` service runs it for you.
 
-## 2. Public hostname (chat only)
+## 2. Public hostname for the chat tunnel
 
-Add one public hostname to the tunnel:
+Add one public hostname to the chat tunnel:
 
 | Field | Value |
 |---|---|
@@ -20,9 +29,9 @@ Add one public hostname to the tunnel:
 | Service type | HTTP |
 | URL | `api-public:8080` |
 
-Do not add any other route. In particular, do not point anything at
-`api-admin`, `dashboard`, `postgres` or `redis`. Those are not reachable from
-the `edge` network anyway.
+Do not add any other route to this tunnel. In particular, do not point it at
+`api-admin`, `dashboard`, `postgres` or `redis`: all of them share the compose
+network, so a wrong route would put them on the internet.
 
 `CHAT_DOMAIN` must equal this hostname (`chat.example.com`).
 
@@ -57,16 +66,29 @@ Cloudflare's own bot score and rate limiting rules also work well here. The
 app does its own per-IP scoring and bans, so these are an
 extra layer, not a replacement.
 
-## 5. Optional: dashboard behind Cloudflare Access
+## 5. Optional: the remote console tunnel
 
-The dashboard is private by default (published on `DASHBOARD_BIND` only). To
-reach it from outside:
+The dashboard is private by default: it is published on `DASHBOARD_BIND`
+only. To reach it from anywhere, use the console route instead of opening
+that port:
 
-1. Run a second route to the dashboard. The stack keeps `cloudflared` off the
-   dashboard network on purpose, so run a separate connector for this on a
-   different host or network, or put the dashboard behind a VPN instead.
-2. Create an Access application for that hostname with an allow policy for
-   your identity only.
-3. Set `CF_ACCESS_TEAM_DOMAIN` and `CF_ACCESS_AUD` (the application's AUD tag)
-   so the admin API also checks the `Cf-Access-Jwt-Assertion` header.
-4. Local admin login and TOTP still apply on top.
+1. Create a second tunnel (for example `scb-console`) and copy its token.
+2. Give it one public hostname, for example `console.example.com`, with
+   service type HTTP and URL `dashboard:8088` (that is, `http://dashboard:8088`).
+   Skip the connector install step: the `console-tunnel` service runs
+   cloudflared with the token you paste in step 4.
+3. Create a Cloudflare Access application for that hostname with an allow
+   policy for your own identity only.
+4. In the dashboard, open Settings, Access and security. Paste the console
+   domain, the tunnel token, the Access team domain and the application's
+   audience (AUD) tag, turn remote access on and save. The connector check on that page shows
+   whether the tunnel connected.
+
+The full walk-through, including what each status check means, is in
+`docs/getting-started/remote-console.md`.
+
+Port 8088 always marks requests as coming through the console: the admin API
+then refuses them unless remote access is on and, when Access is set, the
+request carries a valid Cloudflare Access token. Port 8080 strips any `CF-*` or
+`X-SCB-Route` headers, so a request from your own network can never pretend to
+come through the console.

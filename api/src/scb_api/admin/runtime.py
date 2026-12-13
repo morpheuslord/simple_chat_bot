@@ -7,11 +7,13 @@ from pathlib import Path
 
 from fastapi import FastAPI
 from scb_core.abuse import (
+    AbuseGuard,
     BanService,
     ExemptionList,
     GatewayPolicyStore,
     IdentityResolver,
     ScoreKeeper,
+    SignalLog,
 )
 from scb_core.bots import BotRepository
 from scb_core.clock import Clock
@@ -27,7 +29,7 @@ from scb_core.settings import AppSettings
 
 from .app import AdminAppFactory, AdminServices
 from .config import AdminConfig
-from .ports import IngestionQueue
+from .ports import AbuseInspector, IngestionQueue
 from .services.bans import GatewayBanActions
 from .services.bots import BotAdminService, MediaFiles
 from .services.identity import (
@@ -35,6 +37,7 @@ from .services.identity import (
     RedisEphemeralStore,
     SqlAdminDirectory,
     SqlAuditSink,
+    SqlRecoveryCodeStore,
     SqlSessionStore,
 )
 from .services.knowledge import SqlKnowledgeService
@@ -46,6 +49,7 @@ from .services.providers import (
     SqlProviderService,
     SqlSettingsService,
 )
+from .services.remote_access import RedisConnectorStatus, SqlRemoteAccessStore
 from .services.reports import SqlBanReader, SqlCostService, SqlOverviewService, SqlRequestLogService
 
 
@@ -68,6 +72,7 @@ class AdminRuntime:
     """Wires the real services from AppSettings, a Database and a RedisStore."""
 
     CSRF_LABEL = "scb/admin/csrf/v1"
+    RECOVERY_LABEL = "scb/admin/recovery-codes/v1"
     IP_HASH_LABEL = "scb/ip-hash/v1"  # the gateway hashes addresses with this label too
 
     def __init__(
@@ -98,12 +103,14 @@ class AdminRuntime:
         return AdminConfig(
             environment=s.environment.value,
             csrf_key=self._keys.derive(self.CSRF_LABEL),
+            recovery_code_key=self._keys.derive(self.RECOVERY_LABEL),
             media_dir=str(s.media_dir),
             bootstrap_email=s.admin_bootstrap_email,
             bootstrap_password=s.admin_bootstrap_password,
             cf_access_team_domain=s.cf_access_team_domain,
             cf_access_aud=s.cf_access_aud,
             trusted_proxies=s.admin_trusted_proxies,
+            chat_domain=s.chat_domain,
         )
 
     def services(self) -> AdminServices:
@@ -115,9 +122,9 @@ class AdminRuntime:
         scores = ScoreKeeper(self._redis, self._clock)
         policies = GatewayPolicyStore(db, self._clock)
         bans = BanService(db, self._redis, self._clock, policies, RequestLog(db, self._clock))
-        actions = GatewayBanActions(
-            db, bans, ExemptionList(db, self._redis), scores, resolver, self._clock
-        )
+        exemptions = ExemptionList(db, self._redis)
+        guard = self._guard(scores, bans, exemptions, policies)
+        actions = GatewayBanActions(db, bans, exemptions, scores, resolver, self._clock, guard)
         a = self.assembly
         repository = BotRepository(db)
         catalogs = a.price_catalogs
@@ -131,10 +138,13 @@ class AdminRuntime:
             ephemeral=RedisEphemeralStore(self._redis),
             directory=SqlAdminDirectory(db),
             sessions=SqlSessionStore(db),
+            recovery_codes=SqlRecoveryCodeStore(db),
+            remote_access=SqlRemoteAccessStore(db),
+            connector_status=RedisConnectorStatus(self._redis),
             audit_sink=SqlAuditSink(db, AdminIpHasher(resolver)),
             bots=BotAdminService(repository, db, files, s.chat_domain, a.factory, a.cache),
             knowledge=knowledge,
-            request_log=SqlRequestLogService(db, self._clock, scores),
+            request_log=SqlRequestLogService(db, self._clock, guard),
             bans=BanAdminFacade(reader, actions),
             providers=SqlProviderService(db, a.sealer, ModelProbe(db, repository, a.factory)),
             prices=SqlPriceService(
@@ -150,6 +160,24 @@ class AdminRuntime:
             playground=PipelinePlayground(runner),
             test_lab=SqlTestLabService(db, self.executor),
             cost=SqlCostService(db, self._clock, a.prices),
+        )
+
+    def _guard(
+        self,
+        scores: ScoreKeeper,
+        bans: BanService,
+        exemptions: ExemptionList,
+        policies: GatewayPolicyStore,
+    ) -> AbuseInspector:
+        """The gateway's AbuseGuard, for score explanations and forgiving mistaken bans."""
+        return AbuseGuard(
+            scores=scores,
+            signals=SignalLog(self._redis, self._clock),
+            bans=bans,
+            exemptions=exemptions,
+            policies=policies,
+            store=self._redis,
+            clock=self._clock,
         )
 
     def build(self) -> FastAPI:

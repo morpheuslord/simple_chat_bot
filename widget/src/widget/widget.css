@@ -25,22 +25,30 @@ body {
 /*
  * Every colour below is set by Palette.ts and every size by Look.ts; these
  * are the defaults, which are also what a bot with no look options gets.
+ * They follow the Margin design: ultramarine accent, ink on white, a sunken
+ * grey for the bot's replies, hairline borders and quiet shadows.
  */
 .scb-root {
-  --scb-accent: #2563eb;
+  --scb-accent: #3341d6;
   --scb-on-accent: #fff;
   --scb-bg: #fff;
-  --scb-text: #111827;
-  --scb-muted: #5b6170;
-  --scb-line: #e1e2e5;
-  --scb-bot: #f1f2f3;
-  --scb-shadow: 16 24 40;
+  --scb-text: #1c2030;
+  --scb-muted: #5d6377;
+  --scb-line: #e2e4ec;
+  --scb-bot: #f3f4f8;
+  --scb-user: #1c2030;
+  --scb-user-text: #fff;
+  --scb-focus: #3341d6;
+  /* The Margin mark's footnote dot in the header and on the launcher. */
+  --scb-head-mark: #3341d6;
+  --scb-launcher-dot: #ffe27a;
+  --scb-shadow: 28 32 48;
   --scb-ease: cubic-bezier(0.16, 1, 0.3, 1);
   --scb-font: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", Roboto,
     "Helvetica Neue", Arial, sans-serif;
   --scb-font-size: 15px;
-  --scb-panel-radius: 20px;
-  --scb-bubble-radius: 18px;
+  --scb-panel-radius: 16px;
+  --scb-bubble-radius: 16px;
   --scb-launcher-size: 56px;
   /* Where the launcher sits inside the frame, and the shadow room around it. */
   --scb-edge-x: 12px;
@@ -54,9 +62,9 @@ body {
   --scb-head-pad: 14px 10px 14px 16px;
   --scb-log-pad: 16px 14px 10px;
   --scb-composer-pad: 8px 12px 12px;
-  --scb-panel-shadow: 0 2px 6px -2px rgb(var(--scb-shadow) / 0.12), 0 12px 24px -12px rgb(var(--scb-shadow) / 0.36);
-  --scb-launcher-shadow: 0 1px 2px rgb(var(--scb-shadow) / 0.16), 0 6px 14px -4px rgb(var(--scb-shadow) / 0.34);
-  --scb-launcher-lift: 0 2px 4px rgb(var(--scb-shadow) / 0.16), 0 8px 14px -4px rgb(var(--scb-shadow) / 0.4);
+  --scb-panel-shadow: 0 1px 2px rgb(var(--scb-shadow) / 0.06), 0 12px 28px -14px rgb(var(--scb-shadow) / 0.28);
+  --scb-launcher-shadow: 0 1px 2px rgb(var(--scb-shadow) / 0.12), 0 6px 14px -6px rgb(var(--scb-shadow) / 0.3);
+  --scb-launcher-lift: 0 2px 4px rgb(var(--scb-shadow) / 0.14), 0 8px 16px -6px rgb(var(--scb-shadow) / 0.34);
   position: fixed;
   inset: 0;
   color: var(--scb-text);
@@ -114,8 +122,20 @@ body {
   fill: currentColor;
 }
 
-.scb-i-cut {
-  fill: var(--scb-accent);
+/*
+ * The Margin solid mark (Brand.ts). Each place that shows it sets the ink of
+ * the bubble, the colour of the footnote dot and the ring around the dot,
+ * which takes the background colour so the dot always stands apart.
+ */
+.scb-mark-bubble {
+  fill: var(--scb-mark-ink, currentColor);
+}
+
+.scb-mark-dot {
+  fill: var(--scb-mark-dot, var(--scb-accent));
+  stroke: var(--scb-mark-gap, transparent);
+  stroke-width: 5;
+  paint-order: stroke;
 }
 
 .scb-i-stroke {
@@ -206,6 +226,12 @@ body {
   transition:
     opacity 0.18s ease,
     transform 0.28s var(--scb-ease);
+}
+
+.scb-launcher {
+  --scb-mark-ink: var(--scb-on-accent);
+  --scb-mark-dot: var(--scb-launcher-dot);
+  --scb-mark-gap: var(--scb-accent);
 }
 
 .scb-launcher svg.scb-launcher-open {
@@ -339,17 +365,35 @@ body {
   width: 28px;
   height: 28px;
   overflow: hidden;
-  border-radius: 9px;
+  border-radius: 8px;
   background: var(--scb-accent);
   color: var(--scb-on-accent);
-  font-size: 11.5px;
-  font-weight: 650;
-  letter-spacing: 0.01em;
-  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.14);
 }
 
-.scb-avatar::before {
-  content: attr(data-initials);
+/* Without a logo the avatar is the Margin mark itself, on the panel. */
+.scb-avatar-brand {
+  --scb-mark-ink: var(--scb-text);
+  --scb-mark-dot: var(--scb-focus);
+  --scb-mark-gap: var(--scb-bg);
+  background: none;
+  border-radius: 0;
+}
+
+.scb-avatar-mark {
+  width: 88%;
+  height: 88%;
+}
+
+/* In a tinted header the mark takes the header's ink and dot colours. */
+.scb-header > .scb-avatar-brand {
+  --scb-mark-ink: var(--scb-head-text);
+  --scb-mark-dot: var(--scb-head-mark);
+  --scb-mark-gap: var(--scb-tint);
+}
+
+.scb-root[data-header="minimal"] .scb-header > .scb-avatar-brand {
+  --scb-mark-dot: var(--scb-focus);
+  --scb-mark-gap: var(--scb-bg);
 }
 
 .scb-avatar img {
@@ -360,10 +404,9 @@ body {
 }
 
 .scb-avatar-lg {
-  width: 40px;
-  height: 40px;
-  border-radius: 12px;
-  font-size: 15px;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
 }
 
 .scb-heading {
@@ -374,9 +417,9 @@ body {
 .scb-title {
   margin: 0;
   font-size: calc(var(--scb-font-size) + 0.5px);
-  font-weight: 650;
+  font-weight: 640;
   line-height: 1.3;
-  letter-spacing: -0.01em;
+  letter-spacing: -0.02em;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -414,7 +457,7 @@ body {
   height: 40px;
   padding: 0;
   border: 0;
-  border-radius: 12px;
+  border-radius: 10px;
   background: transparent;
   color: inherit;
   cursor: pointer;
@@ -506,25 +549,25 @@ body {
   line-height: 1.5;
 }
 
-/* The corner nearest the speaker is tucked in, never rounder than the rest. */
+/* The corner nearest the speaker is tucked in to 4px, never rounder than the rest. */
 .scb-bot .scb-bubble {
   background: var(--scb-bot);
   color: var(--scb-bot-text);
-  border-bottom-left-radius: min(6px, var(--scb-bubble-radius));
+  border-bottom-left-radius: min(4px, var(--scb-bubble-radius));
 }
 
 .scb-bot + .scb-bot .scb-bubble {
-  border-top-left-radius: min(6px, var(--scb-bubble-radius));
+  border-top-left-radius: min(4px, var(--scb-bubble-radius));
 }
 
 .scb-user .scb-bubble {
   background: var(--scb-user);
   color: var(--scb-user-text);
-  border-bottom-right-radius: min(6px, var(--scb-bubble-radius));
+  border-bottom-right-radius: min(4px, var(--scb-bubble-radius));
 }
 
 .scb-user + .scb-user .scb-bubble {
-  border-top-right-radius: min(6px, var(--scb-bubble-radius));
+  border-top-right-radius: min(4px, var(--scb-bubble-radius));
 }
 
 /* Flat: the bot's replies read as plain text on the panel; only the
@@ -805,7 +848,7 @@ body {
   max-width: 100%;
   padding: 6px 12px;
   border: 1px solid var(--scb-line);
-  border-radius: var(--scb-bubble-radius);
+  border-radius: min(10px, var(--scb-bubble-radius));
   background: var(--scb-bg);
   color: var(--scb-link-surface);
   font: inherit;
@@ -912,7 +955,8 @@ body {
 .scb-warning {
   margin: 6px 14px 0;
   padding: 8px 12px;
-  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--scb-warn) 22%, var(--scb-warn-bg));
+  border-radius: 10px;
   background: var(--scb-warn-bg);
   color: var(--scb-warn);
   font-size: 13px;
@@ -943,7 +987,7 @@ body {
   gap: 6px;
   padding: 4px 4px 4px 16px;
   border: 1px solid var(--scb-line);
-  border-radius: calc(var(--scb-bubble-radius) + 6px);
+  border-radius: max(10px, calc(var(--scb-bubble-radius) - 4px));
   background: var(--scb-field);
   transition:
     border-color 0.15s ease,
@@ -1013,7 +1057,7 @@ body {
   height: 40px;
   padding: 0;
   border: 0;
-  border-radius: 50%;
+  border-radius: max(0px, calc(var(--scb-bubble-radius) - 7px));
   background: var(--scb-accent);
   color: var(--scb-on-accent);
   cursor: pointer;
@@ -1046,6 +1090,86 @@ body {
   text-align: center;
 }
 
+/* Notices: what went wrong and what happens next, inside the conversation. */
+
+.scb-notice {
+  align-self: stretch;
+  max-width: 100%;
+}
+
+.scb-notice .scb-bubble {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 4px 10px;
+  padding: 8px 12px;
+  border: 1px solid var(--scb-line);
+  border-radius: 10px;
+  background: var(--scb-bg);
+  color: var(--scb-muted);
+  font-size: 13px;
+  line-height: 1.4;
+  text-align: center;
+}
+
+.scb-notice[data-tone="warn"] .scb-bubble {
+  border-color: color-mix(in srgb, var(--scb-warn) 22%, var(--scb-warn-bg));
+  background: var(--scb-warn-bg);
+  color: var(--scb-warn);
+}
+
+.scb-notice-text {
+  min-width: 0;
+}
+
+/* The paused-chat notice: its reference code sits on a line of its own and
+   selects in one go, so it is easy to copy for the site owner. */
+.scb-paused .scb-notice-text,
+.scb-ref-line {
+  flex-basis: 100%;
+}
+
+.scb-ref {
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: color-mix(in srgb, currentColor 10%, transparent);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.95em;
+  letter-spacing: 0.02em;
+  user-select: all;
+  -webkit-user-select: all;
+}
+
+.scb-notice-action {
+  flex: none;
+  padding: 4px 10px;
+  border: 1px solid currentColor;
+  border-radius: 9px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.scb-notice-action:hover {
+  background: color-mix(in srgb, currentColor 8%, transparent);
+}
+
+/* A calm line under the typing dots when an answer takes a while. */
+.scb-slow {
+  align-self: flex-start;
+  margin: 6px 0 0 36px;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--scb-muted);
+}
+
+.scb-root[data-messages="flat"] .scb-slow {
+  margin-left: 0;
+}
+
 /* Focus */
 
 .scb-close:focus-visible,
@@ -1055,6 +1179,7 @@ body {
 .scb-teaser-close:focus-visible,
 .scb-thumb:focus-visible,
 .scb-lightbox-close:focus-visible,
+.scb-notice-action:focus-visible,
 .scb-bubble a:focus-visible {
   outline: 2px solid var(--scb-focus);
   outline-offset: 2px;

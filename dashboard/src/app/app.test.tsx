@@ -64,6 +64,14 @@ describe("App auth flow", () => {
     };
     renderWithApi(<App />, route, "/admins");
     expect(await screen.findByRole("button", { name: "Continue" })).toBeInTheDocument();
+    // The sign-in page explains why it is back instead of looking like a fresh visit.
+    expect(screen.getByText("Your session ended.")).toBeInTheDocument();
+  });
+
+  it("says nothing about an ended session on a first visit", async () => {
+    renderWithApi(<App />, (_m, p) => (p === "/auth/me" ? unauth : undefined));
+    expect(await screen.findByRole("button", { name: "Continue" })).toBeInTheDocument();
+    expect(screen.queryByText("Your session ended.")).not.toBeInTheDocument();
   });
 });
 
@@ -81,7 +89,7 @@ describe("Shell navigation", () => {
     const nav = await screen.findByRole("navigation", { name: "Main" });
     const groups = within(nav).getAllByRole("list");
     expect(groups.map((g) => g.getAttribute("aria-labelledby") && document.getElementById(g.getAttribute("aria-labelledby")!)?.textContent)).toEqual(["Operate", "Content", "Spend", "System"]);
-    expect(within(screen.getByRole("list", { name: "System" })).getAllByRole("link").map((a) => a.textContent)).toEqual(["Settings", "Users"]);
+    expect(within(screen.getByRole("list", { name: "System" })).getAllByRole("link").map((a) => a.textContent)).toEqual(["Settings", "Users", "Access and security"]);
     expect(within(nav).queryByRole("link", { name: "Admins" })).toBeNull();
     expect(screen.getByText("me@example.com")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Sign out" })).toBeInTheDocument();
@@ -134,7 +142,10 @@ describe("Providers page keeps credentials write-only", () => {
 
 describe("SettingsForm", () => {
   const settings = {
-    gateway_policy: { score_half_life_minutes: 60, warn_at: 10, throttle_at: 20, ban_at: 35, throttle_seconds: 30, ban_escalation_hours: [1, 24, 168], permanent_flag_after: 3, permanent_flag_window_days: 30 },
+    gateway_policy: {
+      score_half_life_minutes: 60, warn_at: 10, throttle_at: 20, ban_at: 35, throttle_seconds: 30, ban_escalation_hours: [1, 24, 168], permanent_flag_after: 3, permanent_flag_window_days: 30,
+      enforcement: "enforce" as const, soft_score_cap: 30, hard_points_for_ban: 10, medium_events_for_ban: 4, signal_window_s: 3600, trusted_after_replies: 5, trusted_point_factor: 0.5,
+    },
     answer_mode: "single_pass" as const,
     test_spend_cap_usd: "1.00",
     require_totp: false,

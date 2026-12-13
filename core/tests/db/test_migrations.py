@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 EXPECTED_TABLES = {
     "admins",
+    "admin_recovery_codes",
     "admin_sessions",
     "providers",
     "model_prices",
@@ -362,6 +363,60 @@ class TestKnowledgeGraphMigration:
                 count = await session.scalar(text(f"SELECT count(*) FROM {table}"))  # noqa: S608
                 assert count == 0, table
             await session.rollback()
+
+
+class TestGradedBansMigration:
+    """0008 adds `bans.signals`, `bans.false_positive` and `bans.lift_note`."""
+
+    NEW_COLUMNS = frozenset({"signals", "false_positive", "lift_note"})
+
+    async def test_upgrade_fills_defaults_and_downgrade_keeps_the_bans(
+        self, fresh_database: DatabaseProvisioner
+    ) -> None:
+        runner = MigrationRunner()
+        await runner.upgrade_head(fresh_database.url)
+        await runner.downgrade(fresh_database.url, "0007")
+        database = Database(fresh_database.url)
+
+        async def columns() -> set[str]:
+            async with database.session() as session:
+                query = text(
+                    "SELECT column_name FROM information_schema.columns WHERE table_name = 'bans'"
+                )
+                return set((await session.execute(query)).scalars())
+
+        try:
+            assert not self.NEW_COLUMNS & await columns()
+            async with database.session() as session:
+                await session.execute(
+                    text(
+                        "INSERT INTO bans (network, scope, kind, reason, starts_at, "
+                        "flagged_for_permanent) VALUES "
+                        "('198.51.100.1/32', 'install', 'temporary', 'x', now(), true)"
+                    )
+                )
+                await session.commit()
+            await runner.upgrade_head(fresh_database.url)
+            assert self.NEW_COLUMNS <= await columns()
+            async with database.session() as session:
+                row = (
+                    await session.execute(
+                        text(
+                            "SELECT signals, false_positive, lift_note, flagged_for_permanent "
+                            "FROM bans"
+                        )
+                    )
+                ).one()
+                assert tuple(row) == ([], False, None, True)
+                with pytest.raises(IntegrityError):
+                    await session.execute(text("UPDATE bans SET false_positive = NULL"))
+                await session.rollback()
+            await runner.downgrade(fresh_database.url, "0007")
+            assert not self.NEW_COLUMNS & await columns()
+            async with database.session() as session:
+                assert await session.scalar(text("SELECT count(*) FROM bans")) == 1
+        finally:
+            await database.dispose()
 
 
 class TestSchemaMatchesModels:

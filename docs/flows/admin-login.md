@@ -50,7 +50,7 @@ sequenceDiagram
 | Cookie | Flags | Purpose |
 |---|---|---|
 | `__Host-scb_pending` (plain `scb_pending` on LAN http) | HttpOnly, SameSite=Strict, 5 min | Between the password step and TOTP |
-| `__Host-scb_session` | HttpOnly, SameSite=Strict, 12 h absolute | The signed-in session |
+| `__Host-scb_session` | HttpOnly, SameSite=Strict, 12 h absolute, ends after 30 min idle | The signed-in session |
 | `__Host-scb_csrf` | SameSite=Strict, readable by JavaScript | CSRF token |
 
 On a secure transport all three are `Secure` with `Path=/`, and the `__Host-` prefix means the browser only accepts them from a secure origin with no `Domain`. A request counts as secure when it is `https` (or the proxy sends `X-Forwarded-Proto: https`), when Cloudflare Access is configured, or when the host is `localhost`, `127.0.0.1` or `[::1]`.
@@ -82,6 +82,8 @@ Every `POST`, `PUT`, `PATCH` and `DELETE` (except `POST /auth/login`) must send 
 - Five wrong TOTP codes burn the pending login.
 - A TOTP code is accepted once. A replay returns `401 invalid_code`.
 - Changing a password ends the admin's other sessions.
+- A session ends after 30 minutes without a request, and 12 hours after sign-in at the latest. Users can list their sessions and sign out other devices under **Access and security**.
+- The two-factor step also takes a recovery code. Each one works once. See [Recovery codes](../dashboard/security.md#recovery-codes).
 - Skipping two-factor only works from a pending login, and the server checks again at that moment whether it is allowed: an enrolled account, a user with **Require two-factor sign-in**, or the install-wide switch all answer `403 totp_required`. What the login step said is never trusted.
 - Turning on the requirement for a user who has not enrolled signs them out; turning on **Require two-factor for every user** signs out everyone who has not enrolled (and is refused while the person flipping it has no two-factor themselves).
 
@@ -102,7 +104,7 @@ stateDiagram-v2
 ```
 
 Enrolling or turning two-factor off signs out the user's other sessions. All of it is audited: `admin.auth.totp_skipped`, `totp_skip_refused`, `totp_enrolled`, `totp_disabled`, `totp_disable_refused`, plus `totp_failed` and `totp_locked`.
-- With Cloudflare Access configured, the admin API also verifies `Cf-Access-Jwt-Assertion` before any of this. See [Cloudflare setup](../getting-started/cloudflare.md#optional-dashboard-behind-cloudflare-access).
+- With Cloudflare Access configured, the admin API also verifies `Cf-Access-Jwt-Assertion` before any of this. See [Remote console](../getting-started/remote-console.md).
 
 ## First admin
 

@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from datetime import datetime
 from enum import StrEnum
+
+from pydantic import BaseModel, ConfigDict
 
 from scb_core.bots import ScoreWeights
 
@@ -21,6 +24,48 @@ class ScoringEvent(StrEnum):
     ABUSIVE = "abusive"
     INJECTION = "injection"
     TAMPERING = "tampering"
+
+
+class SignalStrength(StrEnum):
+    """How much an event says about intent.
+
+    - ``soft``: an opinion about the content (off topic, sensitive, not in the
+      knowledge, sending too fast). Curious or analytical visitors trip these
+      all the time, so on their own they can slow a visitor down but never ban.
+    - ``medium``: content that looks hostile (abusive, prompt injection). A
+      researcher can trigger these by accident, so they ban only when repeated.
+    - ``hard``: technical tampering with the protocol (forged tokens or
+      headers, failed human checks). A normal browser never does this.
+    """
+
+    SOFT = "soft"
+    MEDIUM = "medium"
+    HARD = "hard"
+
+
+STRENGTH: dict[ScoringEvent, SignalStrength] = {
+    ScoringEvent.OFF_TOPIC: SignalStrength.SOFT,
+    ScoringEvent.SENSITIVE: SignalStrength.SOFT,
+    ScoringEvent.NOT_IN_KNOWLEDGE: SignalStrength.SOFT,
+    ScoringEvent.RATE_LIMITED: SignalStrength.SOFT,
+    ScoringEvent.ABUSIVE: SignalStrength.MEDIUM,
+    ScoringEvent.INJECTION: SignalStrength.MEDIUM,
+    ScoringEvent.FAILED_VERIFICATION: SignalStrength.HARD,
+    ScoringEvent.HEADER_MISMATCH: SignalStrength.HARD,
+    ScoringEvent.PROTOCOL_VIOLATION: SignalStrength.HARD,
+    ScoringEvent.TAMPERING: SignalStrength.HARD,
+}
+
+
+class BanSignal(BaseModel):
+    """One scored event kept as evidence: what happened, how strong, how many points."""
+
+    model_config = ConfigDict(frozen=True)
+
+    event: ScoringEvent
+    strength: SignalStrength
+    points: float
+    at: datetime
 
 
 class EventWeights:

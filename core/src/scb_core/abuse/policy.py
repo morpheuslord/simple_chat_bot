@@ -27,6 +27,13 @@ class ScoreState(StrEnum):
     BAN = "ban"
 
 
+class EnforcementMode(StrEnum):
+    """``enforce`` bans; ``monitor`` records who would have been banned and bans no one."""
+
+    ENFORCE = "enforce"
+    MONITOR = "monitor"
+
+
 class GatewayPolicy(BaseModel):
     """Every tunable number the public gateway uses (spec sections 7 and 9).
 
@@ -42,6 +49,15 @@ class GatewayPolicy(BaseModel):
     throttle_threshold: int = Field(default=20, ge=1)
     ban_threshold: int = Field(default=35, ge=1)
     score_half_life_s: int = Field(default=3600, ge=60)
+
+    # Graded bans (1.0.0): soft signals alone never ban; see events.SignalStrength.
+    enforcement: EnforcementMode = EnforcementMode.ENFORCE
+    soft_score_cap: int = Field(default=30, ge=1)
+    hard_points_for_ban: int = Field(default=10, ge=1)
+    medium_events_for_ban: int = Field(default=4, ge=1)
+    signal_window_s: int = Field(default=3600, ge=60)
+    trusted_after_replies: int = Field(default=5, ge=1)
+    trusted_point_factor: float = Field(default=0.5, ge=0, le=1)
 
     ban_durations_s: tuple[int, ...] = Field(default=(3600, 86400, 604800), min_length=1)
     permanent_flag_bans: int = Field(default=3, ge=1)
@@ -62,10 +78,37 @@ class GatewayPolicy(BaseModel):
     max_body_bytes: int = Field(default=2048, ge=64, le=65536)
     turnstile_timeout_s: float = Field(default=5.0, gt=0, le=30)
 
+    @model_validator(mode="before")
+    @classmethod
+    def _fit_soft_cap(cls, data: object) -> object:
+        """Fit a missing soft cap between the throttle and ban thresholds.
+
+        A policy stored before graded bans has no ``soft_score_cap``. With
+        thresholds tuned away from the defaults (say throttle 40, ban 60) the
+        default cap of 30 would sit below the throttle threshold, the whole
+        stored policy would be refused and the gateway would quietly fall back
+        to the default thresholds. So a missing cap is placed where it belongs.
+        """
+        if not isinstance(data, dict) or "soft_score_cap" in data:
+            return data
+        default_cap = cls.model_fields["soft_score_cap"].default
+        throttle = data.get("throttle_threshold", cls.model_fields["throttle_threshold"].default)
+        ban = data.get("ban_threshold", cls.model_fields["ban_threshold"].default)
+        if not all(type(value) is int for value in (default_cap, throttle, ban)):
+            return data  # left for field validation to refuse
+        return {**data, "soft_score_cap": max(throttle, min(default_cap, ban - 1))}
+
     @model_validator(mode="after")
     def _check_order(self) -> Self:
         if not self.warn_threshold <= self.throttle_threshold <= self.ban_threshold:
             raise ValueError("thresholds must satisfy warn <= throttle <= ban")
+        if self.soft_score_cap < self.throttle_threshold:
+            raise ValueError("the soft score cap cannot be below the throttle threshold")
+        # Soft signals must never lift a score into the ban range on their own. Only
+        # with no throttle band at all (throttle == ban) may the cap sit on the ban line.
+        at_ban_line = self.soft_score_cap == self.throttle_threshold == self.ban_threshold
+        if self.soft_score_cap >= self.ban_threshold and not at_ban_line:
+            raise ValueError("the soft score cap must be below the ban threshold")
         if self.session_idle_ttl_s > self.session_absolute_ttl_s:
             raise ValueError("idle session TTL cannot exceed the absolute TTL")
         if any(seconds <= 0 for seconds in self.ban_durations_s):

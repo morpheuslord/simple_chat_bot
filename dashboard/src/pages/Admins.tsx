@@ -7,6 +7,7 @@ import { AccessMatrix, ReadOnlyNote } from "../components/access";
 import { Badge, Banner, Card, ConfirmButton, Drawer, Empty, ErrorNote, Field, FormSection, Loading, Modal, PageHead, Segmented, TextField, Toggle } from "../components/ui";
 import { Access, UserForm, UserRules, type UserDraft } from "../lib/access";
 import { Format } from "../lib/format";
+import "../styles/pages.css";
 
 type Open = { kind: "create" } | { kind: "edit"; id: string } | null;
 
@@ -47,14 +48,18 @@ export function AdminsPage() {
       {done && <Banner tone="ok">{done}</Banner>}
       <AccessRules />
       <ErrorNote error={q.error} />
-      {q.isPending && <Loading />}
-      {q.data && users.length === 0 && <Empty>No users to show.</Empty>}
+      {q.isPending && <Loading label="Loading users" />}
+      {q.data && users.length === 0 && (
+        <Empty action={rules.canManage ? <button type="button" className="small primary" onClick={() => { setDone(null); setOpen({ kind: "create" }); }}>Add user</button> : undefined}>
+          No users to show. Add someone to share the work, and give them only the access they need.
+        </Empty>
+      )}
       {users.length > 0 && (
         <Card>
           <div className="table-wrap">
-            <table>
+            <table className="stack-table">
               <thead>
-                <tr><th>Email</th><th>Role</th><th>Status</th><th>Two-factor</th><th>Created</th><th /></tr>
+                <tr><th>Email</th><th>Role</th><th>Status</th><th>Two-factor</th><th>Added</th><th><span className="sr-only">Actions</span></th></tr>
               </thead>
               <tbody>
                 {users.map((u) => {
@@ -62,17 +67,17 @@ export function AdminsPage() {
                   const locked = rules.lockReason(u) !== null;
                   return (
                     <tr key={u.id}>
-                      <td className="cell-text" title={u.email}>
-                        {u.email} {rules.isSelf(u) && <Badge tone="info">you</Badge>}
+                      <td className="cell-text" title={u.email} data-label="Email">
+                        {u.email} {rules.isSelf(u) && <Badge tone="info">You</Badge>}
                       </td>
-                      <td><Badge tone={role === "owner" ? "info" : ""}>{Access.roleInfo[role].label}</Badge></td>
-                      <td>{u.is_active ? <Badge tone="ok">active</Badge> : <Badge>switched off</Badge>}</td>
-                      <td>
-                        {u.totp_enrolled ? <Badge tone="ok">set up</Badge> : <Badge tone={u.totp_enforced ? "bad" : "warn"}>not yet</Badge>}{" "}
+                      <td data-label="Role"><Badge tone={role === "owner" ? "info" : ""}>{Access.roleInfo[role].label}</Badge></td>
+                      <td data-label="Status">{u.is_active ? <Badge tone="ok">Can sign in</Badge> : <Badge>Switched off</Badge>}</td>
+                      <td data-label="Two-factor">
+                        {u.totp_enrolled ? <Badge tone="ok">Set up</Badge> : <Badge tone={u.totp_enforced ? "bad" : "warn"}>Not set up</Badge>}{" "}
                         {u.totp_enforced ? <Badge tone="info">required</Badge> : <Badge>optional</Badge>}
                       </td>
-                      <td>{Format.dateTime(u.created_at)}</td>
-                      <td>
+                      <td data-label="Added">{Format.dateTime(u.created_at)}</td>
+                      <td className="cell-action">
                         <button type="button" className="small" aria-label={`${locked ? "View" : "Edit"} ${u.email}`} onClick={() => { setDone(null); setOpen({ kind: "edit", id: u.id }); }}>
                           {locked ? "View" : "Edit"}
                         </button>
@@ -191,7 +196,7 @@ function UserDrawer({ user, rules, onClose, onSaved, onDelete }: { user?: Admin;
           <dl className="kv compact">
             <dt>Email</dt><dd className="cell-text">{user.email}</dd>
             <dt>Two-factor</dt><dd>{user.totp_enrolled ? "Set up" : "Not set up yet"}{user.totp_enforced ? " (required)" : " (optional)"}</dd>
-            <dt>Created</dt><dd>{Format.dateTime(user.created_at)}</dd>
+            <dt>Added</dt><dd>{Format.dateTime(user.created_at)}</dd>
           </dl>
         ) : (
           <>

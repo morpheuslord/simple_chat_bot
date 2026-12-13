@@ -34,11 +34,16 @@ AREA_FREE = {
     ("POST", "/api/v1/auth/totp/enrol"),
     ("POST", "/api/v1/auth/totp/enrol/confirm"),
     ("POST", "/api/v1/auth/totp/disable"),
+    ("GET", "/api/v1/auth/sessions"),
+    ("DELETE", "/api/v1/auth/sessions/{session_id}"),
+    ("POST", "/api/v1/auth/sessions/revoke-others"),
+    ("POST", "/api/v1/auth/totp/recovery-codes"),
 }
 # POSTs that only read or calculate, so `view` is enough.
 READ_ONLY_POSTS = {
     ("POST", "/api/v1/cost/calculator"),
     ("POST", "/api/v1/bots/{bot_id}/retrieval-preview"),
+    ("POST", "/api/v1/system/remote-access/check"),
 }
 # First match wins, so the more specific paths come first.
 EXPECTED_AREAS = [
@@ -52,6 +57,7 @@ EXPECTED_AREAS = [
     (r"^/(providers|prices)(/|$)", "providers"),
     (r"^/cost(/|$)", "cost"),
     (r"^/settings(/|$)", "settings"),
+    (r"^/system/remote-access(/|$)", "settings"),
     (r"^/admins(/|$)", "users"),
 ]
 

@@ -35,10 +35,10 @@ describe("Users page: list", () => {
     const row = (email: string) => screen.getByText(email).closest("tr")!;
     await screen.findByText("editor@example.com");
     expect(screen.getByRole("heading", { name: "Users" })).toBeInTheDocument();
-    expect(within(row("me@example.com")).getByText("you")).toBeInTheDocument();
+    expect(within(row("me@example.com")).getByText("You")).toBeInTheDocument();
     expect(within(row("me@example.com")).getByText("Owner")).toBeInTheDocument();
-    expect(within(row("editor@example.com")).getByText("not yet")).toBeInTheDocument();
-    expect(within(row("viewer@example.com")).getByText("switched off")).toBeInTheDocument();
+    expect(within(row("editor@example.com")).getByText("Not set up")).toBeInTheDocument();
+    expect(within(row("viewer@example.com")).getByText("Switched off")).toBeInTheDocument();
     expect(within(row("cu@example.com")).getByText("Custom")).toBeInTheDocument();
   });
 
@@ -63,7 +63,7 @@ describe("Users page: list", () => {
     expect(await screen.findByText("Something broke.")).toBeInTheDocument();
     unmount();
     renderWithApi(<AdminsPage />, backend(me, []));
-    expect(await screen.findByText("No users to show.")).toBeInTheDocument();
+    expect(await screen.findByText(/No users to show\./)).toBeInTheDocument();
   });
 
   it("is read-only for users:view", async () => {
