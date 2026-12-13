@@ -35,7 +35,7 @@ describe("WidgetBridge", () => {
     });
     const look = WidgetBridge.widgetLook(c, view());
     expect(look.bubble_position).toBe("left");
-    expect(look.colors).toEqual({ accent: "#2563EB", background: "#FFFFFF", text: "#111827", bot_bubble: "#EEEEEE" });
+    expect(look.colors).toEqual({ accent: "#3341D6", background: "#FFFFFF", text: "#111827", bot_bubble: "#EEEEEE" });
     expect(look.logo_url).toBe("/api/v1/media/logo-1");
     expect(look.bubble_icon_url).toBe("/api/v1/media/icon-1");
     expect(look).not.toHaveProperty("greeting");
@@ -65,7 +65,7 @@ describe("WidgetBridge", () => {
     // Margin: in light the visitor bubble falls back to the ink (text) colour; the other two are tints of the surface.
     expect(light.user_bubble.toLowerCase()).toBe("#111827");
     // In dark the ink is light, so the accent carries the visitor's bubble.
-    expect(WidgetBridge.derivedColors(look, "dark").user_bubble.toLowerCase()).toBe("#2563eb");
+    expect(WidgetBridge.derivedColors(look, "dark").user_bubble.toLowerCase()).toBe("#3341d6");
     expect(light.bot_bubble).toMatch(/^#[0-9a-f]{6}$/i);
     expect(light.header_background).toMatch(/^#[0-9a-f]{6}$/i);
     expect(WidgetBridge.derivedColors(look, "dark").bot_bubble).not.toBe(light.bot_bubble);

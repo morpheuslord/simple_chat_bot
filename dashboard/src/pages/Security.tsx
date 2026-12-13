@@ -561,16 +561,23 @@ function TwoFactorSection() {
   const [asking, setAsking] = useState(false);
   const [code, setCode] = useState("");
   const [codes, setCodes] = useState<string[] | null>(null);
+  // Whether the new set replaced codes that were still usable, so the notice does not mention old codes that never existed.
+  const [replacedOld, setReplacedOld] = useState(false);
   const codeOk = /^\d{6}$/.test(code);
   const make = useMutation({
     mutationFn: () => api.makeRecoveryCodes(code),
     onSuccess: (r) => {
+      setReplacedOld(recoveryCodesLeft > 0);
       setCodes(r.codes);
       setAsking(false);
       setCode("");
       void refresh();
     },
-    onError: () => setCode(""),
+    onError: (e) => {
+      setCode("");
+      // Sent with skipAuthRedirect: a wrong code is a 401 that keeps the session, any other 401 means it ended.
+      if (e instanceof ApiError && e.status === 401 && e.code !== "invalid_code") void refresh();
+    },
   });
   if (!admin) return null;
   const enrolled = admin.totp_enrolled;
@@ -651,7 +658,7 @@ function TwoFactorSection() {
       {codes && (
         <div className="stack recovery">
           <Banner tone="warn">
-            <strong>Save these codes now. They are shown only once.</strong> Your old recovery codes no longer work. Each new code works once.
+            <strong>Save these codes now. They are shown only once.</strong> {replacedOld && "Your old recovery codes no longer work. "}Each new code works once.
           </Banner>
           <ol className="recovery-codes" aria-label="Your new recovery codes">
             {codes.map((c) => (

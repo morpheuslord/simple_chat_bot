@@ -283,7 +283,7 @@ function ReviewTable() {
                 {list.items.map((b) => (
                   <BanRow key={b.id} ban={b}>
                     {editable && <div className="row-actions">
-                      <ConfirmButton label="Make permanent" confirmLabel="Confirm permanent" disabled={confirm.isPending} onConfirm={() => confirm.mutate(b.id)} />
+                      <ConfirmButton label="Make permanent" confirmLabel="Confirm permanent" className="small" disabled={confirm.isPending} onConfirm={() => confirm.mutate(b.id)} />
                       <button type="button" className="small" disabled={dismiss.isPending} onClick={() => dismiss.mutate(b.id)}>Dismiss flag</button>
                       <button type="button" className="small" disabled={liftMistake.isPending} onClick={() => setMistakeFor(b)}>Lift — it was a mistake</button>
                     </div>}
@@ -360,12 +360,13 @@ function ScoreLookup() {
   const [hash, setHash] = useState("");
   const [submitted, setSubmitted] = useState("");
   const q = useQuery({ queryKey: ["score", submitted], queryFn: () => api.score(submitted), enabled: submitted !== "" });
+  const hashOk = /^[0-9a-zA-Z_-]{4,128}$/.test(hash.trim());
   return (
     <>
       <p className="tab-intro">See how an address earned its score. Copy its IP hash from a request in the Requests log.</p>
-      <form className="row form-row" onSubmit={(e) => { e.preventDefault(); setSubmitted(hash.trim()); }}>
+      <form className="row form-row" onSubmit={(e) => { e.preventDefault(); if (hashOk) setSubmitted(hash.trim()); }}>
         <TextField label="IP hash" className="mono" value={hash} onChange={setHash} maxLength={128} />
-        <button className="primary" type="submit" disabled={!/^[0-9a-zA-Z_-]{4,128}$/.test(hash.trim())}>Look up</button>
+        <button className="primary" type="submit" disabled={!hashOk}>Look up</button>
       </form>
       <ErrorNote error={q.error} />
       {q.isFetching && <Loading label="Looking up the score" />}
