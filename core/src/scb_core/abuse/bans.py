@@ -223,19 +223,25 @@ class BanService:
         """End a ban now and return its ``ip_hash`` (None for manual bans).
 
         ``mistake`` marks a false positive: the ban no longer counts towards
-        escalation or the permanent flag and its own permanent flag is cleared.
-        ``note`` (cut to 500 characters) is kept with the lift.
+        escalation or the permanent flag and its own permanent flag is cleared,
+        as is the flag of any later ban of the network that only reached the
+        count because of it. A ban already lifted keeps its first lift time,
+        so an admin can still mark it a mistake later. ``note`` (cut to 500
+        characters) is kept with the lift.
         """
         async with self._database.session() as session:
             row = await session.get(Ban, ban_id, with_for_update=True)
             if row is None:
                 raise BanNotFound(str(ban_id))
-            row.lifted_at = self._clock.now()
+            if row.lifted_at is None:
+                row.lifted_at = self._clock.now()
             if note:
                 row.lift_note = note[:LIFT_NOTE_MAX]
             if mistake:
                 row.false_positive = True
                 row.flagged_for_permanent = False
+                await session.flush()
+                await self._recount_flags(session, row)
             ip_hash = row.ip_hash
             await session.commit()
         await self.rebuild_mirror()
@@ -273,6 +279,40 @@ class BanService:
                 pipe.hset(self._key(), mapping={str(b.id): b.model_dump_json() for b in bans})
             pipe.incr(self._version_key())
             await pipe.execute()
+
+    async def _recount_flags(self, session: AsyncSession, mistaken: Ban) -> None:
+        """Clear permanent flags that counted a ban now known to be a mistake.
+
+        A temporary ban is flagged when it and the network's other temporary
+        bans in the window before it reach ``permanent_flag_bans``. Each later
+        flagged ban of the network is counted again without the false positives.
+        """
+        if mistaken.kind is not BanKind.TEMPORARY:
+            return
+        policy = await self._policies.current()
+        window = timedelta(days=policy.permanent_flag_window_days)
+        flagged = await session.scalars(
+            select(Ban).where(
+                Ban.network == mistaken.network,
+                Ban.flagged_for_permanent.is_(True),
+                Ban.starts_at >= mistaken.starts_at,
+                Ban.starts_at <= mistaken.starts_at + window,
+            )
+        )
+        for ban in list(flagged):
+            counted = await session.scalar(
+                select(func.count())
+                .select_from(Ban)
+                .where(
+                    Ban.network == ban.network,
+                    Ban.kind == BanKind.TEMPORARY,
+                    Ban.false_positive.is_(False),
+                    Ban.starts_at >= ban.starts_at - window,
+                    Ban.starts_at <= ban.starts_at,
+                )
+            )
+            if int(counted or 0) < policy.permanent_flag_bans:
+                ban.flagged_for_permanent = False
 
     async def _save(self, session: AsyncSession, row: Ban) -> ActiveBan:
         """Commit a new ban in the caller's transaction, then mirror it to Redis."""

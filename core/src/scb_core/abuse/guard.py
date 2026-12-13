@@ -117,10 +117,11 @@ class AbuseGuard:
     points can raise the score only up to ``soft_score_cap``, so they can warn
     and throttle but never ban. Crossing the throttle threshold stamps a
     per-network ``reverify_after`` time so every session created before it
-    must verify again. Crossing the ban threshold bans (scoped to the bot)
-    only with hard evidence: enough hard points or enough medium events in
-    the signal window; otherwise the visitor is held at THROTTLED. In monitor
-    mode a due ban is logged and reported as ``would_ban`` instead.
+    must verify again. A hard or medium event in the ban range bans (scoped
+    to the bot; a soft event never does) only with hard evidence: enough
+    hard points or enough medium events in the signal window; otherwise the
+    visitor is held at THROTTLED. In monitor mode a due ban is logged and
+    reported as ``would_ban`` instead.
     """
 
     def __init__(
@@ -199,7 +200,11 @@ class AbuseGuard:
         state = policy.state_for(score)
         ban: ActiveBan | None = None
         held_back = would_ban = False
-        if state is ScoreState.BAN:
+        if state is ScoreState.BAN and strength is SignalStrength.SOFT:
+            # The score was already in the ban range (or the cap sits on the ban
+            # line): a soft event is never what bans, and never the ban's reason.
+            state, held_back = ScoreState.THROTTLED, True
+        elif state is ScoreState.BAN:
             recent = await self._signals.recent(ip_hash, policy.signal_window_s)
             if not _Evidence.of(recent).enough(policy):
                 state, held_back = ScoreState.THROTTLED, True
