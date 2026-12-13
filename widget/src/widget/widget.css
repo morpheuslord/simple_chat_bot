@@ -1123,6 +1123,24 @@ body {
   min-width: 0;
 }
 
+/* The paused-chat notice: its reference code sits on a line of its own and
+   selects in one go, so it is easy to copy for the site owner. */
+.scb-paused .scb-notice-text,
+.scb-ref-line {
+  flex-basis: 100%;
+}
+
+.scb-ref {
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: color-mix(in srgb, currentColor 10%, transparent);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.95em;
+  letter-spacing: 0.02em;
+  user-select: all;
+  -webkit-user-select: all;
+}
+
 .scb-notice-action {
   flex: none;
   padding: 4px 10px;

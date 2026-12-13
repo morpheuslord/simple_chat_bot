@@ -8,6 +8,8 @@ import {
 } from "./types";
 
 const ERROR_CODES: readonly ErrorCode[] = ["reverify", "slow_down", "blocked", "unavailable", "bad_request"];
+// A ban reference is a short code like "B-1A2B3C4D"; anything else is dropped.
+const REFERENCE = /^[A-Za-z0-9][A-Za-z0-9-]{0,39}$/;
 
 // Talks to the public HTTP API. Always throws ApiError, never raw fetch errors.
 export class ChatApi {
@@ -119,8 +121,26 @@ export class ChatApi {
     return Math.max(0, Math.ceil((at - this.now()) / 1000));
   }
 
+  // The body's retry_after_s when it is a usable number of seconds, else the
+  // Retry-After header. A null in the body means the wait has no set end.
+  private waitFrom(response: Response, body: Record<string, unknown> | null): number | null {
+    const raw = body?.retry_after_s;
+    if (typeof raw === "number" && Number.isFinite(raw) && raw >= 0 && raw <= Number.MAX_SAFE_INTEGER) {
+      return Math.ceil(raw);
+    }
+    return this.retryAfter(response.headers.get("Retry-After"));
+  }
+
+  private static reference(value: unknown): string | null {
+    if (typeof value !== "string") return null;
+    const ref = value.trim();
+    return REFERENCE.test(ref) ? ref : null;
+  }
+
   private toError(response: Response, data: unknown): ApiError {
-    const raw = (data as { error?: unknown } | null)?.error;
+    const body = typeof data === "object" && data !== null && !Array.isArray(data) ? (data as Record<string, unknown>) : null;
+    // "banned" is the server's reason for a "blocked" answer; read it as one.
+    const raw = body?.error === "banned" ? "blocked" : body?.error;
     let code: ErrorCode = ERROR_CODES.find((c) => c === raw) ?? "unavailable";
     if (typeof raw !== "string" || !ERROR_CODES.includes(raw as ErrorCode)) {
       if (response.status === 401) code = "reverify";
@@ -128,6 +148,7 @@ export class ChatApi {
       else if (response.status === 403) code = "blocked";
       else if (response.status === 400) code = "bad_request";
     }
-    return new ApiError(code, response.status, this.retryAfter(response.headers.get("Retry-After")));
+    const reference = code === "blocked" ? ChatApi.reference(body?.reference) : null;
+    return new ApiError(code, response.status, this.waitFrom(response, body), null, reference);
   }
 }
