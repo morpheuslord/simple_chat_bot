@@ -14,7 +14,7 @@ COPY widget/src/widget/ ../widget/src/widget/
 RUN npm run build
 
 # nginx stable line; the version is pinned so a rebuild never changes it silently.
-FROM nginxinc/nginx-unprivileged:1.30.6-alpine3.24 AS runtime
+FROM nginxinc/nginx-unprivileged:1.31.7-alpine3.24 AS runtime
 COPY dashboard/nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /build/dashboard/dist /usr/share/nginx/html
 # 8080 is the local listener; 8088 is reached only by the console tunnel.
