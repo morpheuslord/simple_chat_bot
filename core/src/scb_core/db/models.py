@@ -612,6 +612,13 @@ class Ban(UuidKey, Base):
     evidence_request_ids: Mapped[list[int]] = mapped_column(
         ARRAY(BigInteger), server_default=text("'{}'"), default=list
     )
+    # The scored events behind an automatic ban (BanSignal.model_dump(mode="json")).
+    signals: Mapped[list[Any]] = Columns.json_array()
+    # Lifted as a mistake: no longer counts towards escalation or the permanent flag.
+    false_positive: Mapped[bool] = mapped_column(
+        Boolean, server_default=text("false"), default=False
+    )
+    lift_note: Mapped[str | None] = mapped_column(Text)
     lifted_at: Mapped[datetime | None]
 
 
