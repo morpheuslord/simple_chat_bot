@@ -1,93 +1,77 @@
 # Network layout
 
-The compose stack defines four networks. They exist to make one statement true: **the tunnel can reach the public API and nothing else.**
+The compose file is the simple default stack: every service joins the one
+default network that Docker Compose creates for the project (`scb_default` for
+plain `docker compose`). Services find each other by service name, such as
+`postgres`, `redis`, `api-admin` or `dashboard`. Only the two tunnels carry
+traffic from the internet, and only the hostnames you add in Cloudflare are
+reachable through them.
 
 ```mermaid
 flowchart TB
     NET(("Internet"))
-    subgraph edge["edge network"]
-        CFD["cloudflared"]
-        PUB1["api-public"]
+    subgraph default["default compose network"]
+        CFD["cloudflared<br/>chat tunnel"]
+        CON["console-tunnel<br/>optional"]
+        PUB["api-public :8080"]
+        ADM["api-admin :8081"]
+        DSH["dashboard :8080 local<br/>:8088 console"]
+        WRK["worker"]
+        PG[("postgres :5432")]
+        RD[("redis :6379")]
     end
-    subgraph frontend["frontend network"]
-        DSH["dashboard"]
-        ADM1["api-admin"]
-    end
-    subgraph backend["backend network (internal, no internet)"]
-        PG[("postgres")]
-        RD[("redis")]
-        PUB2["api-public"]
-        ADM2["api-admin"]
-        WRK1["worker"]
-    end
-    subgraph egress["egress network (outbound internet)"]
-        PUB3["api-public"]
-        ADM3["api-admin"]
-        WRK2["worker"]
-    end
-    NET --> CFD
-    CFD --> PUB1
-    DSH --> ADM1
+    NET -->|"chat.example.com"| CFD --> PUB
+    NET -->|"console.example.com"| CON -->|":8088"| DSH
     LAN["Host or LAN"] -->|"DASHBOARD_BIND:DASHBOARD_PORT"| DSH
-    PUB2 --> PG & RD
-    ADM2 --> PG & RD
-    WRK1 --> PG & RD
-    PUB3 --> NET
-    ADM3 --> NET
-    WRK2 --> NET
+    HOST["Host"] -->|"PUBLIC_API_PORT"| PUB
+    DSH --> ADM
+    PUB & ADM & WRK --> PG & RD
+    PUB & ADM & WRK -->|"outbound HTTPS"| NET
 ```
-
-Note that `api-public`, `api-admin` and `worker` each appear on several networks. The diagram draws each membership separately.
-
-## Membership table
-
-| Service | edge | frontend | backend | egress |
-|---|:---:|:---:|:---:|:---:|
-| `cloudflared` | yes | | | |
-| `api-public` | yes | | yes | yes |
-| `api-admin` | | yes | yes | yes |
-| `dashboard` | | yes | | |
-| `worker` | | | yes | yes |
-| `postgres` | | | yes | |
-| `redis` | | | yes | |
-
-## What each network is for
-
-| Network | Purpose | Notes |
-|---|---|---|
-| `edge` | `cloudflared` reaches `api-public` | Only these two are on it. The tunnel cannot see the dashboard, admin API, database or Redis |
-| `frontend` | `dashboard` reaches `api-admin` | The dashboard's host port lives here |
-| `backend` | App containers reach Postgres and Redis | Declared `internal: true`: no route to the internet |
-| `egress` | Outbound HTTPS | For LLM providers and Turnstile siteverify (`api-public`, `api-admin`), and for crawling (`worker`). The worker calls no model provider. |
-
-## Why this matters
-
-- **`CF-Connecting-IP` can be trusted.** The visitor IP is read only from that header, and only because `api-public` is reachable solely through `cloudflared`. Nothing else on any network can call it. The port is not published to the host.
-- **A compromised public API cannot reach the dashboard.** They share no network.
-- **Postgres and Redis cannot call out.** `backend` is internal.
-- **The tunnel cannot be misconfigured into exposing the admin API.** Even if you added a public hostname that points at `api-admin:8081`, `cloudflared` cannot resolve it from the `edge` network.
 
 ## Ports
 
 | Port | Service | Reachable from |
 |---|---|---|
-| 8080 | `api-public` | `edge` network only |
-| 8081 | `api-admin` | `frontend` network only |
-| 8080 (container) | `dashboard` | host `DASHBOARD_BIND:DASHBOARD_PORT` (default `127.0.0.1:8090`) |
-| 5432 | `postgres` | `backend` only |
-| 6379 | `redis` | `backend` only |
+| 8080 | `api-public` | the compose network, and the host on `PUBLIC_API_PORT` (default `8080`) |
+| 8081 | `api-admin` | the compose network only |
+| 8080 (container) | `dashboard`, local listener | the host on `DASHBOARD_BIND:DASHBOARD_PORT` (default `127.0.0.1:8090`) |
+| 8088 (container) | `dashboard`, console listener | the compose network only, used by `console-tunnel` |
+| 5432 | `postgres` | the compose network only |
+| 6379 | `redis` | the compose network only |
 
-## Hardening applied to containers
+## What keeps it private
 
-| Setting | Applied to |
-|---|---|
-| `read_only: true` root filesystem | everything except Postgres (Redis, the API containers, the worker, the dashboard and `cloudflared`) |
-| `tmpfs: /tmp` | API containers, worker (2 GB), dashboard |
-| `cap_drop: ALL` | every service except Postgres (Redis and `api-admin` add back SETUID, SETGID, CHOWN) |
-| `no-new-privileges` | all |
-| Non-root user | API and worker images run as `app` (uid/gid 10001), the dashboard as the unprivileged nginx user. `api-admin` alone starts as root (`user: "0:0"`) so it can chown the media folder, then drops to `app` for good before migrating or serving; a non-root process keeps none of the added capabilities |
-| Worker `cpus` and `memory` limits | `WORKER_CPUS`, `WORKER_MEMORY` |
+- **Cloudflare decides what is public.** The chat tunnel's only public hostname
+  points at `http://api-public:8080`. The console tunnel's only public hostname
+  points at `http://dashboard:8088`. Because every service shares one network,
+  a connector could reach any of them, so never add other hostnames to either
+  tunnel.
+- **Two host ports, both for local use.** The dashboard binds to `127.0.0.1` by
+  default. The public API's host port is there for testing on the host. Keep
+  the host's firewall closed to the internet; visitors use the tunnel.
+- **The visitor address comes from Cloudflare.** `api-public` reads
+  `CF-Connecting-IP` only from peers in private address ranges, such as the
+  connector on the compose network. A request from a public address can't set
+  it.
+- **Two dashboard listeners.** Port 8080 is the local listener and strips any
+  `CF-*` and `X-SCB-Route` headers, so nothing on your network can pretend to be
+  a console request. Port 8088 is not published on the host. Everything that
+  arrives there counts as a console request: it is refused while remote access
+  is off, and needs a Cloudflare Access token when Access is set.
+- **Outbound traffic.** `api-public` and `api-admin` call LLM providers and
+  Turnstile siteverify. The worker downloads crawled pages and the price list.
+  The worker calls no model provider.
+
+## Users inside the containers
+
+The API and worker images run as `app` (uid/gid 10001), and the dashboard as the
+unprivileged nginx user. `api-admin` alone starts as root (`user: "0:0"`) so it
+can hand the media folder to `app`, then switches to `app` for good before it
+migrates or serves. See [Process roles](process-roles.md#starting-as-root-then-dropping-it).
 
 ## Exposing the dashboard
 
-Keep it private. If you must reach it remotely, use a VPN, or a Cloudflare Tunnel route protected by Cloudflare Access. The stack keeps `cloudflared` off the dashboard network on purpose. See [Cloudflare setup](../getting-started/cloudflare.md#optional-dashboard-behind-cloudflare-access).
+Keep it private on your network. To reach it from anywhere, turn on the
+[remote console](../getting-started/remote-console.md). A VPN to your network
+also works.

@@ -178,18 +178,40 @@ describe("Palette", () => {
     const tokens = new Palette(colors, scheme).tokens();
     const same = new Palette({ ...colors, userBubble: null, botBubble: null, headerBackground: null }, scheme).tokens();
     expect(same).toEqual(tokens);
-    expect(tokens["--scb-user"]).toBe(tokens["--scb-accent"]);
-    expect(tokens["--scb-user-text"]).toBe(tokens["--scb-on-accent"]);
+    // Margin: the visitor's bubble is ink in light mode, the accent in dark mode.
+    const ink = scheme === "light" ? "--scb-text" : "--scb-accent";
+    expect(tokens["--scb-user"]).toBe(tokens[ink]);
+    if (scheme === "dark") expect(tokens["--scb-user-text"]).toBe(tokens["--scb-on-accent"]);
   });
 
-  it("keeps the original light-scheme shades for the default look", () => {
-    // Pinned so the new options can never shift a bot that does not use them.
-    expect(new Palette({ accent: hex("#2563eb"), background: hex("#ffffff"), text: hex("#111827") }, "light").tokens()).toMatchObject({
-      "--scb-bot": "#f2f2f3",
-      "--scb-tint": "#ecf2fd",
-      "--scb-tint-soft": "#fafbff",
-      "--scb-head-text": "#111827",
+  it("pins the Margin shades for a look with no colours", () => {
+    // Pinned so a change to the derivation never shifts the default look by accident.
+    expect(new Palette({}, "light").tokens()).toMatchObject({
+      "--scb-accent": "#3341d6",
+      "--scb-on-accent": "#ffffff",
+      "--scb-bg": "#ffffff",
+      "--scb-text": "#1c2030",
+      "--scb-bot": "#f3f4f8",
+      "--scb-bot-text": "#1c2030",
+      "--scb-user": "#1c2030",
+      "--scb-user-text": "#ffffff",
+      "--scb-warn": "#5c4a00",
+      "--scb-warn-bg": "#fff8db",
+      "--scb-focus": "#3341d6",
+      "--scb-head-mark": "#3341d6",
+      "--scb-launcher-dot": "#ffe27a",
     });
+  });
+
+  it("a white panel gets the sunken bot bubble whatever the text colour", () => {
+    const tokens = new Palette({ accent: hex("#2563eb"), background: hex("#ffffff"), text: hex("#111827") }, "light").tokens();
+    expect(tokens["--scb-bot"]).toBe("#f3f4f8");
+    expect(tokens["--scb-user"]).toBe("#111827");
+    // A tinted panel keeps a wash of its own text colour instead.
+    const cream = new Palette({ background: hex("#fdf8ee"), text: hex("#111827") }, "light").tokens();
+    expect(cream["--scb-bot"]).not.toBe("#f3f4f8");
+    checkReadable(tokens);
+    checkReadable(cream);
   });
 
   it("uses the owner's bubble and header colours and keeps text readable on them", () => {
@@ -259,7 +281,38 @@ describe("Palette", () => {
 
   it("picks the text colour on the accent by contrast", () => {
     expect(new Palette({ accent: hex("#1d4ed8") }, "light").tokens()["--scb-on-accent"]).toBe("#ffffff");
-    expect(new Palette({ accent: hex("#fde047") }, "light").tokens()["--scb-on-accent"]).toBe("#111827");
+    // Margin ink on a light accent.
+    expect(new Palette({ accent: hex("#fde047") }, "light").tokens()["--scb-on-accent"]).toBe("#1c2030");
+  });
+
+  it("keeps the mark's footnote dot apart from what it sits on", () => {
+    const check = (tokens: Record<string, string>): void => {
+      const dot = hex(tokens["--scb-launcher-dot"]!);
+      expect(dot.contrast(hex(tokens["--scb-accent"]!))).toBeGreaterThanOrEqual(AA_UI);
+      const mark = hex(tokens["--scb-head-mark"]!);
+      expect(mark.contrast(hex(tokens["--scb-tint"]!))).toBeGreaterThanOrEqual(AA_UI);
+      expect(mark.contrast(hex(tokens["--scb-tint-soft"]!))).toBeGreaterThanOrEqual(AA_UI);
+    };
+    // The default launcher carries the marker yellow dot, like the app icon.
+    expect(new Palette({}, "light").tokens()["--scb-launcher-dot"]).toBe("#ffe27a");
+    // On a yellow accent the dot falls back to the ink drawn on the accent.
+    const amber = new Palette({ accent: hex("#f59e0b") }, "light").tokens();
+    expect(amber["--scb-launcher-dot"]).toBe(amber["--scb-on-accent"]);
+    for (const scheme of schemes) {
+      check(new Palette({}, scheme).tokens());
+      const pool = Array.from(colours(300));
+      for (let i = 0; i + 2 < pool.length; i += 3) {
+        check(new Palette({ accent: pool[i], background: pool[i + 1], headerBackground: pool[i + 2] }, scheme).tokens());
+        check(new Palette({ accent: pool[i], background: pool[i + 1] }, scheme).tokens());
+      }
+    }
+  });
+
+  it.each(schemes)("the default mark reads on the panel in the %s scheme", (scheme) => {
+    // The avatar's bubble is the text colour and its dot the focus colour.
+    const tokens = new Palette({}, scheme).tokens();
+    expect(hex(tokens["--scb-text"]!).contrast(hex(tokens["--scb-bg"]!))).toBeGreaterThanOrEqual(AA_TEXT);
+    expect(hex(tokens["--scb-focus"]!).contrast(hex(tokens["--scb-bg"]!))).toBeGreaterThanOrEqual(AA_UI);
   });
 
   it("only emits hex values, so nothing else can reach the stylesheet", () => {

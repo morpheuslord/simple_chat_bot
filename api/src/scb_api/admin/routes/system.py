@@ -1,4 +1,4 @@
-"""Admins, settings and the overview page."""
+"""Admins, settings, remote access and the overview page."""
 
 from __future__ import annotations
 
@@ -6,14 +6,18 @@ from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import Request
-from scb_core.db.enums import AdminArea
+from scb_core.db.enums import AccessLevel, AdminArea
 
 from ..auth_service import AdminAccountService
 from ..ports import AdminRecord, OverviewService, SettingsService
 from ..schemas.auth import AdminCreate, AdminOut, AdminUpdate
 from ..schemas.common import Page
 from ..schemas.providers import OverviewOut, RotateOut, SettingsOut, SettingsPatch
+from ..schemas.remote_access import RemoteAccessIn, RemoteAccessOut
 from ..security.audit import AuditRecorder
+from ..security.client import ClientIp
+from ..security.cookies import CookiePolicy
+from ..services.remote_access import RemoteAccessService
 from .base import RouteGroup
 
 
@@ -141,3 +145,63 @@ class SettingsRoutes(RouteGroup):
         bot_id: UUID | None = None,
     ) -> OverviewOut:
         return await self._overview.overview(range, bot_id)
+
+
+class RemoteAccessRoutes(RouteGroup):
+    """The console on its own domain. Anyone with settings access sees it; only owners change it."""
+
+    area = AdminArea.SETTINGS
+
+    def __init__(
+        self,
+        audit: AuditRecorder,
+        remote: RemoteAccessService,
+        cookies: CookiePolicy,
+        client_ip: ClientIp,
+    ) -> None:
+        super().__init__(audit)
+        self._remote = remote
+        self._cookies = cookies
+        self._client_ip = client_ip
+        r = self.router
+        r.add_api_route(
+            "/system/remote-access", self.get, methods=["GET"], response_model=RemoteAccessOut
+        )
+        r.add_api_route(
+            "/system/remote-access", self.update, methods=["PUT"], response_model=RemoteAccessOut
+        )
+        # Only reads and tests, so viewing settings is enough.
+        r.add_api_route(
+            "/system/remote-access/check",
+            self.check,
+            methods=["POST"],
+            response_model=RemoteAccessOut,
+            level=AccessLevel.VIEW,
+        )
+
+    def _secure_here(self, request: Request) -> bool | None:
+        """Whether this request got Secure cookies, when it came through the console route."""
+        if self._client_ip.route_of(request) != "console":
+            return None
+        return self._cookies.is_secure(request)
+
+    async def get(self, request: Request) -> RemoteAccessOut:
+        return await self._remote.get(self._secure_here(request))
+
+    async def check(self, request: Request) -> RemoteAccessOut:
+        return await self._remote.check(self._secure_here(request))
+
+    async def update(self, body: RemoteAccessIn, request: Request) -> RemoteAccessOut:
+        out = await self._remote.update(request.state.admin, body)
+        # Field names and flags only: the tunnel token never reaches the audit trail.
+        await self._audit.record(
+            request,
+            "settings.remote_access",
+            fields=sorted(body.model_fields_set),
+            enabled=out.enabled,
+            console_domain=out.console_domain,
+            connector_replaced=bool(body.tunnel_token),
+            connector_removed=body.tunnel_token == "",
+            access_configured=bool(out.access_team_domain and out.access_aud),
+        )
+        return await self._remote.get(self._secure_here(request))

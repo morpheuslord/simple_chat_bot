@@ -7,7 +7,8 @@ import { ApiError } from "../api/client";
  * All text is rendered as React text nodes, so server strings are always escaped.
  *
  * Page frame
- *   BrandMark    the product mark (sidebar, sign-in).
+ *   BrandMark    the Margin mark: solid below 40px, outline with the footnote digit from 40px.
+ *   BrandLockup  mark + "Simple Chat Bot" wordmark + optional tagline.
  *   PageHead     title, subtitle, actions on the right (filters, primary button).
  *   Card         a panel with an optional header row. A `.table-wrap` placed directly inside
  *                bleeds to the panel edges and gets a sticky header.
@@ -37,13 +38,44 @@ import { ApiError } from "../api/client";
  *   column sticks when scrolling sideways, and <tr className="matrix-group"> labels a block.
  */
 
-/** The product mark: a speech panel carrying a signal trace. Decorative, so hidden from screen readers. */
-export function BrandMark({ size = 26 }: { size?: number }) {
+const BUBBLE = "M10 14a8 8 0 0 1 8-8h22a8 8 0 0 1 8 8v20a8 8 0 0 1-8 8H24l-10 9v-9.6A8 8 0 0 1 10 34z";
+
+/**
+ * The Margin mark: a speech bubble with a footnote on its corner (the bot cites numbered sources).
+ * Below 40px it is the solid mark; from 40px up it is the outline mark with its text lines and footnote digit.
+ * Decorative, so hidden from screen readers; put the product name next to it in text.
+ */
+export function BrandMark({ size = 28, variant }: { size?: number; variant?: "solid" | "outline" }) {
+  const outline = (variant ?? (size >= 40 ? "outline" : "solid")) === "outline";
   return (
-    <svg className="brand-mark" width={size} height={size} viewBox="0 0 26 26" aria-hidden="true">
-      <rect x="0.5" y="0.5" width="25" height="25" rx="7" fill="var(--accent)" />
-      <path d="M5 14h3.2l2.1-5.2 3.4 9.4 2.3-6.4 1.4 2.2H21" fill="none" stroke="var(--accent-ink)" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+    <svg className="brand-mark" width={size} height={size} viewBox="0 0 64 64" aria-hidden="true" focusable="false" data-variant={outline ? "outline" : "solid"}>
+      {outline ? (
+        <>
+          <path d={BUBBLE} fill="none" stroke="var(--ink)" strokeWidth="3.2" strokeLinejoin="round" />
+          <path d="M19 19h16M19 27h10" fill="none" stroke="var(--ink)" strokeWidth="3.2" strokeLinecap="round" />
+          <circle cx="50" cy="12" r="9" fill="var(--brand)" />
+          <path d="M48 9.5l2.6-1.6V16" fill="none" stroke="#fff" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+        </>
+      ) : (
+        <>
+          <path d={BUBBLE} fill="var(--ink)" />
+          <circle cx="50" cy="12" r="9" fill="var(--brand)" />
+        </>
+      )}
     </svg>
+  );
+}
+
+/** Mark plus wordmark, as on the sign-in page and the sidebar. */
+export function BrandLockup({ size = 28, tagline }: { size?: number; tagline?: string }) {
+  return (
+    <span className="brand-lockup">
+      <BrandMark size={size} />
+      <span className="brand-words">
+        <span className="brand-name">Simple Chat Bot</span>
+        {tagline && <span className="brand-sub">{tagline}</span>}
+      </span>
+    </span>
   );
 }
 
@@ -92,7 +124,7 @@ export function Badge({ tone = "", children }: { tone?: Tone; children: ReactNod
 export function Loading({ label = "Loading" }: { label?: string }) {
   return (
     <div className="loading" role="status">
-      <span className="loading-trace" aria-hidden="true" />
+      <span className="loading-dot" aria-hidden="true" />
       {label}…
     </div>
   );
@@ -108,14 +140,25 @@ export function Empty({ children, action }: { children: ReactNode; action?: Reac
   );
 }
 
-/** Shows an API failure: safe message, per-field errors and the request id for log lookups. */
+/** What to do next for a failed call, in one line, or null when the message says enough. */
+export function nextStep(error: ApiError): string | null {
+  if (error.code === "offline") return "Nothing was sent. Reconnect, then try again.";
+  if (error.status === 0) return "Check your connection and that the console's server is running, then try again.";
+  if (error.status === 502 || error.status === 503 || error.status === 504) return "The admin API may be restarting. Wait a moment and try again.";
+  if (error.status >= 500) return "Try again in a moment. If it keeps happening, look up the request id below in the server logs.";
+  if (error.status === 429 && error.retryAfter === null) return "Wait a minute, then try again.";
+  return null;
+}
+
+/** Shows an API failure: what went wrong, what to do, per-field errors and the request id for log lookups. */
 export function ErrorNote({ error }: { error: unknown }) {
   if (!error) return null;
   if (error instanceof ApiError) {
+    const step = nextStep(error);
     return (
       <div className="banner bad" role="alert">
         <strong>{error.message}</strong>
-        {error.status === 0 && <div>Cannot reach the admin API.</div>}
+        {step && <div>{step}</div>}
         {error.retryAfter !== null && <div>Try again in {error.retryAfter} seconds.</div>}
         {error.fields.length > 0 && (
           <ul className="field-errors">
@@ -577,6 +620,32 @@ export function LoadMore({ hasMore, loading, onClick }: { hasMore: boolean; load
 
 export function Json({ value }: { value: unknown }) {
   return <pre>{JSON.stringify(value, null, 2)}</pre>;
+}
+
+/** Follows the browser's idea of being online; true where the browser cannot tell. */
+export function useOnline(): boolean {
+  const [online, setOnline] = useState(() => (typeof navigator === "undefined" ? true : navigator.onLine !== false));
+  useEffect(() => {
+    const up = () => setOnline(true);
+    const down = () => setOnline(false);
+    window.addEventListener("online", up);
+    window.addEventListener("offline", down);
+    return () => {
+      window.removeEventListener("online", up);
+      window.removeEventListener("offline", down);
+    };
+  }, []);
+  return online;
+}
+
+export function OfflineBanner() {
+  const online = useOnline();
+  if (online) return null;
+  return (
+    <Banner tone="warn">
+      <strong>You are offline.</strong> Nothing you change is saved until the connection is back. This page reconnects by itself.
+    </Banner>
+  );
 }
 
 export function InsecureBanner() {

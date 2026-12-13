@@ -15,6 +15,7 @@ flowchart LR
     subgraph Abuse
         SC["score:{ip_hash}"]
         RV["reverify_after:{ip_hash}"]
+        SG["signals:{ip_hash}, good_replies:{ip_hash}"]
         RA["rate:{kind}:{subject}:{window}"]
         BA["bans, bans:version"]
         EX["exempt, exempt:version"]
@@ -39,6 +40,8 @@ flowchart LR
 | `session:{sid}` | hash | idle timeout (10 min), never past the absolute limit (30 min) | verify, then every chat message | Fields `bot`, `ip`, `ua`, `origin`, `created`, `seen`, `seq` (last accepted `X-Seq`), `left` (messages left). One Lua script checks and advances it atomically, so replays and parallel requests fail. |
 | `session:{sid}:hist` | list | with the session | chat route | Last K turns as JSON `{user, bot}`. Deleted when the session ends. |
 | `score:{ip_hash}` | hash `v`, `t` | 12 half-lives | AbuseGuard | Current score and the time it was last updated. Decays with a half-life. |
+| `signals:{ip_hash}` | list (JSON) | the evidence window (`signal_window_s`, 1 h), refreshed on each push | AbuseGuard | The newest 50 scored events of the address, each `{event, strength, points, at}`. Read to decide whether a ban has enough hard or medium evidence. Cleared when a ban is lifted as a mistake. |
+| `good_replies:{ip_hash}` | sorted set | 24 h | AbuseGuard | One member per normal answered reply in the last 24 hours (at most 1000). Enough of them make the address trusted. |
 | `reverify_after:{ip_hash}` | string (timestamp) | one absolute session life | AbuseGuard | Set when an address reaches the throttle or ban threshold. Sessions created before it must verify again. |
 | `rate:{kind}:{subject}:{window}` | counter | window length plus 1 s | gateway | Fixed-window limits. Kinds: `chat` and `challenge` (per `ip_hash`), `throttle` (per `ip_hash`, while throttled) and `bot` (per bot id, per minute). |
 | `spend:{bot_id}:{yyyymmdd}` and `spend:test:{yyyymmdd}` | integer (micro-dollars) | 2 days | answer pipeline | Spend today by that bot, or by all test runs together. Compared with `daily_spend_cap_usd` or `test_spend_cap_usd`. Rebuilt from `stage_usage` when missing. |
@@ -71,7 +74,7 @@ The raw IP never appears in a key of the gateway families. The admin login count
 | Lost from Redis | Effect | Recovery |
 |---|---|---|
 | Sessions and sequences | Visitors re-verify | automatic |
-| Scores and rates | Counters restart from zero | automatic |
+| Scores, signals, good replies and rates | Counters restart from zero; trust is earned again | automatic |
 | Ban mirror | Rebuilt from `bans` at startup | automatic |
 | Queued jobs | With append-only persistence they normally survive a restart. A claim that was in flight is picked up again after the 300 s visibility timeout. If the queue is lost, pending jobs may need to be re-queued | use **Re-ingest** on the source |
 | Spend counters | Rebuilt from `stage_usage` the next time they are read | automatic, nothing is lost |

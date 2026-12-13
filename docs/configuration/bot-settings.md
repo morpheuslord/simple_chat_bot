@@ -42,7 +42,7 @@ Every look field has a default, and the defaults draw the widget exactly as it l
 | `logo_media_id` | UUID or null | Uploaded via the dashboard (PNG, JPEG, WEBP, max 1 MB) |
 | `bubble_icon_media_id` | UUID or null | Optional separate bubble icon. Wins over `launcher.icon`. |
 | `bubble_position` | `bottom-right` or `bottom-left` | `bottom-right`. The loader follows it unless the script tag sets `data-position`. |
-| `colors.accent`, `colors.background`, `colors.text` | `#rrggbb` | `#2563EB`, `#FFFFFF`, `#111827` |
+| `colors.accent`, `colors.background`, `colors.text` | `#rrggbb` | `#3341D6`, `#FFFFFF`, `#111827` |
 | `colors.user_bubble`, `colors.bot_bubble`, `colors.header_background` | `#rrggbb` or null | `null` means derived: the visitor's bubbles use the accent, the bot's a light shade of the text colour, the header a wash of the accent. Text on every one of them is kept at 4.5:1 contrast. |
 | `greeting` | string | First message in the widget |
 | `placeholder` | string | Input placeholder |

@@ -1,4 +1,9 @@
 # Local services for development and tests only. Never used in production.
+# This is a standalone file, not an overlay: do not combine it with compose.yaml.
+# Run from the repository root:
+#   docker compose -f deploy/compose.dev.yaml up -d
+# The tests read TEST_DATABASE_URL and TEST_REDIS_URL, which default to these
+# ports (see docs/development/local-dev.md). No tunnels run in development.
 name: scb-dev
 services:
   postgres:

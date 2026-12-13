@@ -1,26 +1,34 @@
-"""Login, TOTP (or skipping it), session info, logout, password change, own two-factor."""
+"""Login, TOTP (or skipping it), session info, logout, password change, own two-factor,
+recovery codes and the caller's own sessions."""
 
 from __future__ import annotations
 
 from collections.abc import Awaitable
 from typing import TypeVar
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request, Response
 
 from ..auth_service import AuthService, VerifiedLogin
 from ..config import AdminConfig
-from ..errors import InvalidCode, InvalidCredentials, RateLimited, TotpRequired
+from ..errors import InvalidCode, InvalidCredentials, NotFound, RateLimited, TotpRequired
 from ..ports import AdminRecord
 from ..schemas.auth import (
+    AdminSessionList,
+    AdminSessionOut,
+    LoginCodeRequest,
     LoginRequest,
     LoginResponse,
     PasswordChange,
+    RecoveryCodesOut,
+    RevokedOut,
     SessionOut,
     TotpCodeRequest,
     TotpSetupOut,
 )
 from ..security.audit import AuditRecorder
 from ..security.cookies import CookiePolicy
+from ..security.devices import device_label
 from ..security.guard import AuthGuard, ClientIp
 from ..security.sessions import PendingLogin, SessionManager
 from .base import RouteGroup
@@ -84,15 +92,42 @@ class AuthRoutes(RouteGroup):
         r.add_api_route(
             "/auth/totp/disable", self.totp_disable, methods=["POST"], response_model=SessionOut
         )
+        r.add_api_route(
+            "/auth/totp/recovery-codes",
+            self.new_recovery_codes,
+            methods=["POST"],
+            response_model=RecoveryCodesOut,
+        )
+        r.add_api_route(
+            "/auth/sessions", self.list_sessions, methods=["GET"], response_model=AdminSessionList
+        )
+        # Registered before /auth/sessions/{session_id}, which would otherwise catch it.
+        r.add_api_route(
+            "/auth/sessions/revoke-others",
+            self.revoke_other_sessions,
+            methods=["POST"],
+            response_model=RevokedOut,
+        )
+        r.add_api_route(
+            "/auth/sessions/{session_id}", self.revoke_session, methods=["DELETE"], status_code=204
+        )
 
     def _set_csrf(self, response: Response, request: Request, token: str, max_age: int) -> None:
         self._cookies.set(response, request, "csrf", token, max_age)
 
-    async def _session_out(self, request: Request, admin: AdminRecord, token: str) -> SessionOut:
+    async def _session_out(
+        self,
+        request: Request,
+        admin: AdminRecord,
+        token: str,
+        recovery_codes: list[str] | None = None,
+    ) -> SessionOut:
         return SessionOut(
             admin=await self._auth.describe(admin),
             csrf_token=self._sessions.csrf_for(token, "session"),
             insecure_transport=self._cookies.insecure_transport(request),
+            recovery_codes_left=await self._auth.recovery_codes_left(admin),
+            recovery_codes=recovery_codes,
         )
 
     async def _start_session(
@@ -102,7 +137,9 @@ class AuthRoutes(RouteGroup):
         ttl = self._config.session_ttl_s
         self._cookies.set(response, request, "session", login.session_token, ttl)
         self._cookies.clear(response, request, "pending")
-        out = await self._session_out(request, login.admin, login.session_token)
+        out = await self._session_out(
+            request, login.admin, login.session_token, login.recovery_codes
+        )
         self._set_csrf(response, request, out.csrf_token, ttl)
         return out
 
@@ -133,7 +170,7 @@ class AuthRoutes(RouteGroup):
             raise
 
     async def totp_verify(
-        self, body: TotpCodeRequest, request: Request, response: Response
+        self, body: LoginCodeRequest, request: Request, response: Response
     ) -> SessionOut:
         login = await self._audited_code_step(
             request,
@@ -143,10 +180,23 @@ class AuthRoutes(RouteGroup):
                 body.code,
                 self._client_ip.of(request),
                 request.headers.get("user-agent"),
+                self._client_ip.route_of(request),
             ),
         )
         if login.enrolled_now:
             await self._audit.record(request, "auth.totp_enrolled", admin=login.admin)
+        if login.recovery_codes:
+            await self._audit.record(
+                request,
+                "auth.recovery_codes_new",
+                admin=login.admin,
+                count=len(login.recovery_codes),
+            )
+        if login.used_recovery_code:
+            left = await self._auth.recovery_codes_left(login.admin)
+            await self._audit.record(
+                request, "auth.recovery_code_used", admin=login.admin, remaining=left
+            )
         await self._audit.record(request, "auth.login", admin=login.admin)
         return await self._start_session(request, response, login)
 
@@ -157,6 +207,7 @@ class AuthRoutes(RouteGroup):
                 request.state.pending,
                 self._client_ip.of(request),
                 request.headers.get("user-agent"),
+                self._client_ip.route_of(request),
             )
         except TotpRequired:
             await self._audit.record(request, "auth.totp_skip_refused")
@@ -180,7 +231,14 @@ class AuthRoutes(RouteGroup):
     async def change_password(self, body: PasswordChange, request: Request) -> None:
         admin: AdminRecord = request.state.admin
         _, token = request.state.csrf_source
-        await self._auth.change_password(admin, body.current_password, body.new_password, token)
+        try:
+            await self._auth.change_password(admin, body.current_password, body.new_password, token)
+        except InvalidCredentials:
+            await self._audit.record(request, "auth.password_failed")
+            raise
+        except RateLimited:
+            await self._audit.record(request, "auth.password_locked")
+            raise
         await self._audit.record(request, "auth.password_changed")
 
     async def enrol_start(self, request: Request) -> TotpSetupOut:
@@ -194,11 +252,15 @@ class AuthRoutes(RouteGroup):
 
     async def enrol_confirm(self, body: TotpCodeRequest, request: Request) -> SessionOut:
         _, token = request.state.csrf_source
-        admin = await self._audited_code_step(
+        done = await self._audited_code_step(
             request, self._auth.confirm_enrolment(request.state.admin, token, body.code)
         )
         await self._audit.record(request, "auth.totp_enrolled")
-        return await self._session_out(request, admin, token)
+        if done.recovery_codes:
+            await self._audit.record(
+                request, "auth.recovery_codes_new", count=len(done.recovery_codes)
+            )
+        return await self._session_out(request, done.admin, token, done.recovery_codes)
 
     async def totp_disable(self, body: TotpCodeRequest, request: Request) -> SessionOut:
         _, token = request.state.csrf_source
@@ -211,6 +273,64 @@ class AuthRoutes(RouteGroup):
             raise
         await self._audit.record(request, "auth.totp_disabled")
         return await self._session_out(request, admin, token)
+
+    async def new_recovery_codes(self, body: TotpCodeRequest, request: Request) -> RecoveryCodesOut:
+        _, token = request.state.csrf_source
+        codes = await self._audited_code_step(
+            request, self._auth.new_recovery_codes(request.state.admin, token, body.code)
+        )
+        await self._audit.record(request, "auth.recovery_codes_new", count=len(codes))
+        return RecoveryCodesOut(codes=codes)
+
+    async def list_sessions(self, request: Request) -> AdminSessionList:
+        admin: AdminRecord = request.state.admin
+        _, token = request.state.csrf_source
+        current = self._sessions.hash_token(token)
+        records = await self._sessions.list_sessions(admin.id)
+        items = [
+            AdminSessionOut(
+                id=r.id,
+                current=r.token_hash == current,
+                device=device_label(r.user_agent),
+                ip=r.ip,
+                user_agent=r.user_agent,
+                route="console" if r.route == "console" else "local",
+                created_at=r.created_at,
+                last_seen_at=r.last_seen_at,
+                expires_at=r.expires_at,
+            )
+            for r in records
+        ]
+        # The session in use first, then by most recent activity.
+        items.sort(key=lambda item: (not item.current, -item.last_seen_at.timestamp()))
+        return AdminSessionList(
+            items=items,
+            idle_timeout_s=self._config.session_idle_ttl_s,
+            absolute_timeout_s=self._config.session_ttl_s,
+        )
+
+    async def revoke_session(self, session_id: UUID, request: Request) -> Response:
+        """End one of the caller's own sessions. Ending the current one signs them out."""
+        admin: AdminRecord = request.state.admin
+        _, token = request.state.csrf_source
+        mine = await self._sessions.record_for(token)
+        is_current = mine is not None and mine.id == session_id
+        if not await self._sessions.revoke_by_id(admin.id, session_id):
+            raise NotFound("Session not found.")
+        await self._audit.record(
+            request, "auth.session_revoked", session_id=session_id, current=is_current
+        )
+        out = Response(status_code=204)
+        if is_current:
+            self._cookies.clear(out, request, "session", "pending", "csrf")
+        return out
+
+    async def revoke_other_sessions(self, request: Request) -> RevokedOut:
+        admin: AdminRecord = request.state.admin
+        _, token = request.state.csrf_source
+        revoked = await self._sessions.revoke_all(admin.id, keep_token=token)
+        await self._audit.record(request, "auth.sessions_revoked", revoked=revoked)
+        return RevokedOut(revoked=revoked)
 
     async def _audited_code_step(self, request: Request, step: Awaitable[T]) -> T:
         """Run one step that checks a code, recording wrong codes and lockouts."""

@@ -82,11 +82,20 @@ const WHITE = Color.rgb(255, 255, 255);
 const BLACK = Color.rgb(0, 0, 0);
 
 // Tuned defaults for each scheme, used when the bot's own colours do not fit it.
+// The light scheme is the Margin palette: ink #1C2030 on white, warn text
+// #5C4A00 on the soft marker yellow.
 const DEFAULTS: Record<Scheme, { surface: Color; text: Color; warn: Color }> = {
-  light: { surface: WHITE, text: Color.rgb(17, 24, 39), warn: Color.rgb(154, 72, 6) },
+  light: { surface: WHITE, text: Color.rgb(28, 32, 48), warn: Color.rgb(92, 74, 0) },
   dark: { surface: Color.rgb(22, 24, 30), text: Color.rgb(233, 236, 241), warn: Color.rgb(246, 178, 72) },
 };
-const DEFAULT_ACCENT = Color.rgb(37, 99, 235);
+// Margin ultramarine.
+const DEFAULT_ACCENT = Color.rgb(51, 65, 214);
+// Margin's sunken grey: the bot bubble on a plain white panel.
+const SUNKEN = Color.rgb(243, 244, 248);
+// Margin's warning background, a soft wash of the marker yellow.
+const WARN_SOFT = Color.rgb(255, 248, 219);
+// Margin's marker yellow: the footnote dot of the mark on the accent launcher.
+const MARKER = Color.rgb(255, 226, 122);
 
 export interface LookColors {
   accent?: Color | null;
@@ -104,6 +113,8 @@ interface HeaderShades {
   bottom: Color;
   text: Color;
   muted: Color;
+  // The mark's footnote dot: the accent, kept at 3:1 against both stops.
+  mark: Color;
 }
 
 // Turns the bot's accent/background/text into the full set of CSS custom
@@ -149,15 +160,18 @@ export class Palette {
     const surface = picked && this.fits(picked) ? picked : dark ? base.surface.mix(accent, 0.05) : base.surface;
     const owned = this.colors.text;
     const text = Palette.ensure(owned && owned.contrast(surface) >= AA_TEXT ? owned : base.text, surface);
-    const bot = this.colors.botBubble ?? surface.mix(text, dark ? 0.09 : 0.055);
-    const user = this.colors.userBubble ?? accent;
+    const bot = this.colors.botBubble ?? this.botBubble(surface, text);
+    // Margin: the visitor's own words sit in ink, the bot's on a sunken grey.
+    // In the dark scheme the ink is light, so the accent carries them instead.
+    const user = this.colors.userBubble ?? (dark ? accent : text);
     const field = dark ? surface.mix(WHITE, 0.045) : surface;
     const muted = Palette.ensure(text.mix(surface, 0.4), surface);
     const head = this.header(surface, accent, text, muted);
-    const warnBg = surface.mix(base.warn, dark ? 0.14 : 0.08);
+    const onAccent = Palette.readableOn(accent);
+    const warnBg = !dark && surface.hex === WHITE.hex ? WARN_SOFT : surface.mix(base.warn, dark ? 0.14 : 0.08);
     return {
       "--scb-accent": accent.hex,
-      "--scb-on-accent": Palette.readableOn(accent).hex,
+      "--scb-on-accent": onAccent.hex,
       "--scb-bg": surface.hex,
       "--scb-text": text.hex,
       "--scb-muted": muted.hex,
@@ -173,11 +187,22 @@ export class Palette {
       "--scb-tint-soft": head.bottom.hex,
       "--scb-head-text": head.text.hex,
       "--scb-head-muted": head.muted.hex,
+      "--scb-head-mark": head.mark.hex,
+      // The mark on the launcher: a bubble in the on-accent ink, its dot in
+      // the marker yellow while that stays apart from the accent.
+      "--scb-launcher-dot": (MARKER.contrast(accent) >= AA_UI ? MARKER : onAccent).hex,
       "--scb-field": field.hex,
       "--scb-placeholder": Palette.ensure(muted, field).hex,
       "--scb-warn": Palette.ensure(base.warn, warnBg).hex,
       "--scb-warn-bg": warnBg.hex,
     };
+  }
+
+  // A plain white panel gets Margin's sunken grey; any other surface a faint
+  // wash of its own text colour, so the bubble always belongs to the panel.
+  private botBubble(surface: Color, text: Color): Color {
+    if (this.scheme === "dark") return surface.mix(text, 0.09);
+    return surface.hex === WHITE.hex ? SUNKEN : surface.mix(text, 0.055);
   }
 
   // Without an owner's header colour the header is a light wash of the accent.
@@ -188,17 +213,27 @@ export class Palette {
     const custom = this.colors.headerBackground;
     if (!custom) {
       const tint = surface.mix(accent, dark ? 0.16 : 0.085);
+      const bottom = surface.mix(accent, dark ? 0.05 : 0.025);
+      const ink = Palette.ensure(text, tint);
       return {
         top: tint,
-        bottom: surface.mix(accent, dark ? 0.05 : 0.025),
-        text: Palette.ensure(text, tint),
+        bottom,
+        text: ink,
         muted: Palette.ensure(muted, tint),
+        mark: Palette.markOn(accent, tint, bottom, ink),
       };
     }
     const ink = Palette.ensure(text, custom);
     const bottom = custom.mix(ink.luminance > custom.luminance ? BLACK : WHITE, 0.12);
     const soft = Palette.ensure(ink.mix(custom, 0.3), custom);
     const fits = soft.contrast(custom) >= AA_TEXT && soft.contrast(bottom) >= AA_TEXT;
-    return { top: custom, bottom, text: ink, muted: fits ? soft : ink };
+    return { top: custom, bottom, text: ink, muted: fits ? soft : ink, mark: Palette.markOn(accent, custom, bottom, ink) };
+  }
+
+  // The accent nudged to 3:1 on the first header stop; if that misses the
+  // second stop, the header's own ink, which reads on both.
+  private static markOn(accent: Color, top: Color, bottom: Color, ink: Color): Color {
+    const mark = Palette.ensure(accent, top, AA_UI);
+    return mark.contrast(bottom) >= AA_UI ? mark : ink;
   }
 }

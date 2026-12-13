@@ -2,9 +2,10 @@ name: release
 
 # Images are published in two cases:
 #   - every push to main      -> ":edge" images for testing
-#   - a GitHub Release is published (made by hand in the GitHub UI or with
-#     `gh release create vX.Y.Z`) -> ":X.Y.Z", ":X.Y" and ":latest" images,
-#     plus the deploy files attached to that release.
+#   - a GitHub Release is published for a vX.Y.Z tag (made by hand in the GitHub
+#     UI or with `gh release create vX.Y.Z`) -> ":X.Y.Z", ":X.Y" and ":latest"
+#     images (":latest" only for a full release, not a pre-release), plus the
+#     deploy files attached to that release.
 on:
   push:
     branches: [main]
@@ -12,9 +13,8 @@ on:
     types: [published]
   workflow_dispatch:
 
-# Least privilege: jobs that need more ask for it themselves.
-permissions:
-  contents: read
+# Least privilege: nothing by default; each job asks only for what it needs.
+permissions: {}
 
 # A newer push to main replaces an older edge build still in progress;
 # published releases always run to the end.
@@ -25,23 +25,30 @@ concurrency:
 env:
   REGISTRY: ghcr.io
   OWNER: morpheuslord
+  # Pinned like any base image; bump on purpose (Dependabot does not track it).
+  TRIVY_IMAGE: aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
 
 jobs:
   version-check:
     # A release tag must match every version declared in the code, so the
     # images never carry a different version than the one they are tagged with.
     if: github.event_name == 'release'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Compare release tag with code versions
         env:
           TAG: ${{ github.event.release.tag_name }}
         run: |
           python3 - <<'EOF'
-          import json, os, pathlib, sys, tomllib
+          import json, os, pathlib, re, sys, tomllib
           tag = os.environ["TAG"]
-          if not tag.startswith("v"):
+          if not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
               sys.exit(f"Release tag {tag!r} must look like vX.Y.Z")
           wanted = tag[1:]
           found = {}
@@ -59,12 +66,13 @@ jobs:
           EOF
 
   # Each architecture builds natively on its own runner (no slow emulation),
-  # pushes an untagged image by digest, and the merge job below joins the
-  # digests into one multi-arch image with the real tags.
+  # pushes an untagged image by digest, and the merge job below scans the
+  # digests and joins them into one multi-arch image with the real tags.
   images:
     # Tests run in the separate CI workflow; image builds do not wait for them.
     needs: [version-check]
-    if: always() && (needs.version-check.result == 'success' || needs.version-check.result == 'skipped')
+    if: ${{ !cancelled() && (needs.version-check.result == 'success' || needs.version-check.result == 'skipped') }}
+    name: build ${{ matrix.target.name }} (${{ matrix.arch.pair }})
     runs-on: ${{ matrix.arch.runner }}
     timeout-minutes: 90
     permissions:
@@ -81,19 +89,21 @@ jobs:
           - { platform: linux/amd64, runner: ubuntu-24.04, pair: amd64 }
           - { platform: linux/arm64, runner: ubuntu-24.04-arm, pair: arm64 }
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@v6
         with:
           images: ${{ env.REGISTRY }}/${{ env.OWNER }}/${{ matrix.target.image }}
       - id: build
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: ${{ matrix.target.dockerfile }}
@@ -106,19 +116,20 @@ jobs:
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
         run: |
-          mkdir -p /tmp/digests
-          touch "/tmp/digests/${DIGEST#sha256:}"
-      - uses: actions/upload-artifact@v4
+          mkdir -p "$RUNNER_TEMP/digests"
+          touch "$RUNNER_TEMP/digests/${DIGEST#sha256:}"
+      - uses: actions/upload-artifact@v7
         with:
           name: digests-${{ matrix.target.name }}-${{ matrix.arch.pair }}
-          path: /tmp/digests/*
+          path: ${{ runner.temp }}/digests/*
           if-no-files-found: error
           retention-days: 1
 
   manifests:
     needs: images
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    name: scan and tag ${{ matrix.target.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     permissions:
       contents: read
       packages: write
@@ -130,19 +141,19 @@ jobs:
           - { name: worker, image: simple-chat-bot-worker }
           - { name: dashboard, image: simple-chat-bot-dashboard }
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
-          path: /tmp/digests
+          path: ${{ runner.temp }}/digests
           pattern: digests-${{ matrix.target.name }}-*
           merge-multiple: true
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@v6
         with:
           images: ${{ env.REGISTRY }}/${{ env.OWNER }}/${{ matrix.target.image }}
           flavor: latest=false
@@ -152,14 +163,37 @@ jobs:
             type=raw,value=latest,enable=${{ github.event_name == 'release' && !github.event.release.prerelease }}
             type=raw,value=edge,enable=${{ github.ref == 'refs/heads/main' }}
             type=sha,prefix=sha-,enable=${{ github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' }}
-      - name: Join both architectures under the tags
-        working-directory: /tmp/digests
+      # Every architecture's image is scanned before it gets a tag, so an image
+      # with a fixable HIGH or CRITICAL vulnerability is never published under
+      # a version (or as latest or edge).
+      - name: Scan the images for fixable HIGH and CRITICAL vulnerabilities
+        working-directory: ${{ runner.temp }}/digests
         env:
           IMAGE: ${{ env.REGISTRY }}/${{ env.OWNER }}/${{ matrix.target.image }}
         run: |
-          docker buildx imagetools create \
-            $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
-            $(printf "${IMAGE}@sha256:%s " *)
+          for digest in *; do
+            docker run --rm \
+              -v "$HOME/.docker/config.json:/root/.docker/config.json:ro" \
+              "$TRIVY_IMAGE" image \
+              --image-src remote \
+              --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --no-progress \
+              "${IMAGE}@sha256:${digest}"
+          done
+      - name: Join both architectures under the tags
+        working-directory: ${{ runner.temp }}/digests
+        env:
+          IMAGE: ${{ env.REGISTRY }}/${{ env.OWNER }}/${{ matrix.target.image }}
+          META_JSON: ${{ steps.meta.outputs.json }}
+        run: |
+          tags=()
+          while IFS= read -r tag; do
+            tags+=(--tag "$tag")
+          done < <(jq -r '.tags[]' <<< "$META_JSON")
+          sources=()
+          for digest in *; do
+            sources+=("${IMAGE}@sha256:${digest}")
+          done
+          docker buildx imagetools create "${tags[@]}" "${sources[@]}"
       - name: Show the result
         env:
           IMAGE: ${{ env.REGISTRY }}/${{ env.OWNER }}/${{ matrix.target.image }}
@@ -168,14 +202,17 @@ jobs:
 
   release-assets:
     # Attach deploy files to the release, with the compose file defaulting to
-    # this exact version so Komodo pulls matching images.
+    # this exact version so `docker compose pull` gets matching images.
     if: github.event_name == 'release'
     needs: manifests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Upload deploy files
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -183,6 +220,10 @@ jobs:
         run: |
           VERSION="${TAG#v}"
           mkdir -p out
-          sed "s/\${SCB_VERSION:-latest}/\${SCB_VERSION:-${VERSION}}/g" deploy/compose.yaml > out/compose.yaml
+          # Whatever default the file carries, the attached copy names this release.
+          # The single quotes are on purpose: ${SCB_VERSION:-...} is compose syntax, not shell.
+          # shellcheck disable=SC2016
+          sed -E 's/\$\{SCB_VERSION:-[^}]*\}/${SCB_VERSION:-'"${VERSION}"'}/g' deploy/compose.yaml > out/compose.yaml
+          grep -q "SCB_VERSION:-${VERSION}}" out/compose.yaml
           sed "s/^SCB_VERSION=.*/SCB_VERSION=${VERSION}/" deploy/.env.example > out/env.example
-          gh release upload "$TAG" out/compose.yaml out/env.example --clobber
+          gh release upload "$TAG" out/compose.yaml out/env.example --clobber --repo "$GITHUB_REPOSITORY"

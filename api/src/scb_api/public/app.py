@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse, Response
 from scb_api.public.assets import StaticAssetController
 from scb_api.public.chat import ChatController
 from scb_api.public.embed import EmbedController
+from scb_api.public.failures import CrashGuardMiddleware, FailureClassifier
 from scb_api.public.gateway import PublicGateway
 from scb_api.public.health import HealthController
 from scb_api.public.media import KnowledgeImageSource, MediaController, MediaFiles
@@ -39,6 +40,7 @@ from scb_core.abuse import (
     IdentityResolver,
     RateLimiter,
     ScoreKeeper,
+    SignalLog,
 )
 from scb_core.bots import BotRepository
 from scb_core.clock import Clock
@@ -61,7 +63,9 @@ class PublicApp:
 
     Only the routes of contract section 7 (plus the internal ``/healthz``)
     are mounted. There are no docs or OpenAPI routes and no CORS headers.
-    Unknown paths and wrong methods get an empty 404.
+    Unknown paths and wrong methods get an empty 404. Anything that crashes
+    gets the same JSON error envelope as a refusal (an error code and the
+    request id, no internals) and is logged with its traceback.
     """
 
     def __init__(
@@ -78,6 +82,7 @@ class PublicApp:
         self._gateway = gateway
         self._routers = [c.router for c in (embed, session, chat, media, assets, health)]
         self._max_body = max_body_bytes
+        self._failures = FailureClassifier()
 
     def build(self, lifespan: Lifespan | None = None) -> FastAPI:
         app = FastAPI(
@@ -93,6 +98,8 @@ class PublicApp:
         app.add_exception_handler(StarletteHTTPException, self._on_http_error)  # type: ignore[arg-type]
         app.add_exception_handler(RequestValidationError, self._on_validation_error)  # type: ignore[arg-type]
         app.add_exception_handler(Exception, self._on_crash)
+        # Innermost first: the crash guard runs inside the id and header middleware.
+        app.add_middleware(CrashGuardMiddleware, gateway=self._gateway, classifier=self._failures)
         app.add_middleware(BodySizeLimitMiddleware, max_bytes=self._max_body)
         app.add_middleware(SecurityHeadersMiddleware, csp=ContentSecurityPolicy())
         app.add_middleware(RequestIdMiddleware)
@@ -111,8 +118,17 @@ class PublicApp:
         return self._gateway.error_response(request, ErrorCode.BAD_REQUEST)
 
     async def _on_crash(self, request: Request, exc: Exception) -> JSONResponse:
-        logger.error("unhandled error on %s", request.url.path, exc_info=exc)
-        return self._gateway.error_response(request, ErrorCode.UNAVAILABLE)
+        """Last resort, outside every middleware; the crash guard normally answers first."""
+        failure = self._failures.classify(exc)
+        logger.error(
+            "unhandled error on %s (request %s)",
+            request.url.path[:200],
+            self._gateway.request_id(request),
+            exc_info=exc,
+        )
+        return self._gateway.json_error(
+            request, failure.error, failure.status, failure.retry_after_s
+        )
 
 
 class PublicAppFactory:
@@ -164,13 +180,19 @@ class PublicAppFactory:
         )
         defaults = GatewayPolicy()
         guard = AbuseGuard(
-            ScoreKeeper(store, clock), self.bans, self.exemptions, self._policies, store, clock
+            ScoreKeeper(store, clock),
+            signals=SignalLog(store, clock),
+            bans=self.bans,
+            exemptions=self.exemptions,
+            policies=self._policies,
+            store=store,
+            clock=clock,
         )
         origins = {f"https://{settings.chat_domain}"}
         if not settings.is_production:
             origins.add(f"http://{settings.chat_domain}")
         gateway = PublicGateway(
-            IdentityResolver(keys.derive(self.IP_HASH_LABEL)),
+            IdentityResolver(keys.derive(self.IP_HASH_LABEL), settings.public_trusted_proxies),
             guard,
             RateLimiter(store, clock),
             self._log,

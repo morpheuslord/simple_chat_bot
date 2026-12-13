@@ -7,25 +7,21 @@ import { BotSelect, ModelPicker } from "../components/pickers";
 import { Badge, Banner, Card, CheckField, Empty, ErrorNote, Loading, PageHead, SelectField, Stat, Tabs, TextField } from "../components/ui";
 import { CalculatorModel, MIX_KEYS, type CalculatorForm } from "../lib/calculator";
 import { Format } from "../lib/format";
+import { sentence, SPEND_GROUP } from "./copy";
+import "../styles/pages.css";
 
 export function CostPage() {
   const [tab, setTab] = useState<"actual" | "calc">("actual");
   return (
     <>
-      <PageHead title="Cost analysis" subtitle="What you spent, and what a change would cost." />
+      <PageHead title="Cost analysis" subtitle="See what your bots have spent, and work out what a change of model or traffic would cost." />
       <Tabs active={tab} onChange={setTab} tabs={[{ key: "actual", label: "Actual spend" }, { key: "calc", label: "Calculator" }]} />
       {tab === "actual" ? <ActualTab /> : <CalculatorTab />}
     </>
   );
 }
 
-const GROUPS: { value: SpendGroup; label: string }[] = [
-  { value: "day", label: "Day" },
-  { value: "bot", label: "Bot" },
-  { value: "stage", label: "Stage" },
-  { value: "model", label: "Model" },
-  { value: "outcome", label: "Outcome" },
-];
+const GROUPS: { value: SpendGroup; label: string }[] = (Object.keys(SPEND_GROUP) as SpendGroup[]).map((value) => ({ value, label: SPEND_GROUP[value] }));
 
 function ActualTab() {
   const api = useApi();
@@ -51,10 +47,10 @@ function ActualTab() {
         </div>
       </Card>
       <ErrorNote error={q.error} />
-      {q.isPending && <Loading />}
+      {q.isPending && <Loading label="Loading spend" />}
       {d && (
         <>
-          {d.unpriced_models.length > 0 && <Banner tone="warn">No price for: {d.unpriced_models.join(", ")}. These count as $0. Add prices under Providers & pricing.</Banner>}
+          {d.unpriced_models.length > 0 && <Banner tone="warn">These models have no price, so their use counts as $0: {d.unpriced_models.join(", ")}. Add a price under Providers & pricing to see the real cost.</Banner>}
           <div className="readouts">
             <Stat label="Total spend" tone="info" value={Format.usd(d.summary.total_usd)} />
             <Stat label="Answered messages" value={Format.int(d.summary.answered_messages)} />
@@ -62,30 +58,39 @@ function ActualTab() {
             <Stat label="Spend on refusals" tone="warn" value={Format.pct(d.summary.refusal_share)} />
             <Stat label="Spend on abuse" tone="bad" value={Format.pct(d.summary.abuse_share)} />
           </div>
-          <Card title={`Spend by ${group}`}>
+          {d.rows.length === 0 ? (
+            <Empty action={from || to || botId || tests ? <button type="button" className="small" onClick={() => { setFrom(""); setTo(""); setBotId(""); setTests(false); }}>Clear filters</button> : undefined}>
+              {from || to || botId || tests
+                ? "Nothing was spent with these filters. Widen the dates or pick another bot."
+                : "Nothing has been spent yet. Spend shows up here once your bots answer visitors."}
+            </Empty>
+          ) : (
+          <Card title={`Spend by ${SPEND_GROUP[group].toLowerCase()}`}>
             <SeriesChart
               data={d.rows.map((r) => ({ label: r.label, cost: Number(r.cost_usd) || 0 }))}
               xKey="label"
               series={[{ key: "cost", label: "Cost (USD)" }]}
               format={(v) => Format.usd(v)}
-              summary={`Bar chart of spend grouped by ${group}`}
+              summary={`Bar chart of spend grouped by ${SPEND_GROUP[group].toLowerCase()}`}
             />
             <div className="table-wrap">
               <table>
-                <thead><tr><th>{group}</th><th className="num">Messages</th><th className="num">Input tokens</th><th className="num">Output tokens</th><th className="num">Cost</th></tr></thead>
+                <thead><tr><th>{SPEND_GROUP[group]}</th><th className="num">Messages</th><th className="num">Input tokens</th><th className="num">Output tokens</th><th className="num">Cost</th></tr></thead>
                 <tbody>
                   {d.rows.map((r) => (
-                    <tr key={r.key}><td>{r.label}</td><td className="num">{Format.int(r.messages)}</td><td className="num">{Format.int(r.input_tokens)}</td><td className="num">{Format.int(r.output_tokens)}</td><td className="num">{Format.usd(r.cost_usd)}</td></tr>
+                    <tr key={r.key}><td>{group === "stage" || group === "outcome" ? sentence(r.label) : r.label}</td><td className="num">{Format.int(r.messages)}</td><td className="num">{Format.int(r.input_tokens)}</td><td className="num">{Format.int(r.output_tokens)}</td><td className="num">{Format.usd(r.cost_usd)}</td></tr>
                   ))}
                 </tbody>
               </table>
             </div>
           </Card>
+          )}
           <div className="grid cols-2">
             <Card title="Spend today vs daily cap">
-              {d.cap.length === 0 && <Empty>No bots have a daily cap.</Empty>}
-              <div className="table-wrap">
+              {d.cap.length === 0 && <Empty>None of your bots has a daily spend cap. Set one in a bot's limits to stop runaway spend.</Empty>}
+              {d.cap.length > 0 && <div className="table-wrap">
               <table>
+                <thead><tr><th>Bot</th><th className="num">Spent today</th><th>Share of cap</th></tr></thead>
                 <tbody>
                   {d.cap.map((c) => {
                     const used = Number(c.cap_usd) > 0 ? Number(c.spent_today_usd) / Number(c.cap_usd) : null;
@@ -99,11 +104,11 @@ function ActualTab() {
                   })}
                 </tbody>
               </table>
-              </div>
+              </div>}
             </Card>
-            <Card title="Most costly sessions">
-              {d.top_sessions.length === 0 && <Empty>No sessions in this range.</Empty>}
-              <div className="table-wrap">
+            <Card title="Most costly conversations">
+              {d.top_sessions.length === 0 && <Empty>No conversations in this range.</Empty>}
+              {d.top_sessions.length > 0 && <div className="table-wrap">
               <table>
                 <thead><tr><th>Session</th><th className="num">Messages</th><th className="num">Cost</th></tr></thead>
                 <tbody>
@@ -112,7 +117,7 @@ function ActualTab() {
                   ))}
                 </tbody>
               </table>
-              </div>
+              </div>}
             </Card>
           </div>
         </>
@@ -147,7 +152,7 @@ function CalculatorTab() {
         const next = { ...f, stageTokens: { ...f.stageTokens } };
         for (const s of res.stages) {
           if (s.stage === "embed_query") continue;
-          src[s.stage] = s.source === "none" ? "no data yet, keep typed values" : `${s.source} (${s.samples} samples)`;
+          src[s.stage] = s.source === "none" ? "No data yet, typed values kept" : `From ${s.source} (${s.samples} samples)`;
           if (s.source !== "none") {
             next.stageTokens[s.stage] = { input_tokens: String(s.input_tokens), output_tokens: String(s.output_tokens), cache_read_tokens: String(s.cache_read_tokens), model_requests: String(s.model_requests) };
           }
@@ -180,24 +185,24 @@ function CalculatorTab() {
             <TextField label="Conversations per day" inputMode="numeric" value={form.conversationsPerDay} onChange={(v) => set({ conversationsPerDay: v })} error={errors.conversationsPerDay} />
             <TextField label="Messages per conversation" inputMode="numeric" value={form.messagesPerConversation} onChange={(v) => set({ messagesPerConversation: v })} error={errors.messagesPerConversation} />
           </div>
-          <h3>Outcome mix (%)</h3>
+          <h3>Outcome mix (percent of messages)</h3>
           <div className="grid cols-4">
             {MIX_KEYS.map((k) => (
-              <TextField key={k} label={k} inputMode="decimal" value={form.mixPercent[k]} onChange={(v) => set({ mixPercent: { ...form.mixPercent, [k]: v } })} error={errors[`mix.${k}`]} />
+              <TextField key={k} label={sentence(k)} inputMode="decimal" value={form.mixPercent[k]} onChange={(v) => set({ mixPercent: { ...form.mixPercent, [k]: v } })} error={errors[`mix.${k}`]} />
             ))}
           </div>
-          <div className={errors.mix ? "err" : "hint"}>Total {CalculatorModel.mixTotal(form.mixPercent).toFixed(1)}%. Pleasantry and blocked messages cost nothing.</div>
+          <div className={errors.mix ? "err" : "hint"}>Adds up to {CalculatorModel.mixTotal(form.mixPercent).toFixed(1)}% (it should be 100%). Pleasantries and blocked messages cost nothing.</div>
           <TextField label="Daily spend cap (USD, optional)" inputMode="decimal" value={form.dailyCapUsd} onChange={(v) => set({ dailyCapUsd: v })} error={errors.dailyCapUsd} hint="Used to work out how many conversations a day fit under the cap." />
         </Card>
         <Card title="Token averages per message">
           <div className="row bottom">
             <BotSelect value={botId} onChange={setBotId} label="Take averages from" allowAll />
-            <button disabled={loadAverages.isPending} onClick={() => loadAverages.mutate()}>Load from traffic or tests</button>
+            <button type="button" disabled={loadAverages.isPending} onClick={() => loadAverages.mutate()}>{loadAverages.isPending ? "Loading averages…" : "Use averages from traffic or tests"}</button>
           </div>
           <ErrorNote error={loadAverages.error} />
           {(["answer", "judge"] as const).map((stage) => (
             <div key={stage}>
-              <h3>{stage} stage {sources[stage] && <Badge tone="info">{sources[stage]}</Badge>}</h3>
+              <h3>{stage === "answer" ? "Answer stage" : "Judge stage"} {sources[stage] && <Badge tone="info">{sources[stage]}</Badge>}</h3>
               <div className="grid cols-4">
                 {(Object.keys(TOKEN_LABELS) as (keyof StageTokens)[]).map((f) => (
                   <TextField key={f} label={TOKEN_LABELS[f]} inputMode="numeric" value={form.stageTokens[stage][f]} onChange={(v) => set({ stageTokens: { ...form.stageTokens, [stage]: { ...form.stageTokens[stage], [f]: v } } })} error={errors[`tokens.${stage}.${f}`]} />
@@ -205,11 +210,12 @@ function CalculatorTab() {
               </div>
             </div>
           ))}
-          <div className="hint">Typed values are used when there is no traffic or test data. Loading overwrites the fields that have data.</div>
+          <div className="hint">Your typed values are used when there is no traffic or test data. Loading averages replaces only the fields that have data.</div>
         </Card>
       </div>
 
-      <Card title="Model setups (the first is the current one)" actions={<button className="small" disabled={form.setups.length >= CalculatorModel.maxSetups} onClick={() => set({ setups: [...form.setups, { label: `Option ${form.setups.length}`, answer: null, judge: null }] })}>Add setup</button>}>
+      <Card title="Model setups to compare" actions={<button type="button" className="small" disabled={form.setups.length >= CalculatorModel.maxSetups} onClick={() => set({ setups: [...form.setups, { label: `Option ${form.setups.length}`, answer: null, judge: null }] })}>Add setup</button>}>
+        <p className="hint section-note">The first setup is what you run today; the others are compared against it.</p>
         {!canPickModels && <Banner tone="info">Picking models needs view access to Providers &amp; pricing. Ask an owner for it.</Banner>}
         {errors.setups && <div className="err">{errors.setups}</div>}
         <div className="stack">
@@ -217,29 +223,29 @@ function CalculatorTab() {
             <div key={i} className="trace-stage">
               <div className="row bottom between">
                 <TextField label="Label" value={s.label} onChange={(v) => set({ setups: form.setups.map((x, j) => (j === i ? { ...x, label: v } : x)) })} error={errors[`setup.${i}.label`]} maxLength={60} />
-                {form.setups.length > 1 && <button className="small" onClick={() => set({ setups: form.setups.filter((_, j) => j !== i) })}>Remove</button>}
+                {form.setups.length > 1 && <button type="button" className="small" onClick={() => set({ setups: form.setups.filter((_, j) => j !== i) })}>Remove</button>}
               </div>
               <div className="grid cols-2">
                 <ModelPicker label="Answer model" value={s.answer} onChange={(r) => set({ setups: form.setups.map((x, j) => (j === i ? { ...x, answer: r } : x)) })} error={errors[`setup.${i}.answer`]} />
-                <ModelPicker label="Judge model (none = stage unused)" optional value={s.judge} onChange={(r) => set({ setups: form.setups.map((x, j) => (j === i ? { ...x, judge: r } : x)) })} />
+                <ModelPicker label="Judge model (leave empty to skip the judge)" optional value={s.judge} onChange={(r) => set({ setups: form.setups.map((x, j) => (j === i ? { ...x, judge: r } : x)) })} />
               </div>
             </div>
           ))}
         </div>
         <div className="row calc-actions">
-          <button className="primary" disabled={calc.isPending} onClick={() => calc.mutate()}>{calc.isPending ? "Calculating…" : "Calculate"}</button>
+          <button type="button" className="primary" disabled={calc.isPending} onClick={() => calc.mutate()}>{calc.isPending ? "Calculating…" : "Calculate"}</button>
         </div>
-        {calc.error instanceof Error && calc.error.message === "invalid" ? <div className="err">Fix the highlighted fields.</div> : <ErrorNote error={calc.error} />}
+        {calc.error instanceof Error && calc.error.message === "invalid" ? <div className="err" role="alert">Some fields need fixing before the estimate can run. They are marked above.</div> : <ErrorNote error={calc.error} />}
       </Card>
 
       {out.length > 0 && chosen && (
         <>
-          {out.some((s) => s.unpriced.length > 0) && <Banner tone="warn">Some models have no price and count as $0: {[...new Set(out.flatMap((s) => s.unpriced))].join(", ")}.</Banner>}
+          {out.some((s) => s.unpriced.length > 0) && <Banner tone="warn">These models have no price, so the estimate counts them as $0: {[...new Set(out.flatMap((s) => s.unpriced))].join(", ")}.</Banner>}
           <Card title="Comparison">
             <div className="table-wrap">
               <table>
                 <thead>
-                  <tr><th>Setup</th><th className="num">Per message</th><th className="num">Per conversation</th><th className="num">Per day</th><th className="num">Per month</th><th className="num">vs current</th><th className="num">Conversations/day at cap</th><th /></tr>
+                  <tr><th>Setup</th><th className="num">Per message</th><th className="num">Per conversation</th><th className="num">Per day</th><th className="num">Per month</th><th className="num">Change from current</th><th className="num">Conversations a day under the cap</th><th /></tr>
                 </thead>
                 <tbody>
                   {out.map((s, i) => {
@@ -253,7 +259,7 @@ function CalculatorTab() {
                         <td className="num">{Format.usd(s.cost_per_month_usd)}</td>
                         <td className="num">{delta === null ? Format.dash : `${delta > 0 ? "+" : ""}${Format.pct(delta)}`}</td>
                         <td className="num">{CalculatorModel.capLabel(s.conversations_per_day_at_cap)}</td>
-                        <td><button className="small" onClick={() => setBasis(i)} aria-pressed={i === perMessageBasis}>Breakdown</button></td>
+                        <td><button type="button" className="small" onClick={() => setBasis(i)} aria-pressed={i === perMessageBasis} aria-label={`Show the breakdown for ${s.label}`}>Breakdown</button></td>
                       </tr>
                     );
                   })}
@@ -261,13 +267,13 @@ function CalculatorTab() {
               </table>
             </div>
           </Card>
-          <Card title={`Per-stage breakdown: ${chosen.label}`}>
+          <Card title={`Cost per stage for ${chosen.label}`}>
             <div className="table-wrap">
             <table>
               <thead><tr><th>Stage</th><th>Model</th><th className="num">Cost per call</th><th className="num">Share</th></tr></thead>
               <tbody>
                 {chosen.per_stage.map((p) => (
-                  <tr key={p.stage}><td>{p.stage}</td><td className="mono">{p.model_name}</td><td className="num">{Format.usd(p.cost_per_call_usd)}</td><td className="num">{Format.pct(p.share)}</td></tr>
+                  <tr key={p.stage}><td>{sentence(p.stage)}</td><td className="mono">{p.model_name}</td><td className="num">{Format.usd(p.cost_per_call_usd)}</td><td className="num">{Format.pct(p.share)}</td></tr>
                 ))}
               </tbody>
             </table>

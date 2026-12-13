@@ -68,7 +68,7 @@ After the images exist, the job (release events only) attaches to the GitHub Rel
 - `compose.yaml`: `deploy/compose.yaml` with every `${SCB_VERSION:-latest}` rewritten to `${SCB_VERSION:-<release version>}`
 - `env.example`: `deploy/.env.example` with the `SCB_VERSION=` line set to the release version
 
-So a Komodo stack created from the release files pulls matching images by default.
+So a stack started from the release files pulls that release's images, even if `.env` leaves `SCB_VERSION` empty.
 
 ## Tag pattern
 

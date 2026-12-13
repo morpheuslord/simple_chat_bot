@@ -3,7 +3,7 @@
 
 # ---- 1. widget + loader bundle ----
 # Static assets are the same on every architecture, so build them natively once.
-FROM --platform=$BUILDPLATFORM node:22-alpine AS widget
+FROM --platform=$BUILDPLATFORM node:24.24.0-alpine3.25 AS widget
 WORKDIR /build/widget
 COPY widget/package.json widget/package-lock.json ./
 RUN npm ci
@@ -11,8 +11,8 @@ COPY widget/ ./
 RUN npm run build
 
 # ---- 2. Python environment (workspace package, non-editable, locked) ----
-FROM python:3.12-slim AS builder
-COPY --from=ghcr.io/astral-sh/uv:0.5 /uv /usr/local/bin/uv
+FROM python:3.12.16-slim-trixie AS builder
+COPY --from=ghcr.io/astral-sh/uv:0.11.32 /uv /usr/local/bin/uv
 ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
     UV_PYTHON_DOWNLOADS=never \
@@ -35,8 +35,29 @@ COPY --from=widget /build/widget/dist/loader.js /opt/static/loader.js
 ENV HF_HOME=/opt/hf
 RUN /opt/venv/bin/python -c "from huggingface_hub import snapshot_download; snapshot_download('BAAI/bge-small-en-v1.5')"
 
-# ---- 3. runtime ----
-FROM python:3.12-slim AS runtime
+# ---- 3. cloudflared, for the console-tunnel service ----
+# The official release binary for the target architecture, checked against a
+# pinned sha256 (verified 2026-12-12 against the release downloads). To upgrade, change
+# the version and both checksums together.
+FROM python:3.12.16-slim-trixie AS cloudflared
+ARG TARGETARCH
+ARG CLOUDFLARED_VERSION=2026.12.0
+ARG CLOUDFLARED_SHA256_AMD64=55a73f40dfac9bee4a3bde83d8e8ff9364ba35816c4921adca949dc4fb9ba3ef
+ARG CLOUDFLARED_SHA256_ARM64=113022beb797eb4bb1fa4a32f451aac7ea013dbfad1a55ee22b59c424bf2d373
+RUN set -eu; \
+    case "${TARGETARCH:-amd64}" in \
+      amd64) arch=amd64; sum="$CLOUDFLARED_SHA256_AMD64" ;; \
+      arm64) arch=arm64; sum="$CLOUDFLARED_SHA256_ARM64" ;; \
+      *) echo "no cloudflared checksum for architecture ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    python -c 'import sys, urllib.request; urllib.request.urlretrieve(sys.argv[1], sys.argv[2])' \
+      "https://github.com/cloudflare/cloudflared/releases/download/${CLOUDFLARED_VERSION}/cloudflared-linux-${arch}" \
+      /cloudflared; \
+    echo "${sum}  /cloudflared" | sha256sum -c -; \
+    chmod 0755 /cloudflared
+
+# ---- 4. runtime ----
+FROM python:3.12.16-slim-trixie AS runtime
 # Fixed uid/gid 10001, shared with the worker image. `scb-api serve` started as
 # root (api-admin in compose) chowns MEDIA_DIR to this user, then switches to it.
 RUN groupadd --system --gid 10001 app \
@@ -46,6 +67,7 @@ RUN groupadd --system --gid 10001 app \
 COPY --from=builder /opt/venv /opt/venv
 COPY --from=builder /opt/hf /opt/hf
 COPY --from=builder /opt/static /opt/static
+COPY --from=cloudflared /cloudflared /usr/local/bin/cloudflared
 ENV PATH="/opt/venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \

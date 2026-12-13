@@ -14,7 +14,7 @@ sequenceDiagram
     WF->>WF: version-check
     WF->>GR: images 0.1.0, 0.1, latest
     WF->>GH: attach compose.yaml and env.example
-    O->>O: Set SCB_VERSION=0.1.0 in Komodo
+    O->>O: Set SCB_VERSION=0.1.0 in .env, docker compose up -d
 ```
 
 ## Before you publish
@@ -57,7 +57,7 @@ See [Release pipeline](../flows/release-pipeline.md) for the diagram.
 ## After it finishes
 
 1. Check the three packages on GHCR show tag `0.1.0` with both architectures.
-2. In Komodo, set `SCB_VERSION=0.1.0` and redeploy. See [Upgrades](../operations/upgrades.md).
+2. On your stack, set `SCB_VERSION=0.1.0` in `.env`, then run `docker compose pull` and `docker compose up -d`. See [Upgrades](../operations/upgrades.md).
 3. Run the [verify checklist](../getting-started/verify.md).
 
 ## If it fails

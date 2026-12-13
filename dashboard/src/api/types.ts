@@ -60,8 +60,56 @@ export type AdminCreate = { email: string; password: string; role: Role; permiss
 export type AdminUpdate = { is_active?: boolean; password?: string; role?: Role; permissions?: Partial<Permissions>; totp_required?: boolean };
 /** totp_setup_offered: the user may set up two-factor or skip it; totp_setup_required: no skipping. */
 export type LoginResponse = { status: "totp_required" | "totp_setup_required" | "totp_setup_offered"; insecure_transport?: boolean };
-export type SessionResponse = { admin: Admin; csrf_token: string; insecure_transport?: boolean };
+/** `recovery_codes_left` is 0 when no recovery codes were issued. */
+export type SessionResponse = { admin: Admin; csrf_token: string; insecure_transport?: boolean; recovery_codes_left: number };
 export type TotpSetup = { secret: string; otpauth_uri: string };
+/** POST /auth/totp/recovery-codes: a fresh set of 10 single-use codes such as "k7m2-9xqp", shown once. */
+export type RecoveryCodes = { codes: string[] };
+
+/** One signed-in browser of the current user (GET /auth/sessions lists only your own). */
+export type SessionRoute = "console" | "local";
+export type AdminSession = {
+  id: UUID;
+  /** The session making this request. */
+  current: boolean;
+  /** Short label parsed from the user agent, e.g. "Firefox on Linux". */
+  device: string;
+  ip: string | null;
+  user_agent: string | null;
+  /** "console": through the console's own Cloudflare domain; "local": the published port on your network. */
+  route: SessionRoute;
+  created_at: string;
+  last_seen_at: string;
+  expires_at: string;
+};
+export type SessionList = { items: AdminSession[]; idle_timeout_s: number; absolute_timeout_s: number };
+
+/** The console on its own domain, through its own Cloudflare Tunnel connector (GET/PUT /system/remote-access). */
+export type ConnectorState = "not_deployed" | "stopped" | "starting" | "connected" | "error";
+export type RemoteCheckState = "ok" | "warn" | "fail" | "unknown";
+export type RemoteAccessCheck = { id: "connector" | "domain" | "access" | "cookies"; state: RemoteCheckState; title: string; detail: string };
+export type RemoteAccess = {
+  enabled: boolean;
+  console_domain: string | null;
+  chat_domain: string;
+  /** The tunnel token is write-only: the API only says whether one is stored. */
+  token_set: boolean;
+  access_team_domain: string | null;
+  access_aud: string | null;
+  /** The Access values come from the server environment and cannot be changed here. */
+  access_from_environment: boolean;
+  connector: { state: ConnectorState; connections: number; detail: string | null; updated_at: string | null };
+  checks: RemoteAccessCheck[];
+  checked_at: string | null;
+};
+/** PUT body (owner only). `tunnel_token`: null or absent keeps the stored token, "" clears it. */
+export type RemoteAccessUpdate = {
+  enabled: boolean;
+  console_domain: string | null;
+  tunnel_token?: string | null;
+  access_team_domain: string | null;
+  access_aud: string | null;
+};
 
 export type CtaLink = { label: string; url: string };
 
@@ -249,9 +297,52 @@ export type Ban = {
   evidence_request_ids: number[];
   lifted_at: string | null;
   active: boolean;
+  /** Short code a visitor can quote, such as "B-1A2B3C4D". */
+  reference: string;
+  /** What led to the ban, oldest first. Empty for manual bans. */
+  signals: BanSignal[];
+  /** Lifted because an admin said the ban was a mistake; it no longer counts toward escalation. */
+  false_positive: boolean;
+  lift_note: string | null;
+  hard_points: number;
+  soft_points: number;
+  medium_events: number;
 };
 export type Exemption = { id: UUID; network: string; note: string; created_by: UUID | null; created_at: string };
-export type ScoreHistory = { ip_hash: string; current_score: number; events: RequestRow[] };
+
+/** How much a signal says about intent: soft signals alone never ban. */
+export type SignalStrength = "soft" | "medium" | "hard";
+export type ScoringEvent =
+  | "off_topic"
+  | "sensitive"
+  | "not_in_knowledge"
+  | "rate_limited"
+  | "failed_verification"
+  | "header_mismatch"
+  | "protocol_violation"
+  | "abusive"
+  | "injection"
+  | "tampering";
+/** One thing a visitor did that added to their score, with the points it actually added. */
+export type BanSignal = { event: ScoringEvent | (string & {}); strength: SignalStrength; points: number; at: string };
+export type ScoreState = "clear" | "warning" | "throttled" | "ban";
+/** Why an address has the score it has (GET /scores/{ip_hash}). */
+export type ScoreExplanation = {
+  score: number;
+  state: ScoreState;
+  /** Hard-signal points inside the evidence window. */
+  hard_points: number;
+  /** Medium signals inside the evidence window. */
+  medium_events: number;
+  /** Normal answered replies in the last 24 hours. */
+  good_replies: number;
+  trusted: boolean;
+  signals: BanSignal[];
+};
+/** The score lookup: the explanation, plus the request history when the server sends it. */
+export type ScoreHistory = ScoreExplanation & { ip_hash: string; current_score?: number; events?: RequestRow[] };
+/** Body of POST /bans/{id}/lift when the ban was a mistake. */
+export type LiftBan = { mistake: boolean; note: string | null };
 
 export type Provider = {
   id: UUID;
@@ -307,6 +398,14 @@ export type Settings = {
     ban_escalation_hours: number[];
     permanent_flag_after: number;
     permanent_flag_window_days: number;
+    /** `monitor` records who would be banned without banning anyone. */
+    enforcement: "enforce" | "monitor";
+    soft_score_cap: number;
+    hard_points_for_ban: number;
+    medium_events_for_ban: number;
+    signal_window_s: number;
+    trusted_after_replies: number;
+    trusted_point_factor: number;
   };
   answer_mode: "single_pass" | "two_pass";
   test_spend_cap_usd: string;

@@ -8,12 +8,15 @@ from typing import TYPE_CHECKING
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, ValidationError
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, true
 
+from scb_core.abuse.events import BanSignal
 from scb_core.db.enums import BanKind, BanScope
 from scb_core.db.models import Ban
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from scb_core.abuse.identity import ClientIdentity
@@ -24,7 +27,20 @@ if TYPE_CHECKING:
     from scb_core.redis_store import RedisStore
     from scb_core.request_log import RequestLog
 
-__all__ = ["ActiveBan", "BanKind", "BanNotFound", "BanScope", "BanService"]
+__all__ = ["ActiveBan", "BanKind", "BanNotFound", "BanScope", "BanService", "load_signals"]
+
+LIFT_NOTE_MAX = 500
+
+
+def load_signals(raw: Sequence[object]) -> list[BanSignal]:
+    """The signals stored on a ban row, skipping any entry that no longer parses."""
+    signals: list[BanSignal] = []
+    for item in raw:
+        try:
+            signals.append(BanSignal.model_validate(item))
+        except ValidationError:
+            continue
+    return signals
 
 
 class BanNotFound(LookupError):
@@ -43,6 +59,11 @@ class ActiveBan(BaseModel):
     bot_id: UUID | None = None
     ends_at: datetime | None = None
     flagged_for_permanent: bool = False
+
+    @property
+    def reference(self) -> str:
+        """Short code a visitor can quote to an admin, e.g. ``B-1A2B3C4D``."""
+        return f"B-{self.id.hex[:8].upper()}"
 
     def retry_after_s(self, now: datetime) -> int | None:
         """Seconds until the ban ends, or None for open-ended bans."""
@@ -101,7 +122,11 @@ class BanService:
         return max(found, key=lambda ban: ban.ends_at or datetime.max.replace(tzinfo=now.tzinfo))
 
     async def impose_temporary(
-        self, identity: ClientIdentity, reason: str, bot: BotView | None = None
+        self,
+        identity: ClientIdentity,
+        reason: str,
+        bot: BotView | None = None,
+        signals: Sequence[BanSignal] = (),
     ) -> ActiveBan:
         """Automatic ban for crossing the threshold; escalates with repeat offences.
 
@@ -116,17 +141,22 @@ class BanService:
         network = ipaddress.ip_network(identity.network, strict=False)
         scope = BanScope.BOT if bot else BanScope.INSTALL
         window_start = now - timedelta(days=policy.permanent_flag_window_days)
+        stored = [signal.model_dump(mode="json") for signal in signals]
         evidence = await self._log.recent_security_ids(identity.ip_hash, now - self.EVIDENCE_WINDOW)
         async with self._database.session() as session:
             await session.execute(
                 select(func.pg_advisory_xact_lock(func.hashtextextended(str(network), 0)))
             )
+            # One automatic ban per network at a time: a request with no bot
+            # (e.g. a challenge) must not stack an escalated install-wide ban on
+            # top of a bot ban that is already in force, and a bot request is
+            # already covered by an install-wide ban.
+            same_scope = or_(Ban.scope == BanScope.INSTALL, Ban.bot_id == bot.id) if bot else true()
             existing = await session.scalar(
                 select(Ban)
                 .where(
                     Ban.network == network,
-                    Ban.scope == scope,
-                    Ban.bot_id == bot.id if bot else Ban.bot_id.is_(None),
+                    same_scope,
                     Ban.lifted_at.is_(None),
                     or_(Ban.ends_at.is_(None), Ban.ends_at > now),
                 )
@@ -141,6 +171,7 @@ class BanService:
                     Ban.network == network,
                     Ban.kind == BanKind.TEMPORARY,
                     Ban.starts_at >= window_start,
+                    Ban.false_positive.is_(False),
                 )
             )
             prior = int(prior or 0)
@@ -155,6 +186,7 @@ class BanService:
                 ends_at=now + policy.ban_duration(prior),
                 flagged_for_permanent=prior + 1 >= policy.permanent_flag_bans,
                 evidence_request_ids=evidence,
+                signals=stored,
             )
             return await self._save(session, row)
 
@@ -185,14 +217,35 @@ class BanService:
         async with self._database.session() as session:
             return await self._save(session, row)
 
-    async def lift(self, ban_id: UUID) -> None:
+    async def lift(
+        self, ban_id: UUID, *, mistake: bool = False, note: str | None = None
+    ) -> str | None:
+        """End a ban now and return its ``ip_hash`` (None for manual bans).
+
+        ``mistake`` marks a false positive: the ban no longer counts towards
+        escalation or the permanent flag and its own permanent flag is cleared,
+        as is the flag of any later ban of the network that only reached the
+        count because of it. A ban already lifted keeps its first lift time,
+        so an admin can still mark it a mistake later. ``note`` (cut to 500
+        characters) is kept with the lift.
+        """
         async with self._database.session() as session:
             row = await session.get(Ban, ban_id, with_for_update=True)
             if row is None:
                 raise BanNotFound(str(ban_id))
-            row.lifted_at = self._clock.now()
+            if row.lifted_at is None:
+                row.lifted_at = self._clock.now()
+            if note:
+                row.lift_note = note[:LIFT_NOTE_MAX]
+            if mistake:
+                row.false_positive = True
+                row.flagged_for_permanent = False
+                await session.flush()
+                await self._recount_flags(session, row)
+            ip_hash = row.ip_hash
             await session.commit()
         await self.rebuild_mirror()
+        return ip_hash
 
     async def confirm_permanent(self, ban_id: UUID, admin_id: UUID | None = None) -> ActiveBan:
         """Turn a ban flagged for permanence into a permanent one (admin decision)."""
@@ -226,6 +279,40 @@ class BanService:
                 pipe.hset(self._key(), mapping={str(b.id): b.model_dump_json() for b in bans})
             pipe.incr(self._version_key())
             await pipe.execute()
+
+    async def _recount_flags(self, session: AsyncSession, mistaken: Ban) -> None:
+        """Clear permanent flags that counted a ban now known to be a mistake.
+
+        A temporary ban is flagged when it and the network's other temporary
+        bans in the window before it reach ``permanent_flag_bans``. Each later
+        flagged ban of the network is counted again without the false positives.
+        """
+        if mistaken.kind is not BanKind.TEMPORARY:
+            return
+        policy = await self._policies.current()
+        window = timedelta(days=policy.permanent_flag_window_days)
+        flagged = await session.scalars(
+            select(Ban).where(
+                Ban.network == mistaken.network,
+                Ban.flagged_for_permanent.is_(True),
+                Ban.starts_at >= mistaken.starts_at,
+                Ban.starts_at <= mistaken.starts_at + window,
+            )
+        )
+        for ban in list(flagged):
+            counted = await session.scalar(
+                select(func.count())
+                .select_from(Ban)
+                .where(
+                    Ban.network == ban.network,
+                    Ban.kind == BanKind.TEMPORARY,
+                    Ban.false_positive.is_(False),
+                    Ban.starts_at >= ban.starts_at - window,
+                    Ban.starts_at <= ban.starts_at,
+                )
+            )
+            if int(counted or 0) < policy.permanent_flag_bans:
+                ban.flagged_for_permanent = False
 
     async def _save(self, session: AsyncSession, row: Ban) -> ActiveBan:
         """Commit a new ban in the caller's transaction, then mirror it to Redis."""

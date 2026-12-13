@@ -4,25 +4,97 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
 
-permissions:
-  contents: read
+# Least privilege: nothing by default; each job asks only for what it needs.
+permissions: {}
 
-# The "ci-" prefix keeps this group apart from the caller's: when release.yml
-# calls this workflow, github.workflow is "release", and sharing the caller's
-# group would deadlock.
+# The "ci-" prefix keeps this group apart from other workflows' groups. A newer push
+# to the same branch or pull request cancels the older run; main always runs to the end.
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  # One uv version everywhere: CI and the worker/api images.
+  UV_VERSION: "0.11.32"
+  # Same Node major as the build stage in dashboard/Dockerfile.
+  NODE_VERSION: "24"
+  FORCE_COLOR: "1"
 
 jobs:
-  python:
-    name: Python (lint, types, tests)
-    runs-on: ubuntu-latest
+  ruff:
+    name: Ruff lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      # Ruff needs only the dev tools, not the whole workspace.
+      - name: Lint
+        run: uv run --locked --only-group dev ruff check --output-format=github .
+
+  ruff-format:
+    name: Ruff format
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - name: Check formatting
+        run: uv run --locked --only-group dev ruff format --check --diff .
+
+  mypy:
+    name: Mypy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - name: Install
+        run: uv sync --all-packages --locked
+      # Each package's tests live in a "tests" package, so type-check them one at a time.
+      - name: Type-check core
+        run: uv run --locked mypy core/src core/tests conftest.py
+      - name: Type-check api
+        run: uv run --locked mypy api/src api/tests
+      - name: Type-check worker
+        run: uv run --locked mypy worker/src worker/tests
+
+  pytest:
+    name: Pytest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
+    permissions:
+      contents: read
+    # The same Postgres + pgvector and Redis images as deploy/compose.yaml.
     services:
       postgres:
-        image: pgvector/pgvector:pg17
+        image: pgvector/pgvector:1.0.0-pg17
         env:
           POSTGRES_USER: scb
           POSTGRES_PASSWORD: scb
@@ -31,12 +103,12 @@ jobs:
         ports:
           - 5432
         options: >-
-          --health-cmd "pg_isready -U scb"
+          --health-cmd "pg_isready -U scb -d scb_test"
           --health-interval 2s
           --health-timeout 5s
           --health-retries 30
       redis:
-        image: redis:8-alpine
+        image: redis:8.8.6-alpine
         ports:
           - 6379
         options: >-
@@ -46,39 +118,28 @@ jobs:
           --health-retries 30
     steps:
       - uses: actions/checkout@v7
-
-      - name: Point the tests at the service ports
-        run: |
-          echo "TEST_DATABASE_URL=postgresql+asyncpg://scb:scb@localhost:${{ job.services.postgres.ports['5432'] }}/scb_test" >> "$GITHUB_ENV"
-          echo "TEST_REDIS_URL=redis://localhost:${{ job.services.redis.ports['6379'] }}/15" >> "$GITHUB_ENV"
-
+        with:
+          persist-credentials: false
       - uses: astral-sh/setup-uv@v10.4.2
         with:
+          version: ${{ env.UV_VERSION }}
           enable-cache: true
-
+          cache-dependency-glob: uv.lock
       - name: Install
         run: uv sync --all-packages --locked
-
-      - name: Lint
-        run: uv run ruff check .
-
-      - name: Format
-        run: uv run ruff format --check .
-
-      # Each package's tests live in a "tests" package, so type-check them one at a time.
-      - name: Type-check
-        run: |
-          uv run mypy core/src core/tests conftest.py
-          uv run mypy api/src api/tests
-          uv run mypy worker/src worker/tests
-
       - name: Test
-        run: uv run pytest
+        env:
+          # Read by scb_core.testing; the host ports are the ones Docker picked above.
+          TEST_DATABASE_URL: postgresql+asyncpg://scb:scb@localhost:${{ job.services.postgres.ports['5432'] }}/scb_test
+          TEST_REDIS_URL: redis://localhost:${{ job.services.redis.ports['6379'] }}/15
+        run: uv run --locked pytest
 
   node:
-    name: ${{ matrix.project }}
-    runs-on: ubuntu-latest
+    name: ${{ matrix.project }} (lint, types, tests, build)
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -88,27 +149,92 @@ jobs:
         working-directory: ${{ matrix.project }}
     steps:
       - uses: actions/checkout@v7
-
-      # Skips cleanly until the project exists on this branch.
-      - uses: actions/setup-node@v7
-        if: hashFiles(format('{0}/package.json', matrix.project)) != ''
         with:
-          node-version: 24
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
           cache: npm
           cache-dependency-path: ${{ matrix.project }}/package-lock.json
-
       - name: Install
-        if: hashFiles(format('{0}/package.json', matrix.project)) != ''
-        run: npm ci
-
+        run: npm ci --no-audit --no-fund
       - name: Lint
-        if: hashFiles(format('{0}/package.json', matrix.project)) != ''
         run: npm run lint
-
+      - name: Type-check
+        run: npx --no-install tsc --noEmit
       - name: Test
-        if: hashFiles(format('{0}/package.json', matrix.project)) != ''
         run: npm test
-
       - name: Build
-        if: hashFiles(format('{0}/package.json', matrix.project)) != ''
         run: npm run build
+
+  docs:
+    # The same strict build as the docs workflow, so a broken link fails the pull
+    # request instead of the publish after merge.
+    name: Docs build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - name: Build (strict)
+        run: uv run --locked --only-group docs mkdocs build --strict
+
+  python-audit:
+    # Known vulnerabilities in the locked runtime Python dependencies (uv.lock).
+    # torch and torchvision come from the PyTorch CPU index, which pip-audit cannot
+    # look up; the Trivy scan of the built images in the release workflow covers them.
+    name: Python dependency audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - name: Export the locked runtime dependencies
+        run: >-
+          uv export --locked --all-packages --no-dev --no-emit-workspace
+          --format requirements-txt --output-file "$RUNNER_TEMP/requirements.txt"
+      - name: pip-audit
+        run: >-
+          uvx --from "pip-audit==2.10.1" pip-audit
+          --disable-pip --progress-spinner off
+          --requirement "$RUNNER_TEMP/requirements.txt"
+
+  node-audit:
+    # Known HIGH or CRITICAL vulnerabilities in the production npm dependencies.
+    name: npm audit (${{ matrix.project }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [widget, dashboard]
+    defaults:
+      run:
+        working-directory: ${{ matrix.project }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: npm audit
+        run: npm audit --omit=dev --audit-level=high

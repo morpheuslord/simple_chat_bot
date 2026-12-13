@@ -40,6 +40,7 @@ flowchart LR
 | [Providers and pricing](providers.md) | Connect providers and keep the price table right |
 | [Settings](settings.md) | Gateway policy, answer mode, defaults, key rotation |
 | [Users and access](admins.md) | Add users, set their role and per-area access, reset two-factor |
+| [Access and security](security.md) | Turn on the remote console, see signed-in devices, make recovery codes |
 | [Your account](admins.md#your-account) | See your own access, change your password |
 
 What you see depends on your role: pages your account cannot open are left out of
@@ -52,9 +53,9 @@ the menu, and pages you can only read have no change controls. See
 |---|---|
 | Default | `http://127.0.0.1:8090` on the Docker host |
 | LAN | Set `DASHBOARD_BIND` to the host's LAN IP. See the [LAN http note](../operations/troubleshooting.md#dashboard-over-lan-http). |
-| Remote | VPN, or a Cloudflare Tunnel route behind Cloudflare Access ([setup](../getting-started/cloudflare.md#optional-dashboard-behind-cloudflare-access)) |
+| Remote | The [remote console](../getting-started/remote-console.md): its own Cloudflare tunnel, optionally behind Cloudflare Access. A VPN to your network also works. |
 
-Always on: password login, TOTP, HttpOnly SameSite=Strict cookies, CSRF protection, login rate limiting. See [Admin login](../flows/admin-login.md).
+Always on: password login, optional TOTP with recovery codes, HttpOnly SameSite=Strict cookies, CSRF protection, login rate limiting, a 30-minute idle timeout and a 12-hour session limit. See [Admin login](../flows/admin-login.md).
 
 ## The audit trail
 

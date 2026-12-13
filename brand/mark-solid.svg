@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-labelledby="t">
+  <title id="t">Simple Chat Bot</title>
+  <path d="M10 14a8 8 0 0 1 8-8h22a8 8 0 0 1 8 8v20a8 8 0 0 1-8 8H24l-10 9v-9.6A8 8 0 0 1 10 34z" fill="#1C2030"/>
+  <circle cx="50" cy="12" r="9" fill="#3341D6"/>
+</svg>

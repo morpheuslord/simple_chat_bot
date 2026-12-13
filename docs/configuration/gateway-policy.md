@@ -15,6 +15,22 @@ The install-wide scoring and ban policy. Stored in the `settings` table under th
 | `permanent_flag_after` | 3 | Temporary bans in the window that flag an address for permanent review (1 to 100). Stored as `permanent_flag_bans`. |
 | `permanent_flag_window_days` | 30 | The window for counting temporary bans (1 to 365 days) |
 
+## Graded bans
+
+These fields decide when a high score is allowed to become a ban. How they work together is explained on [Scoring and bans](../concepts/scoring-and-bans.md#how-a-ban-is-decided). The form and the stored policy use the same names.
+
+| Field | Default | Meaning |
+|---|---|---|
+| `enforcement` | `enforce` | `enforce` bans when the score and the evidence both call for it. `monitor` bans nobody automatically: a ban that was due is written to the app log as a warning and the visitor stays throttled. |
+| `soft_score_cap` | 30 | Soft signals (off topic, sensitive, not in the knowledge, sending too fast) can raise a score this far and no further (1 to 1000). Must be at or above `throttle_at`. Keep it below `ban_at`, or soft signals alone can reach the ban score. |
+| `hard_points_for_ban` | 10 | Hard points (failed human checks, forged headers, protocol violations, tampering) needed inside the evidence window before a ban (1 to 1000). |
+| `medium_events_for_ban` | 4 | Or this many medium events (abusive or prompt-injection messages) inside the window (1 to 100). |
+| `signal_window_s` | 3600 | The evidence window in seconds: how far back hard and medium signals count (60 to 604800). |
+| `trusted_after_replies` | 5 | Normal answered replies in the last 24 hours after which a visitor's address is trusted (1 to 1000). |
+| `trusted_point_factor` | 0.5 | Soft and medium points for a trusted visitor are multiplied by this (0 to 1). Hard points always count in full. 0 means trusted visitors collect no soft or medium points at all. |
+
+A ban needs both: a score at or above `ban_at`, and in the window either `hard_points_for_ban` hard points or `medium_events_for_ban` medium events. With the defaults and no trust credit, four tampered session keys in quick succession (40 points, all hard) ban, and so do five injection attempts (40 points, five medium events). Any number of off-topic questions does not: they stop at a score of 30.
+
 ## How the numbers interact
 
 ```mermaid
@@ -22,23 +38,27 @@ flowchart LR
     S["Score"] -->|"below 10"| N["Normal"]
     S -->|"10 to 19"| W["Warning notice"]
     S -->|"20 to 34"| T["1 message per 30 s<br/>plus re-verify"]
-    S -->|"35 and up"| B["Temporary ban<br/>1 h, 24 h, 168 h"]
+    S -->|"35 and up"| E{"Enough hard or<br/>medium evidence?"}
+    E -->|no| T
+    E -->|yes| B["Temporary ban<br/>1 h, 24 h, 168 h"]
     B -->|"3 bans in 30 days"| P["Flag for permanent review"]
 ```
 
-Because the score decays with a half-life of 60 minutes, a single injection attempt (8 points) is down to 4 after an hour and nearly nothing after half a day. A burst of several events in a few minutes is what gets an address banned. Policy changes apply within about 30 seconds, because the gateway caches the stored policy for that long.
+Because the score decays with a half-life of 60 minutes, a single injection attempt (8 points) is down to 4 after an hour and nearly nothing after half a day. A burst of several hard or medium events in a few minutes is what gets an address banned; soft events alone stop at the soft cap. Policy changes apply within about 30 seconds, because the gateway caches the stored policy for that long.
 
 ## Tuning guidance
 
 | You want | Change |
 |---|---|
-| Quicker bans for obvious abuse | Lower `ban_at` (for example 25), or raise weights of `injection` and `abusive` per bot |
+| Quicker bans for obvious abuse | Lower `ban_at` (for example 25) together with `soft_score_cap`, raise weights of `injection` and `abusive` per bot, or lower `medium_events_for_ban` |
 | More forgiveness for confused users | Raise `warn_at` and `throttle_at`, shorten the half-life |
+| Fewer bans of analysts and security testers | Raise `medium_events_for_ban`, or lower `trusted_point_factor` |
+| To try new numbers without banning anyone | Set `enforcement` to `monitor`, watch the app log for `would ban`, then switch back |
 | Less risk to shared addresses | Keep `permanent_flag_after` at 3 or higher. Permanent bans always need an admin anyway. |
 | Longer first-ban punishment | Change the first entry in `ban_escalation_hours` |
 
 !!! warning "Keep thresholds in order"
-    `warn_at` at or below `throttle_at` at or below `ban_at`. The dashboard validates this (strictly below) and the API returns `422 validation_error` otherwise. Units: the dashboard form uses minutes and hours, the stored policy uses seconds. The admin API translates between them.
+    `warn_at` at or below `throttle_at` at or below `ban_at`, and `soft_score_cap` at or above `throttle_at`. The dashboard checks this (the three thresholds strictly in order) and the API returns `422 validation_error` otherwise. Units: the dashboard form uses minutes and hours, the stored policy uses seconds. The admin API translates between them.
 
 ## Related settings (same page)
 

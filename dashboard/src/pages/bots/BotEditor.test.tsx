@@ -241,7 +241,7 @@ describe("Bot editor look controls", () => {
   it("requires the three main colours", async () => {
     const { user } = setup("/bots/11111111-1111-1111-1111-111111111111?step=look");
     await user.clear(await screen.findByLabelText("Accent"));
-    expect(screen.getByText("Use #rrggbb, for example #2563EB.")).toBeInTheDocument();
+    expect(screen.getByText("Use #rrggbb, for example #3341D6.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Reset Accent/ })).not.toBeInTheDocument();
   });
 

@@ -242,7 +242,7 @@ describe("BotForm look", () => {
     expect(BotForm.normalizeLook([1, 2])).toEqual(BotForm.defaultLook());
     // A copy: changing it leaves the defaults alone.
     BotForm.defaultLook().colors.accent = "#FF0000";
-    expect(BotForm.defaultLook().colors.accent).toBe("#2563EB");
+    expect(BotForm.defaultLook().colors.accent).toBe("#3341D6");
   });
 
   it("always sends the whole look, with one-line texts trimmed", () => {

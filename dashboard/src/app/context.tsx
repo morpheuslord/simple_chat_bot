@@ -39,6 +39,10 @@ export interface AuthState {
   can: (area: Area, level?: Level) => boolean;
   insecure: boolean;
   loading: boolean;
+  /** Single-use two-factor recovery codes the signed-in user has left (0 when none were made). */
+  recoveryCodesLeft: number;
+  /** True after the server ended a session that was in use (expired, revoked elsewhere): the sign-in page says so. */
+  sessionEnded: boolean;
   /** Set when a refused call showed that this account's access changed mid-session. */
   notice: string | null;
   dismissNotice: () => void;
@@ -46,6 +50,8 @@ export interface AuthState {
   /** Reads /auth/me again; signs out when the session has ended. `reason` leads the notice if access changed. */
   refresh: (reason?: string) => Promise<void>;
   signOut: () => Promise<void>;
+  /** Drops the local session without asking the server, for when the server already ended it on purpose. */
+  forget: () => void;
 }
 const AuthContext = createContext<AuthState | null>(null);
 export function useAuth(): AuthState {
@@ -86,8 +92,16 @@ function AuthProvider({ services, children }: { services: Services; children: Re
   }, [services]);
 
   const [notice, setNotice] = useState<string | null>(null);
+  const [sessionEnded, setSessionEnded] = useState(false);
 
-  const clear = useCallback(() => {
+  const current = useRef(session);
+  useEffect(() => {
+    current.current = session;
+  }, [session]);
+
+  /** `ended`: the server ended a session that was in use, so the sign-in page explains why it is back. */
+  const clear = useCallback((ended = false) => {
+    setSessionEnded(ended && current.current !== null);
     setSessionState(null);
     setNotice(null);
     queryClient.clear();
@@ -95,10 +109,6 @@ function AuthProvider({ services, children }: { services: Services; children: Re
 
   // One /auth/me at a time, however many calls were refused together.
   const refreshing = useRef<Promise<void> | null>(null);
-  const current = useRef(session);
-  useEffect(() => {
-    current.current = session;
-  }, [session]);
   const refresh = useCallback((reason?: string) => {
     refreshing.current ??= services.api
       .me()
@@ -111,7 +121,7 @@ function AuthProvider({ services, children }: { services: Services; children: Re
         setSessionState(s);
       })
       .catch((e: unknown) => {
-        if (e instanceof ApiError && e.status === 401) clear();
+        if (e instanceof ApiError && e.status === 401) clear(true);
       })
       .finally(() => {
         refreshing.current = null;
@@ -120,7 +130,7 @@ function AuthProvider({ services, children }: { services: Services; children: Re
   }, [services, queryClient, clear]);
 
   useEffect(() => {
-    services.signal.listen((event, error) => (event === "ended" ? clear() : void refresh(error?.message)));
+    services.signal.listen((event, error) => (event === "ended" ? clear(true) : void refresh(error?.message)));
     return () => services.signal.listen(null);
   }, [services, clear, refresh]);
 
@@ -132,11 +142,14 @@ function AuthProvider({ services, children }: { services: Services; children: Re
       can: (area, level = "view") => access.can(area, level),
       insecure,
       loading: !checked && !session,
+      recoveryCodesLeft: session?.recovery_codes_left ?? 0,
+      sessionEnded,
       notice,
       dismissNotice: () => setNotice(null),
       setSession: (s) => {
         setSessionState(s);
         setNotice(null);
+        setSessionEnded(false);
         if (s.insecure_transport !== undefined) setInsecure(s.insecure_transport);
         queryClient.clear();
       },
@@ -150,8 +163,12 @@ function AuthProvider({ services, children }: { services: Services; children: Re
         services.api.client.setCsrfToken(null);
         clear();
       },
+      forget: () => {
+        services.api.client.setCsrfToken(null);
+        clear();
+      },
     };
-  }, [session, insecure, checked, notice, queryClient, services, clear, refresh]);
+  }, [session, insecure, checked, notice, sessionEnded, queryClient, services, clear, refresh]);
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 

@@ -1,4 +1,4 @@
-"""The ``scb-api`` command: serve, migrate, healthcheck and bot setup."""
+"""The ``scb-api`` command: serve, migrate, healthcheck, bot setup and the console tunnel."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import asyncio
 import importlib
 import os
 import pwd
+import signal
 import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -65,7 +66,7 @@ class PrivilegeDrop:
             raise PrivilegeError(
                 f"{self._media_dir} is not writable by {self._user} ({uid}:{gid}). "
                 f"On the host run: chown -R {uid}:{gid} "
-                '"${SCB_DATA_DIR:-/root/simple_bot_data}/media"'
+                '"$SCB_DATA_DIR/media" (SCB_DATA_DIR is set in .env)'
             )
 
     def _claim_media(self, uid: int, gid: int) -> None:
@@ -134,6 +135,11 @@ class ScbApiCli:
         health.add_argument("--port", type=int, default=8080)
         health.add_argument("--host", default="127.0.0.1")
 
+        commands.add_parser(
+            "console-tunnel",
+            help="run cloudflared for the console's own domain while remote access is on",
+        )
+
         bots = commands.add_parser("bots", help="manage bots")
         bot_commands = bots.add_subparsers(dest="bot_command", required=True)
         create = bot_commands.add_parser("create", help="create a bot and print its public id")
@@ -150,6 +156,8 @@ class ScbApiCli:
                 return asyncio.run(self._migrate())
             if args.command == "healthcheck":
                 return self._healthcheck(args.host, args.port)
+            if args.command == "console-tunnel":
+                return asyncio.run(self._console_tunnel())
             return asyncio.run(self._create_bot(args.name, args.origins))
         except ValidationError as exc:
             # Settings errors hide their input values, so this never prints a secret.
@@ -209,6 +217,49 @@ class ScbApiCli:
         except httpx.HTTPError:
             return 1
         return 0 if response.status_code == 200 else 1
+
+    async def _console_tunnel(self, stop: asyncio.Event | None = None) -> int:
+        """Supervise cloudflared for the console until SIGTERM or SIGINT (or `stop`)."""
+        from scb_core.clock import Clock
+        from scb_core.crypto import KeyDerivation, SecretBox
+        from scb_core.db import Database
+        from scb_core.redis_store import RedisStore
+
+        from scb_api.admin.services.remote_access import (
+            CloudflaredLauncher,
+            CloudflaredReadiness,
+            ConsoleTunnelSupervisor,
+            RedisConnectorStatus,
+            SqlRemoteAccessStore,
+        )
+
+        settings = self._settings()
+        stop = stop or asyncio.Event()
+        loop = asyncio.get_running_loop()
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            loop.add_signal_handler(sig, stop.set)
+        database = Database(settings.database_url)
+        redis = RedisStore(settings.redis_url)
+        supervisor = ConsoleTunnelSupervisor(
+            SqlRemoteAccessStore(database),
+            SecretBox.from_key_derivation(KeyDerivation.from_settings(settings)),
+            RedisConnectorStatus(redis),
+            CloudflaredLauncher(settings.cloudflared_path),
+            CloudflaredReadiness(),
+            Clock(),
+            poll_s=settings.console_tunnel_poll_s,
+        )
+        self._out.write("console tunnel supervisor started\n")
+        self._out.flush()
+        try:
+            await supervisor.run(stop)
+        finally:
+            for sig in (signal.SIGTERM, signal.SIGINT):
+                loop.remove_signal_handler(sig)
+            await redis.close()
+            await database.dispose()
+        self._out.write("console tunnel supervisor stopped\n")
+        return 0
 
     async def _create_bot(self, name: str, origins: list[str]) -> int:
         from scb_core.bots import BotConfig, BotRepository, InvalidOrigin
