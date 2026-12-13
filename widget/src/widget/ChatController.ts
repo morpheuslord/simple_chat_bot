@@ -47,10 +47,22 @@ export function inTime(seconds: number): string {
   return `in about ${hours} hour${hours === 1 ? "" : "s"}`;
 }
 
+// A longer wait in plain words, for a paused chat: "in about 20 minutes",
+// "in about an hour", "in about 5 hours", "in about 3 days".
+export function waitText(seconds: number): string {
+  const s = Math.max(1, Math.round(seconds));
+  if (s < 3600) return inTime(s);
+  const hours = Math.round(s / 3600);
+  if (hours < 36) return hours === 1 ? "in about an hour" : `in about ${hours} hours`;
+  return `in about ${Math.round(hours / 24)} days`;
+}
+
 const MESSAGES = {
   warning: "Please keep your questions about this product. Repeated misuse may block this chat.",
-  blocked: "This chat is not available to you right now.",
-  blockedUntil: (seconds: number) => `This chat is not available to you right now. You can try again ${inTime(seconds)}.`,
+  // retry_after_s from the server; null when the pause has no set end.
+  paused: (seconds: number | null) =>
+    `Chat is paused for this connection. You can try again ${seconds === null ? "later" : waitText(seconds)}.`,
+  pausedReference: "If you think this is a mistake, contact the site owner and quote this reference:",
   unavailable: "The assistant is unavailable right now. Your message was not lost.",
   unknown: "Something went wrong on our side. Your message was not lost.",
   badRequest: "That message could not be sent. Please rephrase it and try again.",
@@ -91,7 +103,10 @@ const MESSAGES = {
 //   error offer "Try again" with the same message;
 // - an expired session is renewed quietly once before anything is said;
 // - a rate limit says when the next message can go (Retry-After if given)
-//   and offers "Send again" once the wait is over.
+//   and offers "Send again" once the wait is over;
+// - a blocked visitor is told plainly that chat is paused for this
+//   connection, when to try again ("later" when the pause has no set end)
+//   and the reference to quote to the site owner, if the server sent one.
 export class ChatController {
   private panel: ChatPanel | null = null;
   private transcript: TranscriptEntry[] = [];
@@ -388,7 +403,9 @@ export class ChatController {
         this.startCooldown(error.retryAfter, text);
         break;
       case "blocked":
-        this.view.addMessage("system", error.retryAfter ? MESSAGES.blockedUntil(error.retryAfter) : MESSAGES.blocked);
+        // Replaces any notice offering an action: nothing can be sent now.
+        this.dropNotice();
+        this.view.addPausedNotice(MESSAGES.paused(error.retryAfter), error.reference, MESSAGES.pausedReference);
         this.view.setBlocked(true);
         break;
       case "bad_request":

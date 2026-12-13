@@ -646,6 +646,22 @@ export class ChatPanel {
     return row;
   }
 
+  // The notice for a visitor whose chat is paused: what happened and when to
+  // come back, then the reference code to quote to the site owner, if any.
+  // It sits in the log, whose polite live region reads it out like any notice.
+  addPausedNotice(text: string, reference: string | null, referenceLead: string): HTMLElement {
+    const row = this.addNotice(text, "warn");
+    row.classList.add("scb-paused");
+    if (reference) {
+      const line = this.el("span", "scb-ref-line", `${referenceLead} `);
+      const code = this.el("code", "scb-ref", reference);
+      code.setAttribute("dir", "ltr");
+      line.appendChild(code);
+      (row.querySelector(".scb-bubble") ?? row).appendChild(line);
+    }
+    return row;
+  }
+
   // A calm line under the typing dots while an answer takes a while.
   setSlow(text: string | null): void {
     if (text === null || !this.typing.isConnected) {

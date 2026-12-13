@@ -125,6 +125,9 @@ export class ApiError extends Error {
     public readonly status: number,
     public readonly retryAfter: number | null = null,
     public readonly detail: string | null = null,
+    // A ban's reference code (e.g. "B-1A2B3C4D") the visitor can quote to the
+    // site owner; only a "blocked" answer carries one, and it may be missing.
+    public readonly reference: string | null = null,
   ) {
     super(code);
     this.name = "ApiError";
