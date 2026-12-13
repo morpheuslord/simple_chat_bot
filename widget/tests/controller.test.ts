@@ -456,7 +456,7 @@ describe("error codes", () => {
     await settle();
     h.server.queueChat(() => err("blocked", 403));
     await h.send("a");
-    expect(h.texts().at(-1)).toMatch(/not available/i);
+    expect(h.texts().at(-1)).toBe("Chat is paused for this connection. You can try again later.");
     expect(h.host.querySelector<HTMLTextAreaElement>("textarea")?.disabled).toBe(true);
     expect(h.host.querySelector<HTMLButtonElement>(".scb-send")?.disabled).toBe(true);
   });
@@ -595,7 +595,7 @@ describe("starter questions", () => {
     h.server.queueChat(() => err("blocked", 403));
     chips(h)[0]?.click();
     await settle();
-    expect(h.texts().at(-1)).toBe("This chat is not available to you right now.");
+    expect(h.texts().at(-1)).toBe("Chat is paused for this connection. You can try again later.");
     expect(h.host.querySelector<HTMLTextAreaElement>("textarea")?.disabled).toBe(true);
   });
 
