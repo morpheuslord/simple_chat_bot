@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, ValidationError
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, true
 
 from scb_core.abuse.events import BanSignal
 from scb_core.db.enums import BanKind, BanScope
@@ -147,12 +147,16 @@ class BanService:
             await session.execute(
                 select(func.pg_advisory_xact_lock(func.hashtextextended(str(network), 0)))
             )
+            # One automatic ban per network at a time: a request with no bot
+            # (e.g. a challenge) must not stack an escalated install-wide ban on
+            # top of a bot ban that is already in force, and a bot request is
+            # already covered by an install-wide ban.
+            same_scope = or_(Ban.scope == BanScope.INSTALL, Ban.bot_id == bot.id) if bot else true()
             existing = await session.scalar(
                 select(Ban)
                 .where(
                     Ban.network == network,
-                    Ban.scope == scope,
-                    Ban.bot_id == bot.id if bot else Ban.bot_id.is_(None),
+                    same_scope,
                     Ban.lifted_at.is_(None),
                     or_(Ban.ends_at.is_(None), Ban.ends_at > now),
                 )

@@ -137,7 +137,7 @@ class Harness:
         return await ScoreKeeper(self.store, self.clock).current(self.identity().ip_hash)
 
     async def ban(self) -> ActiveBan | None:
-        return await self.factory.bans.check(self.identity(), None)
+        return await self.factory.bans.check(self.identity(), self.bot)
 
     async def exempt(self, network: str) -> None:
         await self.factory.exemptions.add(network, "test")

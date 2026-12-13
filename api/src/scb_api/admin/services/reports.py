@@ -479,10 +479,9 @@ class SqlBanReader:
             evidence_request_ids=list(row.evidence_request_ids),
             lifted_at=row.lifted_at,
             active=active,
-            # Columns added by migration v0008 (graded bans).
-            signals=signals_out(getattr(row, "signals", None) or []),
-            false_positive=bool(getattr(row, "false_positive", False)),
-            lift_note=getattr(row, "lift_note", None),
+            signals=signals_out(row.signals or []),
+            false_positive=bool(row.false_positive),
+            lift_note=row.lift_note,
         )
 
     async def list_bans(

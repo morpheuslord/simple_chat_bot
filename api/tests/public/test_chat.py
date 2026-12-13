@@ -273,9 +273,10 @@ class TestDecisions:
         key = await harness.session_key()
         assert (await harness.chat(key, 1)).status_code == 200
         other = await harness.session_key()
-        await harness.configure(lambda c: c.score_weights.__setitem__("injection", 40))
+        # Graded bans need hard evidence: four injection attempts in one window.
+        await harness.configure(lambda c: c.score_weights.__setitem__("injection", 10))
         harness.responder.queue.append(
-            ChatReply(text="x", label=ReplyLabel.INJECTION, events=[ScoringEvent.INJECTION])
+            ChatReply(text="x", label=ReplyLabel.INJECTION, events=[ScoringEvent.INJECTION] * 4)
         )
         assert (await harness.chat(other, 1)).status_code == 200
         assert await harness.ban() is not None

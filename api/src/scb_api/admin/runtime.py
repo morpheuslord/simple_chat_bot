@@ -168,16 +168,10 @@ class AdminRuntime:
         exemptions: ExemptionList,
         policies: GatewayPolicyStore,
     ) -> AbuseInspector:
-        """The gateway's AbuseGuard, for score explanations and forgiving mistaken bans.
+        """The gateway's AbuseGuard, for score explanations and forgiving mistaken bans."""
+        from scb_core.abuse.signals import SignalLog
 
-        The ignores below cover the window before the graded-ban guard (SignalLog,
-        explain, forgive) is merged into core; they are no-ops afterwards.
-        """
-        from scb_core.abuse.signals import (  # type: ignore[import-not-found,unused-ignore]
-            SignalLog,
-        )
-
-        guard = AbuseGuard(  # type: ignore[call-arg,unused-ignore]
+        guard = AbuseGuard(
             scores=scores,
             signals=SignalLog(self._redis, self._clock),
             bans=bans,
@@ -186,7 +180,7 @@ class AdminRuntime:
             store=self._redis,
             clock=self._clock,
         )
-        return guard  # type: ignore[return-value,unused-ignore]
+        return guard
 
     def build(self) -> FastAPI:
         return AdminAppFactory(self.config(), self.services()).build()
