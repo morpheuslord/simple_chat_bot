@@ -4,6 +4,7 @@ import type { Settings } from "../api/types";
 import { useApi, useAuth } from "../app/context";
 import { ReadOnlyNote } from "../components/access";
 import { Badge, Banner, ConfirmButton, ErrorNote, FormSection, Loading, PageHead, SelectField, TextField, Toggle } from "../components/ui";
+import { LIMIT_RANGES } from "../lib/botForm";
 import { Format } from "../lib/format";
 import "../styles/pages.css";
 
@@ -20,17 +21,18 @@ interface PolicyField {
   /** Accepts a fraction such as 0.5 instead of a whole number. */
   decimal?: boolean;
 }
+/** Bounds match the server's GatewayPolicy form, so a value the form accepts is one the server accepts. */
 const POLICY_FIELDS: PolicyField[] = [
-  { key: "score_half_life_minutes", label: "Score half-life (minutes)", min: 1, max: 100000, group: "score" },
-  { key: "warn_at", label: "Warn at score", min: 1, max: 100000, group: "score" },
-  { key: "throttle_at", label: "Throttle at score", min: 1, max: 100000, group: "score" },
-  { key: "ban_at", label: "Temporary ban at score", min: 1, max: 100000, group: "score" },
+  { key: "score_half_life_minutes", label: "Score half-life (minutes)", min: 1, max: 10080, group: "score" },
+  { key: "warn_at", label: "Warn at score", min: 1, max: 1000, group: "score" },
+  { key: "throttle_at", label: "Throttle at score", min: 1, max: 1000, group: "score" },
+  { key: "ban_at", label: "Temporary ban at score", min: 1, max: 1000, group: "score" },
   { key: "throttle_seconds", label: "Throttle: seconds between messages", min: 1, max: 3600, group: "score" },
   { key: "permanent_flag_after", label: "Temporary bans before a permanent-ban review", min: 1, max: 100, group: "score" },
-  { key: "permanent_flag_window_days", label: "Counted over this many days", min: 1, max: 3650, group: "score" },
-  { key: "soft_score_cap", label: "Soft signal cap", min: 1, max: 100000, group: "graded", hint: "Off-topic, sensitive or too-fast messages alone can raise a score this far and no further. Keep it below the ban score." },
-  { key: "hard_points_for_ban", label: "Hard points needed to ban", min: 1, max: 100000, group: "graded", hint: "Points from forged headers, failed human checks or tampering needed inside the window before anyone is banned." },
-  { key: "medium_events_for_ban", label: "Medium signals needed to ban", min: 1, max: 1000, group: "graded", hint: "Or this many abusive or instruction-override messages inside the window." },
+  { key: "permanent_flag_window_days", label: "Counted over this many days", min: 1, max: 365, group: "score" },
+  { key: "soft_score_cap", label: "Soft signal cap", min: 1, max: 1000, group: "graded", hint: "Off-topic, sensitive or too-fast messages alone can raise a score this far and no further. Keep it below the ban score." },
+  { key: "hard_points_for_ban", label: "Hard points needed to ban", min: 1, max: 1000, group: "graded", hint: "Points from forged headers, failed human checks or tampering needed inside the window before anyone is banned." },
+  { key: "medium_events_for_ban", label: "Medium signals needed to ban", min: 1, max: 100, group: "graded", hint: "Or this many abusive or instruction-override messages inside the window." },
   { key: "signal_window_s", label: "Evidence window (seconds)", min: 60, max: 604800, group: "graded", hint: "How far back hard and medium signals count. 3600 is one hour." },
   { key: "trusted_after_replies", label: "Good replies before trust", min: 1, max: 1000, group: "graded", hint: "Visitors who got this many normal answers in the last day are trusted." },
   { key: "trusted_point_factor", label: "Trusted point factor", min: 0, max: 1, group: "graded", decimal: true, hint: "Soft and medium points for trusted visitors are multiplied by this, from 0 to 1. Hard points always count in full." },
@@ -48,6 +50,8 @@ const ENFORCEMENT_OPTIONS: { value: Enforcement; label: string }[] = [
   { value: "enforce", label: "Enforce: ban when the evidence is there" },
   { value: "monitor", label: "Monitor only: record who would be banned without banning anyone" },
 ];
+/** Ban lengths for repeat offences: up to 6 steps, each at most a year in hours (server GatewayPolicy). */
+const ESCALATION = { maxSteps: 6, maxHours: 24 * 365 } as const;
 const LIMIT_FIELDS = ["max_message_chars", "messages_per_session", "bot_messages_per_minute", "daily_spend_cap_usd", "history_turns", "max_output_tokens", "answer_timeout_s"] as const;
 const LIMIT_LABELS: Record<(typeof LIMIT_FIELDS)[number], string> = {
   max_message_chars: "Max message length (characters)",
@@ -85,9 +89,9 @@ export class SettingsForm {
 
   static parseEscalation(text: string): number[] | null {
     const parts = text.split(",").map((p) => p.trim()).filter(Boolean);
-    if (parts.length < 1 || parts.length > 10) return null;
+    if (parts.length < 1 || parts.length > ESCALATION.maxSteps) return null;
     const nums = parts.map(Number);
-    return nums.every((n) => Number.isInteger(n) && n >= 1 && n <= 87600) ? nums : null;
+    return nums.every((n) => Number.isInteger(n) && n >= 1 && n <= ESCALATION.maxHours) ? nums : null;
   }
 
   static validate(d: SettingsDraft): Record<string, string> {
@@ -103,11 +107,16 @@ export class SettingsForm {
     if (!e.warn_at && !e.throttle_at && !(w < t)) e.throttle_at = "Set this above the warn score.";
     if (!e.throttle_at && !e.ban_at && !(t < b)) e.ban_at = "Set this above the throttle score.";
     if (!e.throttle_at && !e.soft_score_cap && Number(d.policy.soft_score_cap) < t) e.soft_score_cap = "Set this at or above the throttle score.";
-    if (!SettingsForm.parseEscalation(d.escalation)) e.escalation = "Enter hours separated by commas, such as 1, 24, 168.";
+    if (!SettingsForm.parseEscalation(d.escalation)) e.escalation = "Enter up to 6 whole hours from 1 to 8760, separated by commas, such as 1, 24, 168.";
     if (!/^\d{1,6}(\.\d{1,6})?$/.test(d.testCap.trim())) e.testCap = "Enter an amount such as 1.00. Use 0 to turn test runs off.";
     for (const k of LIMIT_FIELDS) {
       const text = d.limits[k]!.trim();
-      if (k === "daily_spend_cap_usd" ? !/^\d{1,6}(\.\d{1,6})?$/.test(text) || Number(text) <= 0 : !/^\d{1,7}$/.test(text) || Number(text) < 1) e[`limits.${k}`] = "Enter a number above 0.";
+      if (k === "daily_spend_cap_usd") {
+        if (!/^\d{1,6}(\.\d{1,2})?$/.test(text) || Number(text) <= 0 || Number(text) > 100000) e[`limits.${k}`] = "Enter an amount above 0, up to 100000, such as 2.00.";
+      } else {
+        const { min, max } = LIMIT_RANGES[k];
+        if (!/^\d{1,6}$/.test(text) || Number(text) < min || Number(text) > max) e[`limits.${k}`] = `Enter a whole number from ${min} to ${max}.`;
+      }
     }
     return e;
   }
@@ -228,7 +237,7 @@ function SettingsEditor({ settings }: { settings: Settings }) {
             {POLICY_FIELDS.filter((f) => f.group === "score").map((f) => (
               <TextField key={f.key} label={f.label} inputMode="numeric" value={d.policy[f.key] ?? ""} onChange={(v) => setPolicy(f.key, v)} error={errors[f.key]} />
             ))}
-            <TextField label="Ban length for repeat offences (hours)" hint="One value per offence, separated by commas." value={d.escalation} onChange={(v) => { setSaved(false); setD({ ...d, escalation: v }); }} error={errors.escalation} />
+            <TextField label="Ban length for repeat offences (hours)" hint="One value per offence, up to 6, separated by commas." value={d.escalation} onChange={(v) => { setSaved(false); setD({ ...d, escalation: v }); }} error={errors.escalation} />
           </div>
         </FormSection>
 
