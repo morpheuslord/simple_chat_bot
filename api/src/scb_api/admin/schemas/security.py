@@ -7,7 +7,8 @@ from decimal import Decimal
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from pydantic import Field
+from pydantic import Field, computed_field
+from scb_core.abuse import ScoreState
 
 from .common import ApiModel, MoneyOut, Network, ProviderKind, ReplyLabel, StageName
 
@@ -77,8 +78,44 @@ class RequestFilter(ApiModel):
     min_score_delta: Annotated[int, Field(ge=-1000, le=1000)] | None = None
 
 
-class BanOut(ApiModel):
+SignalStrengthName = Literal["soft", "medium", "hard"]
+
+
+class BanSignalOut(ApiModel):
+    """One scored event kept as evidence for a ban or a score."""
+
+    event: str
+    strength: SignalStrengthName
+    points: float
+    at: datetime
+
+
+class SignalSummary(ApiModel):
+    """Totals of a signal list, worked out from the list itself."""
+
+    signals: list[BanSignalOut] = Field(default_factory=list)
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def hard_points(self) -> float:
+        return round(sum(s.points for s in self.signals if s.strength == "hard"), 2)
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def soft_points(self) -> float:
+        return round(sum(s.points for s in self.signals if s.strength == "soft"), 2)
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def medium_events(self) -> int:
+        return sum(1 for s in self.signals if s.strength == "medium")
+
+
+class BanOut(SignalSummary):
+    """A ban, with the reference visitors quote and the signals that led to it."""
+
     id: UUID
+    reference: str
     network: str
     ip_hash: str | None
     scope: Literal["install", "bot"]
@@ -92,6 +129,15 @@ class BanOut(ApiModel):
     evidence_request_ids: list[int]
     lifted_at: datetime | None
     active: bool
+    false_positive: bool = False  # lifted as a mistake; no longer counts towards escalation
+    lift_note: str | None = None
+
+
+class BanLift(ApiModel):
+    """Optional body of a lift. `mistake` marks a false positive and forgives the score."""
+
+    mistake: bool = False
+    note: Annotated[str, Field(max_length=500)] | None = None
 
 
 class BanCreate(ApiModel):
@@ -116,6 +162,19 @@ class ExemptionCreate(ApiModel):
 
 
 class ScoreHistoryOut(ApiModel):
+    """The live score of a network, why it stands where it does, and its scored requests."""
+
     ip_hash: str
     current_score: float
+    state: ScoreState = ScoreState.CLEAR
+    hard_points: float = 0
+    medium_events: int = 0
+    good_replies: int = 0
+    trusted: bool = False
+    signals: list[BanSignalOut] = Field(default_factory=list)
     events: list[RequestRow]
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def score(self) -> float:
+        return self.current_score

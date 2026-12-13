@@ -6,13 +6,14 @@ from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import Depends, Path, Query, Request
+from fastapi import Body, Depends, Path, Query, Request
 from scb_core.db.enums import AdminArea
 
 from ..ports import AdminRecord, BanAdminService, RequestLogService
 from ..schemas.common import Page, PageParams, ReplyLabel, page_params
 from ..schemas.security import (
     BanCreate,
+    BanLift,
     BanOut,
     ExemptionCreate,
     ExemptionOut,
@@ -149,9 +150,19 @@ class BanRoutes(RouteGroup):
     async def permanent_review(self, page: Paging) -> Page[BanOut]:
         return await self._bans.permanent_review(page)
 
-    async def lift(self, ban_id: UUID, request: Request) -> BanOut:
-        ban = await self._bans.lift(ban_id)
-        await self._audit.record(request, "ban.lift", ban_id=ban_id, network=ban.network)
+    async def lift(
+        self, ban_id: UUID, request: Request, body: Annotated[BanLift | None, Body()] = None
+    ) -> BanOut:
+        """Lift a ban. An optional body `{"mistake": true, "note": "..."}` marks it a false
+        positive; without a body this is a plain lift."""
+        ban = await self._bans.lift(ban_id, body)
+        await self._audit.record(
+            request,
+            "ban.lift",
+            ban_id=ban_id,
+            network=ban.network,
+            mistake=bool(body and body.mistake),
+        )
         return ban
 
     async def confirm(self, ban_id: UUID, request: Request) -> BanOut:
