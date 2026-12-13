@@ -3,17 +3,21 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import uuid
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from scb_core.abuse import (
+    STRENGTH,
     BanNotFound,
     BanService,
+    BanSignal,
     ExemptionList,
     GatewayPolicy,
     IdentityResolver,
+    ScoringEvent,
     StaticPolicySource,
 )
+from scb_core.abuse.bans import load_signals
 from scb_core.clock import FrozenClock
 from scb_core.db import Database
 from scb_core.db.enums import BanKind, BanScope
@@ -271,3 +275,99 @@ class TestExemptions:
 
     def test_ip_network_parsing_matches_identity(self) -> None:
         assert ipaddress.ip_network(RESOLVER.network_of("2001:db8::1")).prefixlen == 64
+
+
+def signal(event: ScoringEvent, points: float, at: datetime) -> BanSignal:
+    return BanSignal(event=event, strength=STRENGTH[event], points=points, at=at)
+
+
+class TestGradedBans:
+    async def test_signals_are_stored_and_read_back(
+        self, bans: BanService, database: Database, clock: FrozenClock
+    ) -> None:
+        visitor = ident("198.51.100.60")
+        signals = [
+            signal(ScoringEvent.OFF_TOPIC, 1.5, clock.now() - timedelta(minutes=5)),
+            signal(ScoringEvent.TAMPERING, 20, clock.now()),
+        ]
+        ban = await bans.impose_temporary(visitor, "tampering", signals=signals)
+        async with database.session() as session:
+            row = await session.get(Ban, ban.id)
+        assert row is not None
+        assert row.signals == [s.model_dump(mode="json") for s in signals]
+        assert load_signals(row.signals) == signals
+        assert row.false_positive is False and row.lift_note is None
+
+    async def test_bans_without_signals_store_an_empty_list(
+        self, bans: BanService, database: Database
+    ) -> None:
+        ban = await bans.impose_temporary(ident("198.51.100.61"), "x")
+        manual = await bans.impose_manual("10.61.0.0/16", "range")
+        async with database.session() as session:
+            rows = [await session.get(Ban, ban.id), await session.get(Ban, manual.id)]
+        assert [r.signals for r in rows if r is not None] == [[], []]
+
+    def test_load_signals_skips_entries_that_no_longer_parse(self) -> None:
+        good = signal(ScoringEvent.INJECTION, 8, datetime(2026, 1, 1, tzinfo=UTC))
+        raw = [good.model_dump(mode="json"), {"event": "gone"}, "junk"]
+        assert load_signals(raw) == [good]
+
+    async def test_lift_returns_ip_hash(self, bans: BanService) -> None:
+        visitor = ident("198.51.100.62")
+        ban = await bans.impose_temporary(visitor, "x")
+        assert await bans.lift(ban.id, mistake=True) == visitor.ip_hash
+        manual = await bans.impose_manual("10.62.0.0/16", "range")
+        assert await bans.lift(manual.id) is None
+
+    async def test_mistaken_lift_marks_the_row(
+        self, bans: BanService, database: Database, clock: FrozenClock
+    ) -> None:
+        visitor = ident("198.51.100.63")
+        for _ in range(2):
+            ban = await bans.impose_temporary(visitor, "x")
+            await bans.lift(ban.id)
+        third = await bans.impose_temporary(visitor, "x")
+        assert third.flagged_for_permanent
+        await bans.lift(third.id, mistake=True, note="n" * 600)
+        async with database.session() as session:
+            row = await session.get(Ban, third.id)
+        assert row is not None
+        assert row.lifted_at == clock.now()
+        assert row.false_positive is True
+        assert row.flagged_for_permanent is False
+        assert row.lift_note == "n" * 500
+        assert await bans.check(visitor, None) is None
+
+    async def test_plain_lift_is_not_a_false_positive(
+        self, bans: BanService, database: Database
+    ) -> None:
+        ban = await bans.impose_temporary(ident("198.51.100.64"), "x")
+        await bans.lift(ban.id)
+        async with database.session() as session:
+            row = await session.get(Ban, ban.id)
+        assert row is not None and row.false_positive is False and row.lift_note is None
+
+    async def test_mistaken_ban_does_not_escalate_the_next_one(
+        self, bans: BanService, clock: FrozenClock
+    ) -> None:
+        visitor = ident("198.51.100.65")
+        first = await bans.impose_temporary(visitor, "injection")
+        await bans.lift(first.id, mistake=True, note="security tester")
+        clock.advance(timedelta(minutes=10))
+        second = await bans.impose_temporary(visitor, "tampering")
+        assert second.ends_at == clock.now() + timedelta(hours=1)
+
+    async def test_mistaken_bans_do_not_count_towards_the_permanent_flag(
+        self, bans: BanService, clock: FrozenClock
+    ) -> None:
+        visitor = ident("198.51.100.66")
+        for _ in range(3):
+            ban = await bans.impose_temporary(visitor, "x")
+            await bans.lift(ban.id, mistake=True)
+        clock.advance(timedelta(minutes=1))
+        real = [await bans.impose_temporary(visitor, "x")]
+        for _ in range(2):
+            assert real[-1].ends_at is not None
+            clock.advance(real[-1].ends_at - clock.now() + timedelta(seconds=1))
+            real.append(await bans.impose_temporary(visitor, "x"))
+        assert [b.flagged_for_permanent for b in real] == [False, False, True]
