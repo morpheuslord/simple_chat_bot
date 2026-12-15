@@ -67,8 +67,9 @@ export class RemoteForm {
     return { domain: ra.console_domain ?? "", token: "", replacing: false, team: ra.access_team_domain ?? "", aud: ra.access_aud ?? "" };
   }
 
-  /** True when the form asks for a token: none is stored, or the person chose Replace. */
+  /** True when the form asks for a token: none is stored, or the person chose Replace. Never when the environment sets it. */
   static wantsToken(d: RemoteDraft, ra: RemoteAccess): boolean {
+    if (ra.token_from_environment) return false;
     return !ra.token_set || d.replacing;
   }
 
@@ -82,11 +83,14 @@ export class RemoteForm {
   static validate(d: RemoteDraft, ra: RemoteAccess): Partial<Record<keyof RemoteDraft, string>> {
     const e: Partial<Record<keyof RemoteDraft, string>> = {};
     const domain = d.domain.trim().toLowerCase();
-    if (!domain) e.domain = "Enter the console's domain, such as console.example.com.";
-    else {
-      const problem = RemoteForm.hostProblem(domain);
-      if (problem) e.domain = problem;
-      else if (domain === ra.chat_domain.trim().toLowerCase()) e.domain = `Use a different domain from the chat (${ra.chat_domain}). The chat keeps its own tunnel.`;
+    // A domain set by CONSOLE_DOMAIN is checked by the server, not here.
+    if (!ra.console_domain_from_environment) {
+      if (!domain) e.domain = "Enter the console's domain, such as console.example.com.";
+      else {
+        const problem = RemoteForm.hostProblem(domain);
+        if (problem) e.domain = problem;
+        else if (domain === ra.chat_domain.trim().toLowerCase()) e.domain = `Use a different domain from the chat (${ra.chat_domain}). The chat keeps its own tunnel.`;
+      }
     }
     if (RemoteForm.wantsToken(d, ra)) {
       const token = d.token.trim();
@@ -111,7 +115,7 @@ export class RemoteForm {
   static toUpdate(d: RemoteDraft, ra: RemoteAccess): RemoteAccessUpdate {
     return {
       enabled: true,
-      console_domain: d.domain.trim().toLowerCase(),
+      console_domain: ra.console_domain_from_environment ? ra.console_domain : d.domain.trim().toLowerCase(),
       tunnel_token: RemoteForm.wantsToken(d, ra) ? d.token.trim() : null,
       access_team_domain: ra.access_from_environment ? ra.access_team_domain : d.team.trim().toLowerCase() || null,
       access_aud: ra.access_from_environment ? ra.access_aud : d.aud.trim() || null,
@@ -288,10 +292,23 @@ function RemoteAccessEditor({ ra }: { ra: RemoteAccess }) {
             spellCheck={false}
             value={d.domain}
             onChange={(domain) => edit({ domain })}
+            readOnly={ra.console_domain_from_environment}
             error={errors.domain}
-            hint={`The hostname you routed to this console in Cloudflare. Not the chat domain (${ra.chat_domain}).`}
+            hint={
+              ra.console_domain_from_environment
+                ? "Set by CONSOLE_DOMAIN in the server environment, so change it there."
+                : `The hostname you routed to this console in Cloudflare. Not the chat domain (${ra.chat_domain}).`
+            }
           />
-          {ra.token_set && !d.replacing ? (
+          {ra.token_from_environment ? (
+            <div className="field">
+              <span className="lbl" id="tunnel-token-label">Tunnel token</span>
+              <div className="row" role="group" aria-labelledby="tunnel-token-label">
+                <Badge tone="ok">Saved</Badge>
+                <span className="hint">Set by CONSOLE_TUNNEL_TOKEN in the server environment, so change it there.</span>
+              </div>
+            </div>
+          ) : ra.token_set && !d.replacing ? (
             <div className="field">
               <span className="lbl" id="tunnel-token-label">Tunnel token</span>
               <div className="row" role="group" aria-labelledby="tunnel-token-label">

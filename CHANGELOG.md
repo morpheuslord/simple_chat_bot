@@ -25,8 +25,10 @@ refuses a release whose tag does not match all of them.
   off-topic or sensitive questions alone no longer ban anyone. Bans you set by
   hand are not affected.
 - New compose service `console-tunnel`. It runs from the API image, stays idle
-  until you turn remote access on in the dashboard, and needs nothing in
-  `.env`. Take the new `deploy/compose.yaml` when you upgrade.
+  until you turn remote access on in the dashboard. Its domain and token can
+  go in `.env` (`CONSOLE_DOMAIN`, `CONSOLE_TUNNEL_TOKEN`) or be entered in the
+  dashboard. Take the new `deploy/compose.yaml` and `.env.example` when you
+  upgrade.
 
 ### Added
 - New look, "Margin", across the dashboard and the chat widget, with a new
@@ -41,6 +43,12 @@ refuses a release whose tag does not match all of them.
 - Remote console: reach the dashboard on its own domain through its own
   Cloudflare Tunnel, behind Cloudflare Access, without touching the chat
   tunnel. Set it up and check it under Access and security.
+- Separate domain and tunnel token for the admin dashboard in `.env`:
+  `CONSOLE_DOMAIN` and `CONSOLE_TUNNEL_TOKEN`, passed to `api-admin` and
+  `console-tunnel`. Set, they win over and lock the console domain and tunnel
+  token fields under Access and security, the same way `CF_ACCESS_*` lock the
+  Access fields. The token is never returned by the API. Remote access is
+  still switched on in the dashboard.
 
 - Graded bans, so real visitors who ask a lot of off-topic or probing
   questions are not banned. Every scored event is soft (off topic, sensitive,
@@ -94,6 +102,14 @@ refuses a release whose tag does not match all of them.
 - The dashboard and the chat widget fail gracefully: a lost connection, an
   expired session or an unavailable service shows a clear message and a way
   to retry instead of a blank page or a stuck spinner.
+- Release images: the api, worker and dashboard images upgrade their OS
+  packages at build time, so fixable HIGH and CRITICAL findings in the base
+  images (glibc, OpenSSL, zstd, musl, BusyBox, curl, libxml2, libxslt, expat,
+  zlib, Brotli) no longer block the release scan.
+- Release workflow: each architecture's image is scanned for its own platform.
+  The arm64 image was scanned as linux/amd64 and failed with "no child with
+  platform linux/amd64". All digests are now scanned before the job fails, so
+  one run shows every finding.
 
 ## [0.1.3] - 2026-12-11
 

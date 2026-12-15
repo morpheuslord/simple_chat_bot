@@ -8,6 +8,7 @@ from typing import Any
 
 import httpx
 import pytest
+from pydantic import SecretStr
 from scb_api.admin import AdminAppFactory
 from scb_api.admin.ports import ConnectorStatus, DomainProbeResult, RemoteAccessRecord
 from scb_api.admin.services.remote_access import (
@@ -145,6 +146,138 @@ class TestEndpoints:
             out = (await h.get("/system/remote-access")).json()
             assert out["access_from_environment"] is True
             assert (out["access_team_domain"], out["access_aud"]) == (TEAM, AUD)
+        finally:
+            await h.close()
+
+
+class TestEnvironmentConsoleSettings:
+    """CONSOLE_DOMAIN and CONSOLE_TUNNEL_TOKEN win over the stored values and lock them."""
+
+    ENV_DOMAIN = "admin.example.org"
+
+    async def open(
+        self, store: MemoryRemoteAccessStore, **config: Any
+    ) -> tuple[Harness, FakeProbe]:
+        h = Harness(**config)
+        probe = FakeProbe(DomainProbeResult(status=200, body="ok\n"))
+        build(h, store, connector_status=FakeStatus(), domain_probe=probe)
+        await h.open()
+        await h.add_admin()
+        await h.sign_in()
+        return h, probe
+
+    async def test_environment_domain_wins_and_is_flagged(self) -> None:
+        store = MemoryRemoteAccessStore(RemoteAccessRecord(console_domain=CONSOLE))
+        h, probe = await self.open(store, console_domain=self.ENV_DOMAIN)
+        try:
+            out = (await h.get("/system/remote-access")).json()
+            assert out["console_domain"] == self.ENV_DOMAIN
+            assert out["console_domain_from_environment"] is True
+            assert out["token_from_environment"] is False and out["token_set"] is False
+            await h.post("/system/remote-access/check")
+            assert probe.domains == [self.ENV_DOMAIN]
+        finally:
+            await h.close()
+
+    async def test_stored_values_show_without_the_environment(self, remote: Any) -> None:
+        h, _ = remote
+        out = (await h.put("/system/remote-access", json=body())).json()
+        assert out["console_domain"] == CONSOLE and out["token_set"] is True
+        assert out["console_domain_from_environment"] is False
+        assert out["token_from_environment"] is False
+
+    async def test_environment_token_counts_as_set(self) -> None:
+        h, _ = await self.open(MemoryRemoteAccessStore(), console_tunnel_token_set=True)
+        try:
+            out = (await h.get("/system/remote-access")).json()
+            assert out["token_set"] is True and out["token_from_environment"] is True
+            assert out["console_domain_from_environment"] is False
+        finally:
+            await h.close()
+
+    async def test_body_values_for_locked_fields_are_ignored(self) -> None:
+        sealed = FakeSealer().seal(b"stored-token", TOKEN_CONTEXT)
+        store = MemoryRemoteAccessStore(
+            RemoteAccessRecord(console_domain=CONSOLE, tunnel_token_sealed=sealed)
+        )
+        h, _ = await self.open(store, console_domain=self.ENV_DOMAIN, console_tunnel_token_set=True)
+        try:
+            r = await h.put(
+                "/system/remote-access",
+                json=body(console_domain="other.example.net", tunnel_token=TOKEN),
+            )
+            assert r.status_code == 200, r.text
+            assert store.record.console_domain == CONSOLE
+            assert store.record.tunnel_token_sealed == sealed
+            assert r.json()["console_domain"] == self.ENV_DOMAIN
+            # Clearing the token or giving a bad domain is ignored too, not an error.
+            r = await h.put(
+                "/system/remote-access",
+                json=body(console_domain="not a host", tunnel_token=""),
+            )
+            assert r.status_code == 200, r.text
+            assert store.record.tunnel_token_sealed == sealed
+            assert store.record.console_domain == CONSOLE
+            assert TOKEN not in str(h.audit.events)
+        finally:
+            await h.close()
+
+    async def test_unlocked_field_still_saves_next_to_a_locked_one(self) -> None:
+        store = MemoryRemoteAccessStore()
+        h, _ = await self.open(store, console_tunnel_token_set=True)
+        try:
+            r = await h.put("/system/remote-access", json=body(tunnel_token=None))
+            assert r.status_code == 200, r.text
+            assert store.record.console_domain == CONSOLE
+            assert store.record.tunnel_token_sealed is None
+            assert r.json()["enabled"] is True and r.json()["token_set"] is True
+        finally:
+            await h.close()
+
+    async def test_turns_on_with_environment_domain_and_token_only(self) -> None:
+        store = MemoryRemoteAccessStore()
+        h, _ = await self.open(store, console_domain=self.ENV_DOMAIN, console_tunnel_token_set=True)
+        try:
+            r = await h.put("/system/remote-access", json={"enabled": True})
+            assert r.status_code == 200, r.text
+            out = r.json()
+            assert out["enabled"] is True and out["token_set"] is True
+            assert out["console_domain"] == self.ENV_DOMAIN
+            assert store.record.enabled is True
+            assert store.record.console_domain is None
+            assert store.record.tunnel_token_sealed is None
+        finally:
+            await h.close()
+
+    async def test_without_the_environment_turning_on_still_needs_both(self) -> None:
+        h = Harness()
+        build(h, MemoryRemoteAccessStore())
+        await h.open()
+        try:
+            await h.add_admin()
+            await h.sign_in()
+            r = await h.put("/system/remote-access", json={"enabled": True})
+            assert r.status_code == 422
+            assert {"body.console_domain", "body.tunnel_token"} <= set(
+                str(field.get("path")) for field in r.json()["error"]["fields"]
+            )
+        finally:
+            await h.close()
+
+    async def test_environment_domain_is_the_console_host(self) -> None:
+        h = Harness(console_domain=self.ENV_DOMAIN, console_tunnel_token_set=True)
+        store = MemoryRemoteAccessStore(RemoteAccessRecord(enabled=True, console_domain=CONSOLE))
+        build(h, store)
+        await h.open(f"https://{self.ENV_DOMAIN}")
+        try:
+            await h.add_admin()
+            r = await h.post(
+                "/auth/login",
+                json={"email": "owner@example.com", "password": "correct horse battery staple"},
+                headers=CONSOLE_HEADERS,
+            )
+            assert r.status_code == 200, r.text
+            assert r.headers["set-cookie"].startswith("__Host-scb_pending=")
         finally:
             await h.close()
 
@@ -378,6 +511,29 @@ class TestSupervisor:
         stop.set()
         await t.sup.run(stop)
         assert t.launcher.started[0][1].terminated and t.status.cleared
+
+    async def test_environment_token_is_used_instead_of_the_stored_one(self) -> None:
+        t = Tunnel()
+        env = "eyJlbnYi" + "e" * 60
+        t.sup = ConsoleTunnelSupervisor(
+            t.store,
+            t.sealer,
+            t.status,
+            t.launcher,
+            t.readiness,
+            t.clock,
+            env_token=SecretStr(env),
+            poll_s=10,
+        )
+        assert (await t.sup.step()).detail == "Remote access is off."
+        assert t.launcher.started == []
+        t.store.record = RemoteAccessRecord(enabled=True)  # nothing stored at all
+        assert (await t.sup.step()).state == "connected"
+        t.enable()  # a stored token changes nothing
+        await t.sup.step()
+        assert [tok for tok, _ in t.launcher.started] == [env]
+        t.store.record.tunnel_token_sealed = b"garbage"  # never opened
+        assert (await t.sup.step()).state == "connected"
 
     def test_token_goes_only_in_the_environment(self) -> None:
         launcher = CloudflaredLauncher(environ={"PATH": "/bin", "APP_MASTER_KEY": "secret"})

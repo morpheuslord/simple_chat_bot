@@ -200,8 +200,8 @@ class RemoteAccessRoutes(RouteGroup):
             fields=sorted(body.model_fields_set),
             enabled=out.enabled,
             console_domain=out.console_domain,
-            connector_replaced=bool(body.tunnel_token),
-            connector_removed=body.tunnel_token == "",
+            connector_replaced=bool(body.tunnel_token) and not out.token_from_environment,
+            connector_removed=body.tunnel_token == "" and not out.token_from_environment,
             access_configured=bool(out.access_team_domain and out.access_aud),
         )
         return await self._remote.get(self._secure_here(request))

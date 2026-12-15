@@ -118,10 +118,12 @@ has a port published to the internet.
 - The dashboard listens on 8080 for local use (published on `127.0.0.1:8090`
   by default, see `DASHBOARD_BIND`) and on 8088 for the console tunnel only.
   Port 8088 is never published on the host.
-- You set up the console tunnel's token, domain and Access settings in the
-  dashboard under **Access and security**. The token is stored sealed in the
-  database, and the page checks the connector, domain, Access and cookies for
-  you. See [Remote console](docs/getting-started/remote-console.md).
+- The console tunnel is a separate tunnel with its own hostname. Set its
+  domain and token in `.env` (`CONSOLE_DOMAIN`, `CONSOLE_TUNNEL_TOKEN`) or in
+  the dashboard under **Access and security**. Values from `.env` win and lock
+  those fields. A token pasted in the dashboard is stored sealed in the
+  database. You turn remote access on in the dashboard, and the page checks
+  the connector, domain, Access and cookies for you. See [Remote console](docs/getting-started/remote-console.md).
 
 Images (amd64 and arm64) are on GHCR:
 `ghcr.io/morpheuslord/simple-chat-bot-api`, `-worker` and `-dashboard`.

@@ -71,8 +71,8 @@ The server checks that Cloudflare reports the hostname you set here, so the widg
 The dashboard is private by default (published on `DASHBOARD_BIND` only). To
 reach it from outside, don't add it to the chat tunnel. Turn on the
 [remote console](remote-console.md) instead: a second tunnel that the stack runs
-for you, with its own token pasted in the dashboard, optionally behind
-Cloudflare Access.
+for you, with its own token (`CONSOLE_TUNNEL_TOKEN` in `.env`, or pasted in the
+dashboard), optionally behind Cloudflare Access.
 
 ## Checklist
 

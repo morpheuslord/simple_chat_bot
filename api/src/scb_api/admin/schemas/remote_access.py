@@ -25,7 +25,9 @@ def _blank_to_none(value: object) -> object:
 
 class RemoteAccessIn(ApiModel):
     """PUT /system/remote-access. `tunnel_token` is write-only: null or absent keeps
-    the stored one, "" removes it. Empty strings elsewhere mean "not set"."""
+    the stored one, "" removes it. Empty strings elsewhere mean "not set".
+    `console_domain` and `tunnel_token` are ignored while CONSOLE_DOMAIN and
+    CONSOLE_TUNNEL_TOKEN (respectively) are set in the environment."""
 
     enabled: bool
     console_domain: Annotated[str, Field(max_length=253)] | None = None
@@ -74,8 +76,10 @@ class RemoteAccessCheck(ApiModel):
 class RemoteAccessOut(ApiModel):
     enabled: bool
     console_domain: str | None
+    console_domain_from_environment: bool
     chat_domain: str
     token_set: bool
+    token_from_environment: bool
     access_team_domain: str | None
     access_aud: str | None
     access_from_environment: bool

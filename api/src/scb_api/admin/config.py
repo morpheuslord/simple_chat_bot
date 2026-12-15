@@ -25,6 +25,11 @@ class AdminConfig(BaseModel):
 
     # The public chat domain (CHAT_DOMAIN); the console domain must be another one.
     chat_domain: str = "chat.invalid"
+    # CONSOLE_DOMAIN: when set it wins over the stored console domain.
+    console_domain: str | None = None
+    # Whether CONSOLE_TUNNEL_TOKEN is set (it then wins over the stored token). The
+    # token itself is only read by the console-tunnel service, never by this app.
+    console_tunnel_token_set: bool = False
     # Key for hashing two-factor recovery codes (derived from the master key).
     # Left out (tests), it is derived from csrf_key instead.
     recovery_code_key: bytes | None = Field(default=None, min_length=32, repr=False)

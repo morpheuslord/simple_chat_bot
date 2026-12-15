@@ -11,7 +11,7 @@
 | `worker` | `simple-chat-bot-worker` | Ingestion, crawls, scheduled re-crawls and retention cleanup | no |
 | `dashboard` | `simple-chat-bot-dashboard` | nginx serving the React SPA, proxying `/api/`. Port 8080 is the local listener, port 8088 the console listener | yes, `DASHBOARD_BIND:DASHBOARD_PORT` (8080 only) |
 | `cloudflared` | `cloudflare/cloudflared` | Chat tunnel connector, token from `TUNNEL_TOKEN` | no |
-| `console-tunnel` | `simple-chat-bot-api` | Runs the remote console's tunnel connector with the token saved in the dashboard; idle while remote access is off | no |
+| `console-tunnel` | `simple-chat-bot-api` | Runs the remote console's tunnel connector with `CONSOLE_TUNNEL_TOKEN` or the token saved in the dashboard; idle while remote access is off | no |
 
 Every service is long-running, so nothing sits in an `exited` state and a compose manager reports the stack healthy. `api-public`, `worker`, `dashboard` and `console-tunnel` wait for `api-admin` to be healthy, which means the schema is already current when they start.
 

@@ -6,7 +6,7 @@ public hostname.
 | Tunnel | Compose service | Token lives in | Public hostname | Service URL |
 |---|---|---|---|---|
 | Chat (required) | `cloudflared` | `TUNNEL_TOKEN` in `.env` | `chat.example.com` | `http://api-public:8080` |
-| Console (optional) | `console-tunnel` | pasted in the dashboard, stored sealed | `console.example.com` | `http://dashboard:8088` |
+| Console (optional) | `console-tunnel` | `CONSOLE_TUNNEL_TOKEN` in `.env`, or pasted in the dashboard (stored sealed) | `console.example.com` | `http://dashboard:8088` |
 
 Both run on the stack's default compose network, so Cloudflare reaches each
 service by its compose name (`api-public`, `dashboard`). The dashboard's port
@@ -76,13 +76,21 @@ that port:
 2. Give it one public hostname, for example `console.example.com`, with
    service type HTTP and URL `dashboard:8088` (that is, `http://dashboard:8088`).
    Skip the connector install step: the `console-tunnel` service runs
-   cloudflared with the token you paste in step 4.
+   cloudflared with the token from step 4.
 3. Create a Cloudflare Access application for that hostname with an allow
    policy for your own identity only.
-4. In the dashboard, open Settings, Access and security. Paste the console
-   domain, the tunnel token, the Access team domain and the application's
-   audience (AUD) tag, turn remote access on and save. The connector check on that page shows
-   whether the tunnel connected.
+4. Give the stack the console domain and the tunnel token, one of two ways:
+   - in `.env`: set `CONSOLE_DOMAIN` and `CONSOLE_TUNNEL_TOKEN` (and
+     optionally `CF_ACCESS_TEAM_DOMAIN` and `CF_ACCESS_AUD`), then
+     `docker compose up -d`. Values set here win and show as locked in the
+     dashboard.
+   - in the dashboard: open Settings, Access and security and paste the
+     console domain, the tunnel token, the Access team domain and the
+     application's audience (AUD) tag.
+5. In the dashboard, open Settings, Access and security, turn remote access on
+   and save. Remote access is only switched on there, even when the values come
+   from `.env`. The connector check on that page shows whether the tunnel
+   connected.
 
 The full walk-through, including what each status check means, is in
 `docs/getting-started/remote-console.md`.

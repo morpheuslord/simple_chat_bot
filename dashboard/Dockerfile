@@ -15,6 +15,13 @@ RUN npm run build
 
 # nginx stable line; the version is pinned so a rebuild never changes it silently.
 FROM nginxinc/nginx-unprivileged:1.31.7-alpine3.24 AS runtime
+# Pull Alpine security fixes newer than the pinned base image (openssl, musl,
+# busybox, libxml2, zlib and the like), so the release scan does not fail on
+# fixable HIGH/CRITICAL findings between base image bumps. The base image runs
+# as the unprivileged nginx user (uid 101); switch back after the upgrade.
+USER root
+RUN apk upgrade --no-cache
+USER 101
 COPY dashboard/nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /build/dashboard/dist /usr/share/nginx/html
 # 8080 is the local listener; 8088 is reached only by the console tunnel.

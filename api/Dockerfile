@@ -60,7 +60,13 @@ RUN set -eu; \
 FROM python:3.12.16-slim-trixie AS runtime
 # Fixed uid/gid 10001, shared with the worker image. `scb-api serve` started as
 # root (api-admin in compose) chowns MEDIA_DIR to this user, then switches to it.
-RUN groupadd --system --gid 10001 app \
+# `upgrade` pulls Debian security fixes newer than the pinned base image
+# (glibc, openssl, zstd and the like) so the release scan stays clean between
+# base image bumps.
+RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --system --gid 10001 app \
     && useradd --system --uid 10001 --gid app --home-dir /home/app --create-home --shell /usr/sbin/nologin app \
     && mkdir -p /data/media \
     && chown app:app /data/media

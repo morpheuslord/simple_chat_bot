@@ -8,6 +8,7 @@ from pydantic import ValidationError
 from scb_core.settings import AppSettings, Environment, get_settings
 
 GOOD_KEY = base64.b64encode(bytes(range(32))).decode()
+TUNNEL_TOKEN = "eyJhIjoi" + "t" * 60
 
 REQUIRED_ENV = {
     "DATABASE_URL": "postgresql+asyncpg://scb:scb@db:5432/scb",
@@ -26,6 +27,8 @@ OPTIONAL_ENV = [
     "ADMIN_BOOTSTRAP_PASSWORD",
     "CF_ACCESS_TEAM_DOMAIN",
     "CF_ACCESS_AUD",
+    "CONSOLE_DOMAIN",
+    "CONSOLE_TUNNEL_TOKEN",
     "DASHBOARD_BIND",
     "OTEL_EXPORTER_OTLP_ENDPOINT",
 ]
@@ -240,6 +243,43 @@ class TestOtherValidation:
             build(cf_access_team_domain="team.cloudflareaccess.com")
         settings = build(cf_access_team_domain="team.cloudflareaccess.com", cf_access_aud="aud")
         assert settings.cf_access_enabled
+
+    def test_console_settings_are_optional_and_independent(self, env: pytest.MonkeyPatch) -> None:
+        settings = AppSettings()
+        assert settings.console_domain is None and settings.console_tunnel_token is None
+        env.setenv("CONSOLE_DOMAIN", "Console.Example.com.")
+        assert AppSettings().console_domain == "console.example.com"
+        assert AppSettings().console_tunnel_token is None
+        env.delenv("CONSOLE_DOMAIN")
+        env.setenv("CONSOLE_TUNNEL_TOKEN", TUNNEL_TOKEN)
+        settings = AppSettings()
+        assert settings.console_domain is None
+        assert settings.console_tunnel_token is not None
+        assert settings.console_tunnel_token.get_secret_value() == TUNNEL_TOKEN
+        assert TUNNEL_TOKEN not in repr(settings) + str(settings.model_dump())
+
+    def test_blank_console_settings_mean_unset(self, env: pytest.MonkeyPatch) -> None:
+        env.setenv("CONSOLE_DOMAIN", " ")
+        env.setenv("CONSOLE_TUNNEL_TOKEN", "")
+        settings = AppSettings()
+        assert settings.console_domain is None and settings.console_tunnel_token is None
+
+    @pytest.mark.parametrize(
+        "value",
+        ["https://console.example.com", "console", "10.0.0.1", "a b.com", "console.example.com/x"],
+    )
+    def test_console_domain_must_be_a_full_host(self, value: str) -> None:
+        with pytest.raises(ValidationError, match="CONSOLE_DOMAIN"):
+            build(console_domain=value)
+
+    def test_console_domain_must_not_be_the_chat_domain(self) -> None:
+        with pytest.raises(ValidationError, match="CHAT_DOMAIN"):
+            build(console_domain="CHAT.example.com")
+
+    def test_bad_console_tunnel_token_is_rejected_without_echoing_it(self) -> None:
+        with pytest.raises(ValidationError, match="CONSOLE_TUNNEL_TOKEN") as caught:
+            build(console_tunnel_token="too short!")
+        assert "too short!" not in str(caught.value)
 
     def test_unknown_variables_are_ignored(self, env: pytest.MonkeyPatch) -> None:
         env.setenv("SOMETHING_ELSE", "1")

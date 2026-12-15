@@ -493,6 +493,8 @@ type RemoteAccess = {
   token_set: boolean;                         // the tunnel token is write-only
   access_team_domain: string | null; access_aud: string | null;
   access_from_environment: boolean;           // CF_ACCESS_* set in the environment win
+  console_domain_from_environment: boolean;   // CONSOLE_DOMAIN set: console_domain holds it, locked
+  token_from_environment: boolean;            // CONSOLE_TUNNEL_TOKEN set: token_set is true, locked
   connector: { state: "not_deployed" | "stopped" | "starting" | "connected" | "error";
                connections: number; detail: string | null; updated_at: string | null };
   checks: { id: "connector" | "domain" | "access" | "cookies";
