@@ -10,9 +10,6 @@ refuses a release whose tag does not match all of them.
 
 ## [1.0.2] - 2026-12-15
 
-Collects changes until there is enough for a release. Version files stay at
-1.0.1 until then.
-
 ### Changed
 - `deploy/compose.yaml`: the `console-tunnel` service is now a plain
   `cloudflare/cloudflared` container, like the chat tunnel, instead of the API
