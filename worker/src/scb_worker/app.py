@@ -43,11 +43,13 @@ class WorkerSettings(BaseSettings):
     model_config = SettingsConfigDict(extra="ignore", case_sensitive=False)
 
     worker_concurrency: int = 1
-    worker_job_timeout_s: float = Field(default=1800.0, gt=0, allow_inf_nan=False)
-    # Time Docling may spend converting one document (every OCR pass together). Must stay
-    # at most CONVERSION_SHARE of the job timeout, so chunking, screening and embedding
-    # still fit in the job after a slow conversion.
+    worker_job_timeout_s: float = Field(default=3600.0, gt=0, allow_inf_nan=False)
+    # Time Docling may spend converting one document (every pass together): the base for
+    # any document, plus the per-page allowance for each PDF page. The total never goes
+    # past CONVERSION_SHARE of the job timeout, so chunking, screening and embedding still
+    # fit in the job after the slowest conversion; the base alone must fit there too.
     worker_document_timeout_s: float = Field(default=1200.0, gt=0, allow_inf_nan=False)
+    worker_document_timeout_per_page_s: float = Field(default=6.0, ge=0, allow_inf_nan=False)
     worker_threads: int = 4
     worker_recrawl_check_s: float = 300.0
     worker_retention_check_s: float = 3600.0
@@ -80,6 +82,15 @@ class WorkerSettings(BaseSettings):
             )
         return self
 
+    def processing_limits(self) -> ProcessingLimits:
+        """The processing caps these settings ask for, the conversion ceiling included."""
+        return ProcessingLimits(
+            max_page_images=50 if self.worker_page_images else 0,
+            document_timeout_s=self.worker_document_timeout_s,
+            document_timeout_per_page_s=self.worker_document_timeout_per_page_s,
+            max_document_timeout_s=self.worker_job_timeout_s * self.CONVERSION_SHARE,
+        )
+
 
 class WorkerApplication:
     """Builds the runner and its dependencies, and owns their cleanup."""
@@ -93,10 +104,7 @@ class WorkerApplication:
 
     def build_runner(self) -> WorkerRunner:
         tuning, settings = self._tuning, self._settings
-        limits = ProcessingLimits(
-            max_page_images=50 if tuning.worker_page_images else 0,
-            document_timeout_s=tuning.worker_document_timeout_s,
-        )
+        limits = tuning.processing_limits()
         chunker = KnowledgeChunker(limits.max_chunk_tokens)
         if tuning.worker_contextual_retrieval:
             logging.getLogger(__name__).warning(

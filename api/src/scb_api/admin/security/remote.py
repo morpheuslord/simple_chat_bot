@@ -5,6 +5,10 @@ Cloudflare Tunnel connector. Its settings live in the database and can be
 changed from the dashboard; CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUD in the
 environment, when set, win over the stored Access values, and CONSOLE_DOMAIN and
 CONSOLE_TUNNEL_TOKEN each win over the stored domain and token.
+
+With both CONSOLE_DOMAIN and CONSOLE_TUNNEL_TOKEN set, remote access is on
+until an owner turns it off in the dashboard; that choice is saved and wins
+from then on (see `RemoteAccessRecord.turned_on`).
 """
 
 from __future__ import annotations
@@ -36,9 +40,14 @@ def access_issuer_host(team_domain: str) -> str:
 
 @dataclass(frozen=True)
 class RemoteAccessView:
-    """The remote access settings in force right now (stored values, environment on top)."""
+    """The remote access settings in force right now (stored values, environment on top).
+
+    `enabled_from_environment` says remote access is on only because the
+    environment sets up the console and nobody has turned it off.
+    """
 
     enabled: bool = False
+    enabled_from_environment: bool = False
     console_domain: str | None = None
     token_set: bool = False
     access_team_domain: str | None = None
@@ -56,8 +65,10 @@ class RemoteAccessView:
         from_env = config.cloudflare_access_enabled
         domain_from_env = config.console_domain is not None
         token_from_env = config.console_tunnel_token_set
+        enabled = record.turned_on(domain_from_env and token_from_env)
         return cls(
-            enabled=record.enabled,
+            enabled=enabled,
+            enabled_from_environment=enabled and record.enabled is None,
             console_domain=config.console_domain if domain_from_env else record.console_domain,
             token_set=token_from_env or record.tunnel_token_sealed is not None,
             access_team_domain=config.cf_access_team_domain
@@ -77,7 +88,9 @@ class RemoteAccessSettings:
     """Reads the effective settings, cached for `CACHE` so requests do not each hit the database.
 
     A change saved through this process is seen at once (`invalidate`);
-    another process sees it within `CACHE`.
+    another process sees it within `CACHE`. The first time remote access is
+    found on only because of the environment, one line is logged saying so
+    (the app reads the settings once at startup, so it shows up there).
     """
 
     CACHE = timedelta(seconds=10)
@@ -88,10 +101,12 @@ class RemoteAccessSettings:
         self._clock = clock
         self._cached: tuple[datetime, RemoteAccessView] | None = None
         self._lock = asyncio.Lock()
+        self._announced = False
 
     async def current(self) -> RemoteAccessView:
-        """The settings in force. If they cannot be read, remote access counts as off
-        (environment Access still applies) and the next request tries again."""
+        """The settings in force. If they cannot be read, remote access counts as off,
+        even when the environment would turn it on (environment Access still
+        applies), and the next request tries again."""
         async with self._lock:
             now = self._clock.now()
             if self._cached is not None and now - self._cached[0] < self.CACHE:
@@ -100,9 +115,17 @@ class RemoteAccessSettings:
                 record = await self._store.load()
             except Exception:
                 log.warning("could not read the remote access settings", exc_info=True)
-                return RemoteAccessView.of(RemoteAccessRecord(), self._config)
+                # An explicit "off": an unreadable database must never open the console.
+                return RemoteAccessView.of(RemoteAccessRecord(enabled=False), self._config)
             view = RemoteAccessView.of(record, self._config)
             self._cached = (now, view)
+            if view.enabled_from_environment and not self._announced:
+                self._announced = True
+                log.info(
+                    "remote access is on for %s: CONSOLE_DOMAIN and CONSOLE_TUNNEL_TOKEN are "
+                    "set and it has not been turned off in the dashboard",
+                    view.console_domain,
+                )
             return view
 
     def invalidate(self) -> None:

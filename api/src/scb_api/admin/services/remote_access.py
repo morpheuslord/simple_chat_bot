@@ -72,7 +72,14 @@ _CHECK_STATES: dict[str, CheckState] = {
 
 
 class SqlRemoteAccessStore(SqlSettingRow[RemoteAccessRecord]):
-    """The `remote_access` row in `settings`; a missing or damaged row reads as "off"."""
+    """The `remote_access` row in `settings`.
+
+    `enabled` is kept only as a real true or false. A missing or damaged row,
+    or one whose `enabled` is anything else, reads as "never decided": what
+    that means is up to `RemoteAccessRecord.turned_on`. Every row the
+    dashboard has saved holds a true or false, so an older row with
+    `"enabled": false` stays off.
+    """
 
     KEY = SETTINGS_KEY
 
@@ -95,8 +102,9 @@ class SqlRemoteAccessStore(SqlSettingRow[RemoteAccessRecord]):
             item = value.get(name)
             return item if isinstance(item, str) and item else None
 
+        enabled = value.get("enabled")
         return RemoteAccessRecord(
-            enabled=value.get("enabled") is True,
+            enabled=enabled if isinstance(enabled, bool) else None,
             console_domain=text("console_domain"),
             tunnel_token_sealed=SqlSettingRow.unpack_sealed(
                 value.get("tunnel_token_sealed"), "tunnel token"
@@ -369,6 +377,7 @@ class RemoteAccessService:
         ]
         return RemoteAccessOut(
             enabled=view.enabled,
+            enabled_from_environment=view.enabled_from_environment,
             console_domain=view.console_domain,
             chat_domain=self._config.chat_domain,
             token_set=view.token_set,
@@ -388,10 +397,13 @@ class RemoteAccessService:
     def _connector_check(view: RemoteAccessView, connector: ConnectorOut) -> RemoteAccessCheck:
         title = "Tunnel connector"
         table: dict[ConnectorState, tuple[CheckState, str]] = {
+            # The compose stack's console-tunnel is a plain cloudflared container and never
+            # reports here, so no report is not a fault: say where to look instead.
             "not_deployed": (
-                "fail" if view.enabled else "unknown",
-                "The console-tunnel service is not running. Add it to your compose file "
-                "and start it.",
+                "unknown",
+                "The console tunnel's connector does not report to the console. Check "
+                "`docker compose logs console-tunnel`; the Console domain check below tests "
+                "the whole path.",
             ),
             "stopped": (
                 "fail" if view.enabled else "unknown",
@@ -609,6 +621,10 @@ class TunnelPlan:
 class ConsoleTunnelSupervisor:
     """Keeps one cloudflared running exactly while remote access is on.
 
+    "On" follows the same rule as the admin app: a choice saved in the
+    dashboard, or, until there is one, both `env_domain` and `env_token`
+    being set.
+
     Every `poll_s` it re-reads the settings: a new token restarts the
     connector, turning remote access off stops it. A connector that keeps
     exiting is restarted with a growing delay (1 s doubling to `max_backoff_s`;
@@ -625,6 +641,7 @@ class ConsoleTunnelSupervisor:
         readiness: TunnelReadiness,
         clock: Clock,
         *,
+        env_domain: str | None = None,
         env_token: SecretStr | None = None,
         poll_s: float = 10.0,
         stop_timeout_s: float = 10.0,
@@ -639,6 +656,8 @@ class ConsoleTunnelSupervisor:
         self._clock = clock
         # CONSOLE_TUNNEL_TOKEN: when set it is used instead of the stored token.
         self._env_token = env_token
+        # CONSOLE_DOMAIN: only used to tell whether the environment sets up the console.
+        self._env_domain = env_domain
         self.poll_s = poll_s
         self._stop_timeout_s = stop_timeout_s
         self._max_backoff_s = max_backoff_s
@@ -709,7 +728,8 @@ class ConsoleTunnelSupervisor:
         except Exception:
             log.warning("could not read the remote access settings", exc_info=True)
             return None
-        if not record.enabled:
+        environment_configured = self._env_domain is not None and self._env_token is not None
+        if not record.turned_on(environment_configured):
             return TunnelPlan(None, "stopped", "Remote access is off.")
         if self._env_token is not None:
             return TunnelPlan(self._env_token.get_secret_value())

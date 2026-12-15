@@ -10,15 +10,16 @@
 # Data lives in host folders under SCB_DATA_DIR (set it in .env):
 #   postgres/  redis/  media/
 #
-# Two Cloudflare tunnels:
-#   cloudflared     the public chat. Token in .env (TUNNEL_TOKEN); its public
-#                   hostname points at http://api-public:8080.
-#   console-tunnel  the optional remote admin console. Token and domain come
-#                   from .env (CONSOLE_TUNNEL_TOKEN, CONSOLE_DOMAIN) or are
-#                   pasted in the dashboard (Settings, Access and security);
-#                   values in .env win. Remote access is switched on in the
-#                   dashboard. Its public hostname points at
-#                   http://dashboard:8088.
+# Two Cloudflare tunnels, each a plain cloudflared with its own token and one
+# public hostname:
+#   cloudflared     the public chat. Token: TUNNEL_TOKEN. Its public hostname
+#                   points at http://api-public:8080.
+#   console-tunnel  the optional remote admin console. Token:
+#                   CONSOLE_TUNNEL_TOKEN. Its public hostname points at the
+#                   dashboard's console listener, published on
+#                   http://<CONSOLE_BIND>:<CONSOLE_PORT> (for example
+#                   http://192.168.1.40:8095). Remote access is switched on in
+#                   the dashboard (Settings, Access and security).
 # See cloudflared/README.md.
 name: scb
 
@@ -116,6 +117,7 @@ services:
       OMP_NUM_THREADS: ${WORKER_THREADS:-2}
       WORKER_PAGE_IMAGES: ${WORKER_PAGE_IMAGES:-false}
       WORKER_DOCUMENT_TIMEOUT_S: ${WORKER_DOCUMENT_TIMEOUT_S:-1200}
+      WORKER_DOCUMENT_TIMEOUT_PER_PAGE_S: ${WORKER_DOCUMENT_TIMEOUT_PER_PAGE_S:-6}
     depends_on:
       api-admin:
         condition: service_healthy
@@ -132,6 +134,11 @@ services:
         condition: service_healthy
     ports:
       - "${DASHBOARD_BIND:-127.0.0.1}:${DASHBOARD_PORT:-8090}:8080"
+      # The console listener, for the console tunnel. Bind it to the host's LAN
+      # IP (CONSOLE_BIND) and point the console hostname at
+      # http://<that IP>:<CONSOLE_PORT>. Anything that reaches this port counts
+      # as a console request, so never bind it to a public address.
+      - "${CONSOLE_BIND:-127.0.0.1}:${CONSOLE_PORT:-8095}:8088"
 
   cloudflared:
     image: cloudflare/cloudflared:2026.12.0
@@ -142,22 +149,17 @@ services:
     depends_on:
       - api-public
 
-  # Remote admin console tunnel. Uses CONSOLE_TUNNEL_TOKEN from .env, or else
-  # the token saved in the dashboard, runs cloudflared while remote access is
-  # switched on in the dashboard, and reports its state there. With remote
-  # access off it idles.
+  # Remote admin console tunnel: a second, plain cloudflared with its own token.
+  # Its public hostname points at http://<CONSOLE_BIND>:<CONSOLE_PORT>, the
+  # dashboard's console listener on the host. The tunnel stays up;
+  # the console only answers while remote access is switched on in the
+  # dashboard (api-admin refuses console requests otherwise). Not using the
+  # remote console? Delete this service.
   console-tunnel:
-    image: ghcr.io/morpheuslord/simple-chat-bot-api:${SCB_VERSION:-latest}
-    command: ["console-tunnel"]
+    image: cloudflare/cloudflared:2026.12.0
     restart: unless-stopped
+    command: ["tunnel", "--no-autoupdate", "run"]
     environment:
-      <<: *app-env
-      CONSOLE_DOMAIN:
-      CONSOLE_TUNNEL_TOKEN:
+      TUNNEL_TOKEN: ${CONSOLE_TUNNEL_TOKEN:?set CONSOLE_TUNNEL_TOKEN, or delete the console-tunnel service}
     depends_on:
-      api-admin:
-        condition: service_healthy
-    # The api image's built-in health check probes an HTTP port this service
-    # does not serve, so it would always read unhealthy.
-    healthcheck:
-      disable: true
+      - dashboard

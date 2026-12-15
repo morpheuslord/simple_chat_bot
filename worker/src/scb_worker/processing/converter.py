@@ -64,14 +64,21 @@ class SourceFormat(StrEnum):
 class ConversionBudget:
     """How long one document may spend in Docling, across every pass it needs.
 
+    The allowance comes from `ProcessingLimits.document_timeout_for`: a base for every
+    document plus a little for each page, up to the ceiling the job timeout leaves room for.
+
     The clock starts the first time `remaining()` is asked, which happens once the pass
     holds the converter, so time spent queued behind another document is not charged.
     """
 
     SETTING: ClassVar[str] = "WORKER_DOCUMENT_TIMEOUT_S"
+    PER_PAGE_SETTING: ClassVar[str] = "WORKER_DOCUMENT_TIMEOUT_PER_PAGE_S"
+    CEILING_SETTING: ClassVar[str] = "WORKER_JOB_TIMEOUT_S"
 
-    def __init__(self, seconds: float, clock: Clock) -> None:
-        self.seconds = seconds
+    def __init__(self, limits: ProcessingLimits, clock: Clock, pages: int = 0) -> None:
+        self.pages = max(pages, 0)
+        self.seconds = limits.document_timeout_for(self.pages)
+        self._limits = limits
         self._clock = clock
         self._started: datetime | None = None
 
@@ -91,8 +98,25 @@ class ConversionBudget:
         return SourceTooLargeError(
             f"Converting this file took longer than the {limit} limit on this server, so it "
             "was stopped. Split it into smaller files, or ask whoever runs the server to "
-            f"raise {self.SETTING} (now {self.seconds:g} seconds)."
+            f"raise {self._setting_to_raise()}."
         )
+
+    def _setting_to_raise(self) -> str:
+        """Name the setting that actually decided this document's limit, with its value."""
+        limits = self._limits
+        base, per_page = limits.document_timeout_s, limits.document_timeout_per_page_s
+        if self.seconds < base + per_page * self.pages:
+            # The ceiling won: only a longer job makes room for a longer conversion.
+            return (
+                f"{self.CEILING_SETTING}, which caps conversion at "
+                f"{limits.max_document_timeout_s:g} seconds"
+            )
+        if per_page > 0 and self.pages > 0:
+            return (
+                f"{self.PER_PAGE_SETTING} (now {per_page:g} seconds for each of its "
+                f"{self.pages} pages) or {self.SETTING} (now {base:g} seconds)"
+            )
+        return f"{self.SETTING} (now {base:g} seconds)"
 
 
 class SourceConverter:
@@ -247,7 +271,10 @@ class SourceConverter:
             return self._plain_text(filename, data)
         if fmt is SourceFormat.PDF and pages:
             return self._convert_pdf(filename, data, pages)
-        return self._run(self._stream_name(fmt, filename), data, filename)
+        # A PDF the inspector could not read may be a scan, and only the OCR converter
+        # reads scans now that text-layer passes skip OCR.
+        ocr = fmt is SourceFormat.PDF
+        return self._run(self._stream_name(fmt, filename), data, filename, ocr=ocr)
 
     def convert_html(self, html: bytes, url: str) -> DoclingDocument:
         """Convert web page HTML (already cleaned by `HtmlExtractor`)."""
@@ -266,26 +293,36 @@ class SourceConverter:
 
     @staticmethod
     def plan_runs(pages: list[PageQuality], policy: PdfOcrPolicy) -> list[tuple[int, int, bool]]:
-        """The conversion passes for a PDF. Each pass reparses the whole file, so a document
-        with many runs, or mostly OCR pages, gets one full-page OCR pass instead.
+        """The conversion passes for a PDF. Each OCR-decision run costs a pass, so a document
+        with many runs, or mostly OCR pages, gets one full-page OCR decision instead.
 
         "Mostly" is strictly more than `full_ocr_share`: a two-page file with one scan keeps
         its good page's text layer, which OCR could only make worse.
+
+        Runs longer than `max_pages_per_pass` are then cut into passes of that size: the
+        log shows progress, and Docling lets go of a pass's page pictures when it ends
+        instead of holding them for the whole document. Measured, the extra passes cost
+        well under a second each.
         """
         runs = SourceConverter.ocr_runs(pages)
-        if len(runs) <= 1:
-            return runs
         ocr_pages = sum(p.needs_ocr for p in pages)
-        if len(runs) > policy.max_ocr_runs or ocr_pages > policy.full_ocr_share * len(pages):
-            return [(runs[0][0], runs[-1][1], True)]
-        return runs
+        if len(runs) > 1 and (
+            len(runs) > policy.max_ocr_runs or ocr_pages > policy.full_ocr_share * len(pages)
+        ):
+            runs = [(runs[0][0], runs[-1][1], True)]
+        size = policy.max_pages_per_pass
+        return [
+            (start, min(start + size - 1, last), ocr)
+            for first, last, ocr in runs
+            for start in range(first, last + 1, size)
+        ]
 
     def _convert_pdf(self, filename: str, data: bytes, pages: list[PageQuality]) -> DoclingDocument:
         if len(pages) > self._limits.max_pages:
             raise SourceTooLargeError(f"The document has more than {self._limits.max_pages} pages.")
         runs = self.plan_runs(pages, self._policy)
-        # Every pass draws on the one budget for the document.
-        budget = ConversionBudget(self._limits.document_timeout_s, self._clock)
+        # Every pass draws on the one budget for the document, sized by its page count.
+        budget = ConversionBudget(self._limits, self._clock, pages=len(pages))
         if len(runs) == 1:
             return self._run("source.pdf", data, filename, ocr=runs[0][2], budget=budget)
         # Docling cannot mix OCR modes in one pass: convert each run, then join in page order.
@@ -327,7 +364,7 @@ class SourceConverter:
         """
         stream = DocumentStream(name=stream_name, stream=io.BytesIO(data))
         pages = page_range or (1, sys.maxsize)
-        budget = budget or ConversionBudget(self._limits.document_timeout_s, self._clock)
+        budget = budget or ConversionBudget(self._limits, self._clock)
         converter = self._get_ocr_converter() if ocr else self._get_converter()
         with self._lock:
             seconds = budget.remaining()
@@ -347,12 +384,18 @@ class SourceConverter:
             except Exception as exc:
                 raise self._failure(data, exc) from exc
             took = (self._clock.now() - started).total_seconds()
-        span = "all" if page_range is None else f"{page_range[0]}-{page_range[1]}"
+        if page_range is None:
+            span, count = "all", budget.pages or len(result.document.pages)
+        else:
+            span, count = f"{page_range[0]}-{page_range[1]}", page_range[1] - page_range[0] + 1
+        # Seconds per page is what to compare between servers and documents of any length.
         log.info(
-            "Docling pass: pages %s, full-page OCR %s, %.1f s (limit %.1f s), %s",
+            "Docling pass: pages %s (%d), full-page OCR %s, %.1f s, %s (limit %.1f s), %s",
             span,
+            count,
             "on" if ocr else "off",
             took,
+            f"{took / count:.2f} s/page" if count else "no pages",
             seconds,
             "timed out" if result.has_timeout_errors() else result.status.value,
         )
@@ -422,8 +465,13 @@ class SourceConverter:
         return self._ocr_converter
 
     def _build_converter(self, full_page_ocr: bool) -> DocumentConverter:
+        # Text-layer passes do not OCR: PdfPageInspector sends every page that needs it to
+        # the full-page OCR converter. On text pages, OCR only read the words inside
+        # figures and screenshots, which never reach the chunks (they only fill a figure's
+        # OCR text) and cost about 40% of the pass. TableFormer stays ACCURATE: FAST saved
+        # another 15% but split cell text across the wrong cells.
         pdf = PdfPipelineOptions(
-            do_ocr=True,
+            do_ocr=False,
             do_table_structure=True,
             generate_picture_images=True,
             images_scale=2.0,
@@ -442,7 +490,10 @@ class SourceConverter:
         if self._artifacts_path is not None:
             pdf.artifacts_path = self._artifacts_path
         scan = pdf.model_copy(
-            update={"ocr_options": RapidOcrOptions(backend="onnxruntime", mode=OcrMode.FULL_PAGE)}
+            update={
+                "do_ocr": True,
+                "ocr_options": RapidOcrOptions(backend="onnxruntime", mode=OcrMode.FULL_PAGE),
+            }
         )
         # Boilerplate is removed before conversion (HtmlExtractor), so nothing before the
         # first heading is furniture, and nothing is ever fetched from the network.

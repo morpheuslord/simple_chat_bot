@@ -18,7 +18,12 @@ from docling.datamodel.base_models import (
     FailureCategory,
     InputFormat,
 )
-from docling.datamodel.pipeline_options import PdfPipelineOptions
+from docling.datamodel.pipeline_options import (
+    OcrMode,
+    PdfPipelineOptions,
+    TableFormerMode,
+    TableStructureOptions,
+)
 from docling.document_converter import DocumentConverter
 from docling.pipeline.base_pipeline import BasePipeline
 from docling.utils.pipeline_cache import create_pipeline_options_hash
@@ -131,6 +136,7 @@ class FakeDocling:
         timeouts: list[float | None],
         page_seconds: float = 0.0,
         timeout_status: ConversionStatus = ConversionStatus.PARTIAL_SUCCESS,
+        options: PdfPipelineOptions | None = None,
     ) -> None:
         self._ocr = full_page_ocr
         self._total = total
@@ -139,11 +145,15 @@ class FakeDocling:
         self._clock = clock
         self._page_seconds = page_seconds
         self._timeout_status = timeout_status
-        options = PdfPipelineOptions(document_timeout=ProcessingLimits().document_timeout_s)
+        options = options or PdfPipelineOptions(
+            document_timeout=ProcessingLimits().document_timeout_s
+        )
         self.format_to_options = {InputFormat.PDF: SimpleNamespace(pipeline_options=options)}
         self.pipelines: dict[str, PdfPipelineOptions] = {}
         self._timeouts = timeouts
         self.fail_next: Exception | None = None
+        # The pipeline options each pass actually ran with, in order.
+        self.used: list[PdfPipelineOptions] = []
 
     def initialize_pipeline(self, fmt: InputFormat) -> PdfPipelineOptions:
         options = self.format_to_options[fmt].pipeline_options
@@ -151,7 +161,9 @@ class FakeDocling:
 
     def convert(self, stream: Any, *, page_range: tuple[int, int], **_: Any) -> FakeResult:
         self._calls.append((self._ocr, page_range))
-        limit = self.initialize_pipeline(InputFormat.PDF).document_timeout
+        pipeline = self.initialize_pipeline(InputFormat.PDF)
+        self.used.append(pipeline)
+        limit = pipeline.document_timeout
         self._timeouts.append(limit)
         if self.fail_next is not None:
             error, self.fail_next = self.fail_next, None
@@ -192,6 +204,7 @@ class FakeDoclingConverter(SourceConverter):
         limits: ProcessingLimits | None = None,
         page_seconds: float = 0.0,
         timeout_status: ConversionStatus = ConversionStatus.PARTIAL_SUCCESS,
+        real_options: bool = False,
     ) -> None:
         self.clock = FrozenClock()
         super().__init__(limits, policy=policy, clock=self.clock)
@@ -203,8 +216,15 @@ class FakeDoclingConverter(SourceConverter):
         self._drop = drop
         self._page_seconds = page_seconds
         self._timeout_status = timeout_status
+        self._real_options = real_options
 
     def _build_converter(self, full_page_ocr: bool) -> DocumentConverter:
+        options = None
+        if self._real_options:
+            # The options the real converter would run with (building them loads no model).
+            real = super()._build_converter(full_page_ocr)
+            pdf = real.format_to_options[InputFormat.PDF]
+            options = cast(PdfPipelineOptions, pdf.pipeline_options)
         fake = FakeDocling(
             full_page_ocr,
             self._total,
@@ -214,6 +234,7 @@ class FakeDoclingConverter(SourceConverter):
             self.timeouts,
             self._page_seconds,
             self._timeout_status,
+            options,
         )
         self.fakes[full_page_ocr] = fake
         return cast(DocumentConverter, fake)
@@ -248,9 +269,11 @@ class TestOcrRuns:
         assert plan == [(1, 8, False), (9, 10, True)]
 
     def test_alternating_pages_collapse_to_one_ocr_pass(self) -> None:
+        # One OCR decision for the whole file, converted in passes of 40 pages.
         flags = [i % 2 == 0 for i in range(300)]
         plan = SourceConverter.plan_runs(self.pages(flags), PdfOcrPolicy())
-        assert plan == [(1, 300, True)]
+        assert {ocr for *_, ocr in plan} == {True}
+        assert (plan[0][0], plan[-1][1], len(plan)) == (1, 300, 8)
 
     def test_mostly_scanned_document_gets_one_ocr_pass(self) -> None:
         plan = SourceConverter.plan_runs(self.pages([False, True, True]), PdfOcrPolicy())
@@ -377,7 +400,10 @@ class TestConversionBudget:
         return [PageQuality(page=i + 1, needs_ocr=f) for i, f in enumerate(flags)]
 
     def converter(self, total: int, **kwargs: Any) -> FakeDoclingConverter:
-        kwargs.setdefault("limits", ProcessingLimits(document_timeout_s=self.LIMIT))
+        # A flat budget here, so the pass-by-pass arithmetic is easy to follow; the
+        # per-page allowance has its own tests below.
+        flat = ProcessingLimits(document_timeout_s=self.LIMIT, document_timeout_per_page_s=0)
+        kwargs.setdefault("limits", flat)
         return FakeDoclingConverter(total=total, **kwargs)
 
     # Good paths
@@ -424,9 +450,12 @@ class TestConversionBudget:
         )
         lines = [r.getMessage() for r in caplog.records if "Docling pass" in r.getMessage()]
         assert lines == [
-            "Docling pass: pages 1-2, full-page OCR off, 200.0 s (limit 1200.0 s), success",
-            "Docling pass: pages 3-3, full-page OCR on, 100.0 s (limit 1000.0 s), success",
-            "Docling pass: pages 4-4, full-page OCR off, 100.0 s (limit 900.0 s), success",
+            "Docling pass: pages 1-2 (2), full-page OCR off, 200.0 s, 100.00 s/page "
+            "(limit 1200.0 s), success",
+            "Docling pass: pages 3-3 (1), full-page OCR on, 100.0 s, 100.00 s/page "
+            "(limit 1000.0 s), success",
+            "Docling pass: pages 4-4 (1), full-page OCR off, 100.0 s, 100.00 s/page "
+            "(limit 900.0 s), success",
         ]
 
     # Expected errors: the budget runs out
@@ -527,16 +556,14 @@ class TestConversionBudget:
         assert [page for page, _ in page_texts(document)] == [1, 2]
 
     def test_a_tiny_budget_fails_with_the_same_clear_message(self, samples: SampleFiles) -> None:
-        converter = self.converter(
-            2, page_seconds=1, limits=ProcessingLimits(document_timeout_s=0.001)
-        )
+        tiny = ProcessingLimits(document_timeout_s=0.001, document_timeout_per_page_s=0)
+        converter = self.converter(2, page_seconds=1, limits=tiny)
         with pytest.raises(SourceTooLargeError, match="0-second limit"):
             converter.convert("a.pdf", samples.text_pdf([GOOD]), self.pages([False, True]))
 
     def test_a_huge_budget_lets_slow_passes_finish(self, samples: SampleFiles) -> None:
-        converter = self.converter(
-            3, page_seconds=86_400, limits=ProcessingLimits(document_timeout_s=1e9)
-        )
+        huge = ProcessingLimits(document_timeout_s=1e9, max_document_timeout_s=1e9)
+        converter = self.converter(3, page_seconds=86_400, limits=huge)
         document = converter.convert("a.pdf", samples.text_pdf([GOOD]), self.pages([True] * 3))
         assert [page for page, _ in page_texts(document)] == [1, 2, 3]
 
@@ -550,13 +577,14 @@ class TestConversionBudget:
         [(1200, "20-minute"), (90, "1.5-minute"), (1000, "16.7-minute"), (45, "45-second")],
     )
     def test_message_names_the_limit_in_plain_units(self, seconds: float, label: str) -> None:
-        message = str(ConversionBudget(seconds, FrozenClock()).exceeded())
+        limits = ProcessingLimits(document_timeout_s=seconds, document_timeout_per_page_s=0)
+        message = str(ConversionBudget(limits, FrozenClock(), pages=10).exceeded())
         assert f"the {label} limit" in message
         assert f"(now {seconds:g} seconds)" in message
 
     def test_budget_clock_starts_on_first_use(self) -> None:
         clock = FrozenClock()
-        budget = ConversionBudget(100, clock)
+        budget = ConversionBudget(ProcessingLimits(document_timeout_s=100), clock)
         clock.advance(500)  # created long before conversion started: not charged
         assert budget.remaining() == 100
         clock.advance(30)
@@ -581,6 +609,333 @@ class TestConversionBudget:
         # Images keep their own options, untouched by the PDF retiming.
         image = docling.format_to_options[InputFormat.IMAGE].pipeline_options
         assert image is not None and image.document_timeout == self.LIMIT
+
+
+class TestPageScaledBudget:
+    """The conversion budget grows with the page count (WORKER_DOCUMENT_TIMEOUT_PER_PAGE_S)
+    and never passes the ceiling the job timeout leaves room for."""
+
+    BASE, PER_PAGE, CEILING = 600.0, 6.0, 2700.0
+
+    def limits(self, **overrides: float) -> ProcessingLimits:
+        values = {
+            "document_timeout_s": self.BASE,
+            "document_timeout_per_page_s": self.PER_PAGE,
+            "max_document_timeout_s": self.CEILING,
+        } | overrides
+        return ProcessingLimits(**values)
+
+    def text_pages(self, count: int) -> list[PageQuality]:
+        return [PageQuality(page=n) for n in range(1, count + 1)]
+
+    def guide(self, count: int) -> list[PageQuality]:
+        """The production shape: an OCR cover, text pages, an OCR back page."""
+        flags = [True] + [False] * (count - 2) + [True]
+        return [PageQuality(page=i + 1, needs_ocr=f) for i, f in enumerate(flags)]
+
+    # The arithmetic
+
+    @pytest.mark.parametrize(
+        ("pages", "expected"),
+        [(0, 600), (1, 606), (10, 660), (188, 1728), (300, 2400), (350, 2700), (10**9, 2700)],
+    )
+    def test_allowance_is_base_plus_pages_up_to_the_ceiling(
+        self, pages: int, expected: float
+    ) -> None:
+        assert self.limits().document_timeout_for(pages) == expected
+
+    def test_exactly_at_the_ceiling_is_not_cut(self) -> None:
+        # 600 + 6 * 350 = 2700: the ceiling and the allowance meet.
+        assert self.limits().document_timeout_for(350) == self.CEILING
+        assert self.limits().document_timeout_for(349) == self.CEILING - self.PER_PAGE
+
+    @pytest.mark.parametrize("pages", [-1, -300, -(10**9)])
+    def test_a_negative_page_count_gets_the_base_not_less(self, pages: int) -> None:
+        assert self.limits().document_timeout_for(pages) == self.BASE
+
+    def test_no_per_page_allowance_is_the_old_flat_budget(self) -> None:
+        flat = self.limits(document_timeout_per_page_s=0)
+        assert {flat.document_timeout_for(n) for n in (0, 1, 188, 300)} == {self.BASE}
+
+    def test_an_absurd_per_page_allowance_stops_at_the_ceiling(self) -> None:
+        # 1e308 * 300 overflows to infinity; the ceiling must still hold, never inf or NaN.
+        absurd = self.limits(document_timeout_per_page_s=1e308)
+        assert absurd.document_timeout_for(300) == self.CEILING
+        assert absurd.document_timeout_for(0) == self.BASE
+
+    def test_defaults_give_a_long_manual_more_than_a_letter(self) -> None:
+        limits = ProcessingLimits()
+        assert limits.document_timeout_for(188) > limits.document_timeout_for(3)
+        assert limits.document_timeout_for(10**6) == limits.max_document_timeout_s
+
+    # Bad settings
+
+    @pytest.mark.parametrize("value", [-1, -1e-9, float("inf"), float("-inf"), float("nan")])
+    def test_nonsense_per_page_allowances_are_refused(self, value: float) -> None:
+        with pytest.raises(ValidationError):
+            self.limits(document_timeout_per_page_s=value)
+
+    @pytest.mark.parametrize("value", [0, -1, float("inf"), float("nan")])
+    def test_nonsense_ceilings_are_refused(self, value: float) -> None:
+        with pytest.raises(ValidationError):
+            self.limits(max_document_timeout_s=value)
+
+    def test_a_ceiling_below_the_base_is_refused(self) -> None:
+        with pytest.raises(ValidationError, match="must be at least"):
+            self.limits(max_document_timeout_s=self.BASE - 1)
+
+    def test_a_ceiling_equal_to_the_base_is_allowed(self) -> None:
+        # Pointless but valid: every document gets the base, however long.
+        limits = self.limits(max_document_timeout_s=self.BASE)
+        assert limits.document_timeout_for(300) == self.BASE
+
+    # Conversion uses the scaled budget
+
+    def test_the_production_guide_fits_where_a_flat_budget_did_not(
+        self, samples: SampleFiles
+    ) -> None:
+        # 188 pages at 8 s each take 1504 s: past the 600 s base, inside 600 + 6 * 188.
+        pages = self.guide(188)
+        flat = FakeDoclingConverter(
+            total=188, limits=self.limits(document_timeout_per_page_s=0), page_seconds=8
+        )
+        with pytest.raises(SourceTooLargeError):
+            flat.convert("guide.pdf", samples.text_pdf([GOOD]), pages)
+        scaled = FakeDoclingConverter(total=188, limits=self.limits(), page_seconds=8)
+        document = scaled.convert("guide.pdf", samples.text_pdf([GOOD]), pages)
+        assert len(page_texts(document)) == 188
+        assert scaled.timeouts[0] == 1728
+        assert [ocr for ocr, _ in scaled.calls] == [True] + [False] * 5 + [True]
+
+    def test_zero_pages_measured_falls_back_to_the_base(self, samples: SampleFiles) -> None:
+        # The inspector could not read the PDF: one OCR pass over it, with the base budget.
+        converter = FakeDoclingConverter(total=3, limits=self.limits())
+        converter.convert("a.pdf", samples.text_pdf([GOOD]), [])
+        assert converter.timeouts == [self.BASE]
+        assert converter.calls == [(True, (1, sys.maxsize))]
+
+    def test_one_page_gets_one_page_of_allowance(self, samples: SampleFiles) -> None:
+        converter = FakeDoclingConverter(total=1, limits=self.limits())
+        converter.convert("a.pdf", samples.text_pdf([GOOD]), self.text_pages(1))
+        assert converter.timeouts == [self.BASE + self.PER_PAGE]
+
+    def test_three_hundred_pages_are_held_to_the_ceiling(self, samples: SampleFiles) -> None:
+        converter = FakeDoclingConverter(total=300, limits=self.limits(max_document_timeout_s=2000))
+        converter.convert("a.pdf", samples.text_pdf([GOOD]), self.text_pages(300))
+        assert converter.timeouts[0] == 2000
+
+    def test_more_pages_than_allowed_never_reach_docling(self, samples: SampleFiles) -> None:
+        converter = FakeDoclingConverter(total=301, limits=self.limits())
+        with pytest.raises(SourceTooLargeError, match="more than 300 pages"):
+            converter.convert("a.pdf", samples.text_pdf([GOOD]), self.text_pages(301))
+        assert converter.calls == []
+
+    def test_later_passes_get_what_is_left_of_the_scaled_budget(self, samples: SampleFiles) -> None:
+        converter = FakeDoclingConverter(total=10, limits=self.limits(), page_seconds=10)
+        flags = [True] + [False] * 8 + [True]
+        pages = [PageQuality(page=i + 1, needs_ocr=f) for i, f in enumerate(flags)]
+        converter.convert("a.pdf", samples.text_pdf([GOOD]), pages)
+        assert converter.timeouts == [660, 650, 570]
+
+    def test_non_pdf_conversion_keeps_the_base(self) -> None:
+        budget = ConversionBudget(self.limits(), FrozenClock())
+        assert budget.seconds == self.BASE and budget.pages == 0
+
+    # The message names the setting that decided the limit
+
+    def test_message_for_a_scaled_budget_names_the_per_page_setting(self) -> None:
+        message = str(ConversionBudget(self.limits(), FrozenClock(), pages=188).exceeded())
+        assert "the 28.8-minute limit" in message
+        assert "WORKER_DOCUMENT_TIMEOUT_PER_PAGE_S (now 6 seconds for each of its 188 pages)" in (
+            message
+        )
+        assert "WORKER_DOCUMENT_TIMEOUT_S (now 600 seconds)" in message
+
+    def test_message_for_a_capped_budget_names_the_job_timeout(self) -> None:
+        # 600 + 6 * 400 = 3000 s asked, 2700 s allowed.
+        message = str(ConversionBudget(self.limits(), FrozenClock(), pages=400).exceeded())
+        assert "the 45-minute limit" in message
+        assert "WORKER_DOCUMENT_TIMEOUT_PER_PAGE_S" not in message
+        assert "WORKER_JOB_TIMEOUT_S, which caps conversion at 2700 seconds" in message
+
+    def test_message_without_a_per_page_allowance_is_unchanged(self) -> None:
+        flat = self.limits(document_timeout_per_page_s=0)
+        message = str(ConversionBudget(flat, FrozenClock(), pages=188).exceeded())
+        assert message.endswith("raise WORKER_DOCUMENT_TIMEOUT_S (now 600 seconds).")
+
+    def test_scaled_budget_running_out_fails_with_the_scaled_message(
+        self, samples: SampleFiles
+    ) -> None:
+        converter = FakeDoclingConverter(total=10, limits=self.limits(), page_seconds=100)
+        with pytest.raises(SourceTooLargeError) as caught:
+            converter.convert("a.pdf", samples.text_pdf([GOOD]), self.text_pages(10))
+        assert "11-minute limit" in str(caught.value)
+        assert "for each of its 10 pages" in str(caught.value)
+
+
+class TestLongRunsAreSplit:
+    """A long run of same-decision pages is converted in passes of at most
+    `max_pages_per_pass`, so the log shows progress and page images are let go sooner."""
+
+    def pages(self, flags: list[bool]) -> list[PageQuality]:
+        return [PageQuality(page=i + 1, needs_ocr=f) for i, f in enumerate(flags)]
+
+    def guide(self, count: int) -> list[PageQuality]:
+        return self.pages([True] + [False] * (count - 2) + [True])
+
+    def test_the_production_guide_gets_short_text_passes(self) -> None:
+        plan = SourceConverter.plan_runs(self.guide(188), PdfOcrPolicy())
+        assert plan == [
+            (1, 1, True),
+            (2, 41, False),
+            (42, 81, False),
+            (82, 121, False),
+            (122, 161, False),
+            (162, 187, False),
+            (188, 188, True),
+        ]
+
+    @pytest.mark.parametrize("count", [1, 2, 39, 40, 41, 79, 80, 81, 187, 300])
+    def test_passes_cover_every_page_once_in_order(self, count: int) -> None:
+        plan = SourceConverter.plan_runs(self.pages([False] * count), PdfOcrPolicy())
+        covered = [n for first, last, _ in plan for n in range(first, last + 1)]
+        assert covered == list(range(1, count + 1))
+        assert all(last - first + 1 <= 40 for first, last, _ in plan)
+        assert len(plan) == -(-count // 40)
+
+    def test_a_run_of_exactly_one_pass_is_not_split(self) -> None:
+        assert SourceConverter.plan_runs(self.pages([False] * 40), PdfOcrPolicy()) == [
+            (1, 40, False)
+        ]
+
+    def test_splitting_does_not_count_towards_the_run_limit(self) -> None:
+        # 299 text pages and a scan: two OCR decisions, nine passes. Still not one big
+        # OCR pass, which would throw away 299 good text layers.
+        plan = SourceConverter.plan_runs(self.pages([False] * 299 + [True]), PdfOcrPolicy())
+        assert [ocr for *_, ocr in plan] == [False] * 8 + [True]
+
+    def test_a_collapsed_ocr_document_is_split_too(self) -> None:
+        flags = [i % 2 == 0 for i in range(100)]
+        plan = SourceConverter.plan_runs(self.pages(flags), PdfOcrPolicy())
+        assert plan == [(1, 40, True), (41, 80, True), (81, 100, True)]
+
+    def test_pass_size_is_tunable(self) -> None:
+        policy = PdfOcrPolicy(max_pages_per_pass=1)
+        assert SourceConverter.plan_runs(self.pages([False] * 3), policy) == [
+            (1, 1, False),
+            (2, 2, False),
+            (3, 3, False),
+        ]
+        huge = PdfOcrPolicy(max_pages_per_pass=10**9)
+        assert SourceConverter.plan_runs(self.pages([False] * 300), huge) == [(1, 300, False)]
+
+    @pytest.mark.parametrize("value", [0, -1, -40])
+    def test_a_pass_must_hold_at_least_one_page(self, value: int) -> None:
+        with pytest.raises(ValidationError):
+            PdfOcrPolicy(max_pages_per_pass=value)
+
+    def test_split_passes_join_back_into_one_document(self, samples: SampleFiles) -> None:
+        converter = FakeDoclingConverter(total=100, drop=frozenset({45}))
+        document = converter.convert("a.pdf", samples.text_pdf([GOOD]), self.pages([False] * 100))
+        assert converter.calls == [(False, (1, 40)), (False, (41, 80)), (False, (81, 100))]
+        assert [page for page, _ in page_texts(document)] == [n for n in range(1, 101) if n != 45]
+        assert sorted(document.pages) == list(range(1, 101))
+
+    def test_split_passes_share_one_budget(self, samples: SampleFiles) -> None:
+        limits = ProcessingLimits(document_timeout_s=600, document_timeout_per_page_s=6)
+        converter = FakeDoclingConverter(total=100, limits=limits, page_seconds=5)
+        converter.convert("a.pdf", samples.text_pdf([GOOD]), self.pages([False] * 100))
+        assert converter.timeouts == [1200, 1000, 800]
+
+    def test_a_split_pass_running_out_stops_the_rest(self, samples: SampleFiles) -> None:
+        limits = ProcessingLimits(document_timeout_s=100, document_timeout_per_page_s=1)
+        converter = FakeDoclingConverter(total=100, limits=limits, page_seconds=3)
+        with pytest.raises(SourceTooLargeError):
+            converter.convert("a.pdf", samples.text_pdf([GOOD]), self.pages([False] * 100))
+        # 200 s: the first pass took 120 s, the second was stopped at the deadline.
+        assert converter.calls == [(False, (1, 40)), (False, (41, 80))]
+
+    def test_every_split_pass_is_logged_with_its_rate(
+        self, samples: SampleFiles, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        converter = FakeDoclingConverter(total=90, page_seconds=2)
+        caplog.set_level(logging.INFO, logger="scb_worker.processing.converter")
+        converter.convert("a.pdf", samples.text_pdf([GOOD]), self.pages([False] * 90))
+        lines = [r.getMessage() for r in caplog.records if "Docling pass" in r.getMessage()]
+        assert [line.split(", full-page")[0] for line in lines] == [
+            "Docling pass: pages 1-40 (40)",
+            "Docling pass: pages 41-80 (40)",
+            "Docling pass: pages 81-90 (10)",
+        ]
+        assert all("OCR off, " in line and "2.00 s/page" in line for line in lines)
+
+
+class TestConverterOptions:
+    """Which Docling options each kind of pass really runs with. Building a converter loads
+    no model, so these check the options the production converter would use."""
+
+    def options(self, full_page_ocr: bool, threads: int = 4) -> PdfPipelineOptions:
+        docling = SourceConverter(threads=threads)._build_converter(full_page_ocr)
+        pdf = docling.format_to_options[InputFormat.PDF]
+        return cast(PdfPipelineOptions, pdf.pipeline_options)
+
+    def test_text_layer_passes_do_not_ocr(self) -> None:
+        # PdfPageInspector already sends every page that needs OCR to the OCR converter.
+        options = self.options(full_page_ocr=False)
+        assert options.do_ocr is False
+
+    def test_ocr_passes_read_the_whole_page(self) -> None:
+        options = self.options(full_page_ocr=True)
+        assert options.do_ocr is True
+        assert options.ocr_options.mode is OcrMode.FULL_PAGE
+
+    @pytest.mark.parametrize("full_page_ocr", [False, True])
+    def test_both_keep_accurate_tables_and_figure_pictures(self, full_page_ocr: bool) -> None:
+        options = self.options(full_page_ocr)
+        assert options.do_table_structure is True
+        tables = cast(TableStructureOptions, options.table_structure_options)
+        assert tables.mode is TableFormerMode.ACCURATE
+        assert tables.do_cell_matching is True
+        assert options.generate_picture_images is True
+        assert options.images_scale == 2.0
+        assert options.enable_remote_services is False
+        assert options.allow_external_plugins is False
+
+    @pytest.mark.parametrize("full_page_ocr", [False, True])
+    def test_uploaded_images_are_always_ocrd(self, full_page_ocr: bool) -> None:
+        docling = SourceConverter()._build_converter(full_page_ocr)
+        image = cast(
+            PdfPipelineOptions, docling.format_to_options[InputFormat.IMAGE].pipeline_options
+        )
+        assert image.do_ocr is True
+        assert image.ocr_options.mode is OcrMode.FULL_PAGE
+
+    @pytest.mark.parametrize("threads", [1, 2, 16])
+    def test_threads_reach_every_model(self, threads: int) -> None:
+        options = self.options(full_page_ocr=False, threads=threads)
+        assert options.accelerator_options.num_threads == threads
+        assert options.accelerator_options.device == "cpu"
+
+    def test_each_pass_runs_with_the_options_for_its_decision(self, samples: SampleFiles) -> None:
+        converter = FakeDoclingConverter(total=100, real_options=True)
+        flags = [True] + [False] * 98 + [True]
+        pages = [PageQuality(page=i + 1, needs_ocr=f) for i, f in enumerate(flags)]
+        converter.convert("guide.pdf", samples.text_pdf([GOOD]), pages)
+        assert [ocr for ocr, _ in converter.calls] == [True, False, False, False, True]
+        ocr_passes, text_passes = converter.fakes[True].used, converter.fakes[False].used
+        assert len(ocr_passes) == 2 and len(text_passes) == 3
+        assert all(o.do_ocr and o.ocr_options.mode is OcrMode.FULL_PAGE for o in ocr_passes)
+        assert not any(o.do_ocr for o in text_passes)
+        # Retiming between passes never swapped in other options.
+        assert len({id(o) for o in text_passes}) == 1
+
+    def test_an_unreadable_pdf_goes_to_the_ocr_converter(self, samples: SampleFiles) -> None:
+        # With no page decisions nobody knows whether it is a scan; the text-layer
+        # converter no longer OCRs, so it would return nothing for one.
+        converter = FakeDoclingConverter(total=2, real_options=True)
+        converter.convert("a.pdf", samples.text_pdf([GOOD]), [])
+        assert converter.calls == [(True, (1, sys.maxsize))]
+        assert converter.fakes[True].used[0].do_ocr is True
 
 
 class TestPdfPageInspector:

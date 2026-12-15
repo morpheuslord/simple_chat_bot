@@ -47,7 +47,7 @@ A document that runs out of time is never kept half-converted. Docling would ret
 | Setting | Default | Rule |
 |---|---|---|
 | `WORKER_DOCUMENT_TIMEOUT_S` | `1200` | Greater than 0, and at most 75% of `WORKER_JOB_TIMEOUT_S`, so chunking, screening and embedding still fit in the job. The worker refuses to start otherwise. |
-| `WORKER_JOB_TIMEOUT_S` | `1800` | Hard limit for the whole job. Raise it with `WORKER_DOCUMENT_TIMEOUT_S`. |
+| `WORKER_JOB_TIMEOUT_S` | `3600` | Hard limit for the whole job. Conversion may use at most 75% of it. |
 
 For example, to allow 45 minutes of conversion set `WORKER_DOCUMENT_TIMEOUT_S=2700` and `WORKER_JOB_TIMEOUT_S=3600`.
 

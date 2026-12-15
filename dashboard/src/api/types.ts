@@ -90,6 +90,8 @@ export type RemoteCheckState = "ok" | "warn" | "fail" | "unknown";
 export type RemoteAccessCheck = { id: "connector" | "domain" | "access" | "cookies"; state: RemoteCheckState; title: string; detail: string };
 export type RemoteAccess = {
   enabled: boolean;
+  /** On only because CONSOLE_DOMAIN and CONSOLE_TUNNEL_TOKEN are both set and no owner has turned it off. Turning it off is saved and wins from then on. */
+  enabled_from_environment: boolean;
   console_domain: string | null;
   chat_domain: string;
   /** The tunnel token is write-only: the API only says whether one is stored. */

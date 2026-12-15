@@ -8,6 +8,50 @@ Every version lives in `pyproject.toml` (root, `core`, `api`, `worker`) and in
 `widget/package.json` and `dashboard/package.json`. The release workflow
 refuses a release whose tag does not match all of them.
 
+## [1.0.2] - Unreleased
+
+Collects changes until there is enough for a release. Version files stay at
+1.0.1 until then.
+
+### Changed
+- `deploy/compose.yaml`: the `console-tunnel` service is now a plain
+  `cloudflare/cloudflared` container, like the chat tunnel, instead of the API
+  image supervising cloudflared. Each tunnel runs its own cloudflared with its
+  own token. The console token must now be in `.env`
+  (`CONSOLE_TUNNEL_TOKEN`); a token pasted in the dashboard is not used.
+  Compose refuses to start without it, so delete the service if you don't use
+  the remote console. The tunnel stays connected; the admin API still refuses
+  console requests while remote access is off. The compose changes also work
+  with the 1.0.1 images.
+- The dashboard's console listener (container port 8088) is published on the
+  host at `CONSOLE_BIND:CONSOLE_PORT` (default `127.0.0.1:8095`). Point the
+  console hostname in Cloudflare at the host's LAN address, for example
+  `http://192.168.1.40:8095`, instead of `http://dashboard:8088`: looking up
+  the compose service name from the connector was unreliable. Set
+  `CONSOLE_BIND` to the LAN IP, never a public address. `CONSOLE_PORT` must
+  differ from `DASHBOARD_PORT` when both use the same address.
+- The "Tunnel connector" check under Access and security shows "Not checked"
+  with a pointer to `docker compose logs console-tunnel`, instead of failing:
+  the plain cloudflared container does not report to the console. The
+  "Console domain" check still tests the whole path.
+
+### Fixed
+- Every console request got "Access denied." until remote access had been
+  saved once in the dashboard, even with `CONSOLE_DOMAIN` and
+  `CONSOLE_TUNNEL_TOKEN` set. Remote access is now on by default when both
+  come from `.env`, and api-admin logs a line saying so at startup. A choice
+  saved in the dashboard, on or off, still wins, also after restarts.
+  `GET /system/remote-access` gains `enabled_from_environment`.
+- Long text PDFs (for example a 188-page manual) timed out on every attempt:
+  one Docling pass over all text pages took about 9 s a page on a 2-thread
+  CPU, past the 20-minute limit. Text-layer pages no longer run OCR (pages
+  that need it still get full-page OCR), which nearly halves the time; words
+  inside figures and screenshots are no longer read on those pages. The
+  conversion limit now grows with the page count: `WORKER_DOCUMENT_TIMEOUT_S`
+  (1200) plus `WORKER_DOCUMENT_TIMEOUT_PER_PAGE_S` (6) per page, capped at 75%
+  of `WORKER_JOB_TIMEOUT_S`, whose default rises from 1800 to 3600. Long runs
+  are converted 40 pages at a time, and each pass logs its seconds per page.
+
 ## [1.0.1] - 2026-12-15
 
 Bug fixes and abuse tooling. No migrations.
