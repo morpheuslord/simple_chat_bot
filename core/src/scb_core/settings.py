@@ -35,6 +35,9 @@ DEFAULT_TRUSTED_PROXIES: tuple[IPv4Network | IPv6Network, ...] = tuple(
 # lifetime is separate). The worker's purge uses the same figure.
 ADMIN_SESSION_IDLE_TTL_S = 30 * 60
 
+# The shape of a Cloudflare Tunnel token (CONSOLE_TUNNEL_TOKEN).
+_TUNNEL_TOKEN = re.compile(r"[A-Za-z0-9+/=_.-]{32,4096}", re.ASCII)
+
 
 class Environment(StrEnum):
     PRODUCTION = "production"
@@ -105,8 +108,13 @@ class AppSettings(BaseSettings):
     # Docker hands out. Env PUBLIC_TRUSTED_PROXIES, same format as above.
     public_trusted_proxies: Annotated[tuple[IPvAnyNetwork, ...], NoDecode] = DEFAULT_TRUSTED_PROXIES
     otel_exporter_otlp_endpoint: str | None = None
-    # Remote access: the console-tunnel service re-reads its settings this often
-    # (seconds) and runs this cloudflared binary. The token itself is in the database.
+    # Remote access: the console's host name and its Cloudflare Tunnel token. Each,
+    # when set, wins over the value saved from the dashboard (which then cannot
+    # change it). Turning remote access on and off stays in the dashboard.
+    console_domain: str | None = None
+    console_tunnel_token: SecretStr | None = None
+    # The console-tunnel service re-reads its settings this often (seconds) and
+    # runs this cloudflared binary.
     console_tunnel_poll_s: float = Field(default=10.0, ge=1, le=300)
     cloudflared_path: str = "cloudflared"
 
@@ -152,6 +160,41 @@ class AppSettings(BaseSettings):
                 "CHAT_DOMAIN must be a host name only, e.g. chat.example.com"
             ) from None
 
+    @field_validator("console_domain", "console_tunnel_token", mode="before")
+    @classmethod
+    def _blank_is_unset(cls, value: object) -> object:
+        if isinstance(value, SecretStr):
+            value = value.get_secret_value()
+        if isinstance(value, str):
+            value = value.strip()
+            return value or None
+        return value
+
+    @field_validator("console_domain")
+    @classmethod
+    def _console_domain_is_a_host(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        message = "CONSOLE_DOMAIN must be a full host name only, e.g. console.example.com"
+        try:
+            host = HostName.normalise(value.removesuffix("."))
+        except ValueError:
+            raise ValueError(message) from None
+        labels = host.split(".")
+        if len(labels) < 2 or labels[-1].isdigit():
+            raise ValueError(message)
+        return host
+
+    @field_validator("console_tunnel_token")
+    @classmethod
+    def _console_tunnel_token_shape(cls, value: SecretStr | None) -> SecretStr | None:
+        # The message never repeats the value: it is a secret.
+        if value is not None and not _TUNNEL_TOKEN.fullmatch(value.get_secret_value()):
+            raise ValueError(
+                "CONSOLE_TUNNEL_TOKEN must be the tunnel token Cloudflare shows for the connector"
+            )
+        return value
+
     @model_validator(mode="after")
     def _paired_values(self) -> Self:
         email, password = self.admin_bootstrap_email, self.admin_bootstrap_password
@@ -163,6 +206,8 @@ class AppSettings(BaseSettings):
             raise ValueError("ADMIN_BOOTSTRAP_PASSWORD is too short")
         if (self.cf_access_team_domain is None) != (self.cf_access_aud is None):
             raise ValueError("CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUD go together")
+        if self.console_domain is not None and self.console_domain == self.chat_domain:
+            raise ValueError("CONSOLE_DOMAIN must not be the same as CHAT_DOMAIN")
         return self
 
     @property

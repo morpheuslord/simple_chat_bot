@@ -13,9 +13,12 @@
 # Two Cloudflare tunnels:
 #   cloudflared     the public chat. Token in .env (TUNNEL_TOKEN); its public
 #                   hostname points at http://api-public:8080.
-#   console-tunnel  the optional remote admin console. Token is pasted in the
-#                   dashboard (Settings, Access and security); its public
-#                   hostname points at http://dashboard:8088.
+#   console-tunnel  the optional remote admin console. Token and domain come
+#                   from .env (CONSOLE_TUNNEL_TOKEN, CONSOLE_DOMAIN) or are
+#                   pasted in the dashboard (Settings, Access and security);
+#                   values in .env win. Remote access is switched on in the
+#                   dashboard. Its public hostname points at
+#                   http://dashboard:8088.
 # See cloudflared/README.md.
 name: scb
 
@@ -85,6 +88,8 @@ services:
       ADMIN_BOOTSTRAP_PASSWORD:
       CF_ACCESS_TEAM_DOMAIN:
       CF_ACCESS_AUD:
+      CONSOLE_DOMAIN:
+      CONSOLE_TUNNEL_TOKEN:
       TMPDIR: /data/media/.staging
     depends_on:
       postgres:
@@ -135,14 +140,18 @@ services:
     depends_on:
       - api-public
 
-  # Remote admin console tunnel. Reads the token and the on/off switch saved in
-  # the dashboard, runs cloudflared while remote access is on, and reports its
-  # state to the dashboard. With remote access off it idles.
+  # Remote admin console tunnel. Uses CONSOLE_TUNNEL_TOKEN from .env, or else
+  # the token saved in the dashboard, runs cloudflared while remote access is
+  # switched on in the dashboard, and reports its state there. With remote
+  # access off it idles.
   console-tunnel:
     image: ghcr.io/morpheuslord/simple-chat-bot-api:${SCB_VERSION:-latest}
     command: ["console-tunnel"]
     restart: unless-stopped
-    environment: *app-env
+    environment:
+      <<: *app-env
+      CONSOLE_DOMAIN:
+      CONSOLE_TUNNEL_TOKEN:
     depends_on:
       api-admin:
         condition: service_healthy

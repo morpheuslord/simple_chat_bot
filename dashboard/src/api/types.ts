@@ -98,6 +98,10 @@ export type RemoteAccess = {
   access_aud: string | null;
   /** The Access values come from the server environment and cannot be changed here. */
   access_from_environment: boolean;
+  /** CONSOLE_DOMAIN is set in the server environment: `console_domain` holds it and it cannot be changed here. */
+  console_domain_from_environment: boolean;
+  /** CONSOLE_TUNNEL_TOKEN is set in the server environment: `token_set` is true and the token cannot be changed here. */
+  token_from_environment: boolean;
   connector: { state: ConnectorState; connections: number; detail: string | null; updated_at: string | null };
   checks: RemoteAccessCheck[];
   checked_at: string | null;

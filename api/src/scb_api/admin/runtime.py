@@ -111,6 +111,8 @@ class AdminRuntime:
             cf_access_aud=s.cf_access_aud,
             trusted_proxies=s.admin_trusted_proxies,
             chat_domain=s.chat_domain,
+            console_domain=s.console_domain,
+            console_tunnel_token_set=s.console_tunnel_token is not None,
         )
 
     def services(self) -> AdminServices:

@@ -71,7 +71,10 @@ flowchart TD
    The master key and database password must stay the same.
 4. **Check the service names.** The chat tunnel service is `cloudflared`, and
    there is a new `console-tunnel` service for the optional
-   [remote console](../getting-started/remote-console.md). Run
+   [remote console](../getting-started/remote-console.md). It is a separate
+   tunnel with its own hostname; put its domain and token in
+   `CONSOLE_DOMAIN` and `CONSOLE_TUNNEL_TOKEN` in `.env`, or leave them empty
+   and enter them in the dashboard. Run
    `docker compose up -d --remove-orphans` so containers from services the new
    file no longer has are removed.
 5. **Sign in again.** Sessions now end after 30 minutes without a request and

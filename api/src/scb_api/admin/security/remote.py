@@ -3,7 +3,8 @@
 The console is the dashboard on its own domain, reached through its own
 Cloudflare Tunnel connector. Its settings live in the database and can be
 changed from the dashboard; CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUD in the
-environment, when set, win over the stored Access values.
+environment, when set, win over the stored Access values, and CONSOLE_DOMAIN and
+CONSOLE_TUNNEL_TOKEN each win over the stored domain and token.
 """
 
 from __future__ import annotations
@@ -43,6 +44,8 @@ class RemoteAccessView:
     access_team_domain: str | None = None
     access_aud: str | None = None
     access_from_environment: bool = False
+    console_domain_from_environment: bool = False
+    token_from_environment: bool = False
 
     @property
     def access_enabled(self) -> bool:
@@ -51,15 +54,19 @@ class RemoteAccessView:
     @classmethod
     def of(cls, record: RemoteAccessRecord, config: AdminConfig) -> RemoteAccessView:
         from_env = config.cloudflare_access_enabled
+        domain_from_env = config.console_domain is not None
+        token_from_env = config.console_tunnel_token_set
         return cls(
             enabled=record.enabled,
-            console_domain=record.console_domain,
-            token_set=record.tunnel_token_sealed is not None,
+            console_domain=config.console_domain if domain_from_env else record.console_domain,
+            token_set=token_from_env or record.tunnel_token_sealed is not None,
             access_team_domain=config.cf_access_team_domain
             if from_env
             else record.access_team_domain,
             access_aud=config.cf_access_aud if from_env else record.access_aud,
             access_from_environment=from_env,
+            console_domain_from_environment=domain_from_env,
+            token_from_environment=token_from_env,
         )
 
     def is_console_host(self, host: str | None) -> bool:

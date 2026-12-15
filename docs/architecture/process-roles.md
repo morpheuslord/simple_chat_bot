@@ -62,8 +62,9 @@ Started as any other user (the `api-public` and `worker` containers, local devel
 The api image also runs the remote console's connector: `scb-api console-tunnel`. It
 serves no HTTP port and needs no inbound traffic.
 
-- It reads the on/off switch and the sealed tunnel token that an owner saves under
-  **Access and security**.
+- It reads the on/off switch that an owner saves under **Access and security**,
+  and the tunnel token: `CONSOLE_TUNNEL_TOKEN` from the environment when set,
+  else the sealed token saved there.
 - While remote access is on, it runs the bundled `cloudflared` with that token, and
   restarts it when the settings change.
 - While remote access is off, it stops `cloudflared` and idles.

@@ -23,6 +23,7 @@ from datetime import datetime, timedelta
 from typing import Any, Protocol
 
 import httpx
+from pydantic import SecretStr
 from scb_core.db import Database
 from scb_core.db.enums import AdminRole
 from scb_core.db.models import SettingEntry
@@ -237,8 +238,9 @@ class RemoteAccessService:
     """Read, change and check the remote access settings.
 
     The tunnel token never leaves: it is sealed on the way in and only
-    `token_set` is shown. Access values from the environment win over the
-    stored ones and are shown as such.
+    `token_set` is shown. Access values, the console domain and the tunnel
+    token from the environment win over the stored ones and are shown as such;
+    while one is set there, a value for it in a PUT is ignored.
     """
 
     DOMAIN_CHECK_KEY = "admin:remote-access:domain-check"
@@ -288,7 +290,11 @@ class RemoteAccessService:
             raise Forbidden("Only an owner can change remote access.")
         current = await self._store.load()
         fields: list[dict[str, str]] = []
-        domain = self._domain(body.console_domain, fields)
+        env_domain = self._config.console_domain
+        env_token = self._config.console_tunnel_token_set
+        # A value set in the environment cannot be changed here: the body's is
+        # ignored and the stored one is kept as it is.
+        domain = current.console_domain if env_domain else self._domain(body.console_domain, fields)
         team = self._team(body.access_team_domain, fields)
         if (team is None) != (body.access_aud is None):
             fields.append(
@@ -298,13 +304,13 @@ class RemoteAccessService:
                 }
             )
         sealed = current.tunnel_token_sealed
-        if body.tunnel_token == "":
+        if not env_token and body.tunnel_token == "":
             sealed = None
-        elif body.tunnel_token is not None:
+        elif not env_token and body.tunnel_token is not None:
             sealed = self._sealer.seal(body.tunnel_token.encode(), TOKEN_CONTEXT)
-        if body.enabled and domain is None:
+        if body.enabled and domain is None and not env_domain:
             fields.append({"path": "body.console_domain", "message": "needed to turn it on"})
-        if body.enabled and sealed is None:
+        if body.enabled and sealed is None and not env_token:
             fields.append({"path": "body.tunnel_token", "message": "needed to turn it on"})
         if fields:
             raise ValidationFailed("The remote access settings are not valid.", fields=fields)
@@ -399,6 +405,8 @@ class RemoteAccessService:
             access_team_domain=view.access_team_domain,
             access_aud=view.access_aud,
             access_from_environment=view.access_from_environment,
+            console_domain_from_environment=view.console_domain_from_environment,
+            token_from_environment=view.token_from_environment,
             connector=connector,
             checks=checks,
             checked_at=domain.checked_at if domain else None,
@@ -647,6 +655,7 @@ class ConsoleTunnelSupervisor:
         readiness: TunnelReadiness,
         clock: Clock,
         *,
+        env_token: SecretStr | None = None,
         poll_s: float = 10.0,
         stop_timeout_s: float = 10.0,
         max_backoff_s: float = 60.0,
@@ -658,6 +667,8 @@ class ConsoleTunnelSupervisor:
         self._launcher = launcher
         self._readiness = readiness
         self._clock = clock
+        # CONSOLE_TUNNEL_TOKEN: when set it is used instead of the stored token.
+        self._env_token = env_token
         self.poll_s = poll_s
         self._stop_timeout_s = stop_timeout_s
         self._max_backoff_s = max_backoff_s
@@ -730,6 +741,8 @@ class ConsoleTunnelSupervisor:
             return None
         if not record.enabled:
             return TunnelPlan(None, "stopped", "Remote access is off.")
+        if self._env_token is not None:
+            return TunnelPlan(self._env_token.get_secret_value())
         if record.tunnel_token_sealed is None:
             return TunnelPlan(None, "stopped", "No tunnel token is saved.")
         try:

@@ -21,6 +21,8 @@ Read by `scb_core.settings.AppSettings` in every app container.
 | `ADMIN_BOOTSTRAP_PASSWORD` | first start | none | Password of the first admin (at least 12 characters). Remove after first login. |
 | `CF_ACCESS_TEAM_DOMAIN` | no | none | Cloudflare Access team domain, such as `yourteam.cloudflareaccess.com`. Set together with `CF_ACCESS_AUD`. Passed to `api-admin` only. Set here, Access applies to every dashboard request, local ones too, and locks the fields on the [remote console](../getting-started/remote-console.md) form. Leave both empty to enter them in the dashboard instead. |
 | `CF_ACCESS_AUD` | no | none | Cloudflare Access application AUD tag. |
+| `CONSOLE_DOMAIN` | no | none | Hostname of the [remote console](../getting-started/remote-console.md), host only: `console.example.com`. Must be different from `CHAT_DOMAIN`. Passed to `api-admin` and `console-tunnel`. Set here, it locks the console domain field in the dashboard. Leave empty to enter it in the dashboard instead. |
+| `CONSOLE_TUNNEL_TOKEN` | no | none | Token of the console tunnel, run by the `console-tunnel` service. A secret: the API never returns it. Passed to `api-admin` and `console-tunnel`. Set here, it locks the tunnel token field in the dashboard. Leave empty to paste it in the dashboard instead. Remote access is still switched on in the dashboard. |
 | `DASHBOARD_BIND` | no | `127.0.0.1` | Also a field of `AppSettings`, but only compose uses it (see below). |
 | `PUBLIC_TRUSTED_PROXIES` | no | loopback and private ranges | Comma-separated networks allowed to tell `api-public` the visitor's address (`CF-Connecting-IP`, else `X-Forwarded-For`). The default (`127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, ::1/128, fc00::/7`) covers the `cloudflared` container on the compose network. Empty trusts nothing. The default compose file does not pass it; add it to `api-public`'s `environment` in an override file to narrow it, for example to your compose network's subnet. |
 | `ADMIN_TRUSTED_PROXIES` | no | loopback and private ranges | The same for `api-admin`, whose caller is the dashboard's nginx. Same format and default, and also not passed by the default compose file. |
@@ -36,7 +38,7 @@ Used by `compose.yaml`, not by the application.
 | `SCB_VERSION` | yes, in practice | set it in `.env` | Image tag for the three app images. Set an exact version such as `1.0.0`, so an upgrade happens only when you change it. `edge` follows `main` and is for testing only. |
 | `SCB_DATA_DIR` | yes | none | Host folder for all persistent data, for example `./data` or an absolute path. A relative path is relative to `compose.yaml`. Compose bind-mounts `postgres/`, `redis/` and `media/` from it, and Docker creates them on first start. Back this folder up. |
 | `POSTGRES_PASSWORD` | yes | none | Password for the bundled Postgres user `scb`. |
-| `TUNNEL_TOKEN` | yes | none | Token of the chat tunnel, run by the `cloudflared` service. The remote console's tunnel token is pasted in the dashboard, not set here. |
+| `TUNNEL_TOKEN` | yes | none | Token of the chat tunnel, run by the `cloudflared` service. The remote console has its own tunnel and token, `CONSOLE_TUNNEL_TOKEN`. |
 | `DASHBOARD_BIND` | no | `127.0.0.1` | Host address the dashboard publishes on. Use a LAN IP to reach it from your network. |
 | `DASHBOARD_PORT` | no | `8090` | Host port for the dashboard. |
 | `PUBLIC_API_PORT` | no | `8080` | Host port for `api-public`, for testing on the host. Visitors use the chat tunnel, so keep this port closed to the internet. It is published on every host address, and a machine on your private network that reaches it directly is inside the default `PUBLIC_TRUSTED_PROXIES`, so it can claim any visitor address. Firewall the port if you don't trust your network. |
@@ -68,14 +70,15 @@ The worker image also sets `DOCLING_ARTIFACTS_PATH=/opt/models/docling`, `HF_HOM
 flowchart LR
     ENV["Stack environment"]
     ENV --> PUB["api-public<br/>app env"]
-    ENV --> ADM["api-admin<br/>app env + bootstrap + Access"]
+    ENV --> ADM["api-admin<br/>app env + bootstrap + Access + console"]
+    ENV --> CTN["console-tunnel<br/>app env + console"]
     ENV --> WRK["worker<br/>app env + OMP_NUM_THREADS"]
     ENV --> PG["postgres<br/>POSTGRES_*"]
     ENV --> CFD["cloudflared<br/>TUNNEL_TOKEN"]
     ENV --> DIR["postgres, redis, api-*, worker<br/>SCB_DATA_DIR mounts"]
 ```
 
-`ADMIN_BOOTSTRAP_*` and `CF_ACCESS_*` are passed only to `api-admin`. `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY` are required by compose, but the app starts without them: the embed page then has no site key and verification answers `503 unavailable`.
+`ADMIN_BOOTSTRAP_*` and `CF_ACCESS_*` are passed only to `api-admin`. `CONSOLE_DOMAIN` and `CONSOLE_TUNNEL_TOKEN` are passed to `api-admin` and `console-tunnel`. `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY` are required by compose, but the app starts without them: the embed page then has no site key and verification answers `503 unavailable`.
 
 ## Generating values
 

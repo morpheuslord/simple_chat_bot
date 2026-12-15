@@ -247,6 +247,7 @@ class ScbApiCli:
             CloudflaredLauncher(settings.cloudflared_path),
             CloudflaredReadiness(),
             Clock(),
+            env_token=settings.console_tunnel_token,
             poll_s=settings.console_tunnel_poll_s,
         )
         self._out.write("console tunnel supervisor started\n")

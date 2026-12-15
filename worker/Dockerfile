@@ -40,7 +40,11 @@ FROM python:3.12.16-slim-trixie AS runtime
 
 # Same app user and uid/gid (10001) as the api image, so both can write the shared
 # media directory that api-admin hands to 10001:10001 at start-up.
+# `upgrade` pulls Debian security fixes newer than the pinned base image
+# (glibc, openssl, zstd and the like), so the release scan does not fail on
+# fixable HIGH/CRITICAL findings between base image bumps.
 RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
     && apt-get install -y --no-install-recommends libgl1 libglib2.0-0 \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 app \

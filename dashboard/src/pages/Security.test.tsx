@@ -21,6 +21,8 @@ function remote(extra: Partial<RemoteAccess> = {}): RemoteAccess {
     access_team_domain: null,
     access_aud: null,
     access_from_environment: false,
+    console_domain_from_environment: false,
+    token_from_environment: false,
     connector: { state: "stopped", connections: 0, detail: null, updated_at: null },
     checks: [],
     checked_at: null,
@@ -107,6 +109,14 @@ describe("Remote access form logic", () => {
     expect(RemoteForm.validate({ ...d, domain: "Chat.Example.com", aud: "abcdef0123456789" }, ra)).toEqual({ domain: expect.stringMatching(/different domain from the chat/) });
   });
 
+  it("sends the environment's console domain and no token when both are set there", () => {
+    const ra = { ...onRemote, console_domain_from_environment: true, token_from_environment: true };
+    const d = { ...RemoteForm.fromRemote(ra), domain: "typed.example.com", replacing: true, token: "" };
+    expect(RemoteForm.wantsToken(d, ra)).toBe(false);
+    expect(RemoteForm.validate({ ...d, domain: "chat.example.com" }, ra)).toEqual({});
+    expect(RemoteForm.toUpdate(d, ra)).toMatchObject({ console_domain: "console.example.com", tunnel_token: null });
+  });
+
   it("turning off keeps every stored value", () => {
     expect(RemoteForm.toDisable(onRemote)).toEqual({ enabled: false, console_domain: "console.example.com", tunnel_token: null, access_team_domain: "team.cloudflareaccess.com", access_aud: onRemote.access_aud });
   });
@@ -179,6 +189,20 @@ describe("Access and security: remote access", () => {
     expect(await screen.findByLabelText("Access team domain")).toHaveAttribute("readonly");
     expect(screen.getByLabelText("Access audience tag")).toHaveAttribute("readonly");
     expect(screen.getByText(/come from the server's environment/)).toBeInTheDocument();
+  });
+
+  it("locks the console domain and tunnel token set in the environment, and saves without them", async () => {
+    const user = userEvent.setup();
+    const ra = { ...onRemote, enabled: false, console_domain_from_environment: true, token_from_environment: true };
+    const { calls } = renderWithApi(<SecurityPage />, backend({ remote: ra, more: (m, p) => (p === "/system/remote-access" && m === "PUT" ? json(200, { ...ra, enabled: true }) : undefined) }));
+    expect(await screen.findByLabelText("Console domain")).toHaveAttribute("readonly");
+    expect(screen.getByText(/Set by CONSOLE_DOMAIN in the server environment/)).toBeInTheDocument();
+    expect(screen.getByText(/Set by CONSOLE_TUNNEL_TOKEN in the server environment/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Replace" })).toBeNull();
+    expect(document.querySelector("input[type=password]")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Save remote access" }));
+    expect(await screen.findByText(/Remote access saved/)).toBeInTheDocument();
+    expect(calls.find((c) => c.method === "PUT")?.body).toMatchObject({ enabled: true, console_domain: "console.example.com", tunnel_token: null });
   });
 
   it("runs Test connection and shows the fresh checks", async () => {
