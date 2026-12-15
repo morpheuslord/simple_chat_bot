@@ -15,4 +15,23 @@ describe("Network", () => {
     expect(Network.tooWide("2001:db8::/48")).toBe(false);
     expect(Network.tooWide("1.2.3.4")).toBe(false);
   });
+
+  it.each([
+    ["203.0.113.7", "203.0.113.7"],
+    [" 203.0.113.7/32 ", "203.0.113.7"],
+    ["2001:db8::1", "2001:db8::1"],
+    ["2001:db8::1/128", "2001:db8::1"],
+    ["203.0.113.0/24", null],
+    ["203.0.113.7/31", null],
+    ["2001:db8::/64", null],
+    ["2001:db8::1/32", null],
+    ["", null],
+    [null, null],
+    [undefined, null],
+    ["203.0.113.7/33", null],
+    ["not an ip", null],
+    ["203.0.113.7/32/32", null],
+  ])("finds the single address in %j", (value, address) => {
+    expect(Network.singleAddress(value)).toBe(address);
+  });
 });

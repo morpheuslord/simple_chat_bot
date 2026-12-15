@@ -358,3 +358,67 @@ async def test_localhost_parent_allowed_outside_production(harness: Harness) -> 
     await harness.update_bot(allowed_origins=["http://localhost:3000"])
     ok = await harness.embed(referer="http://localhost:3000/")
     assert "scb-config" in ok.text
+
+
+class TestRobotsTag:
+    """Every embed answer, good or refused, asks crawlers not to index it."""
+
+    NOINDEX = "noindex, nofollow"
+
+    async def test_embed_success(self, harness: Harness) -> None:
+        response = await harness.embed()
+        assert "scb-config" in response.text
+        assert response.headers["x-robots-tag"] == self.NOINDEX
+
+    @pytest.mark.parametrize(
+        "extra",
+        [
+            {"referer": "https://evil.example.net/"},
+            {"referer": "not a url"},
+            {"sec-fetch-dest": "document"},
+            {"sec-fetch-dest": ""},
+            {"cf-connecting-ip": "garbage"},
+        ],
+    )
+    async def test_refused_embed(self, harness: Harness, extra: dict[str, str]) -> None:
+        response = await harness.embed(**extra)
+        assert UNAVAILABLE in response.text
+        assert response.headers["x-robots-tag"] == self.NOINDEX
+
+    @pytest.mark.parametrize("public_id", ["nope", "b_" + "x" * 80, "%00", "B_TEST"])
+    async def test_unknown_bot(self, harness: Harness, public_id: str) -> None:
+        response = await harness.embed(public_id)
+        assert response.headers["x-robots-tag"] == self.NOINDEX
+
+    async def test_missing_referer_and_fetch_dest(self, harness: Harness) -> None:
+        url = f"/embed/{harness.bot.public_id}"
+        assert (await harness.client.get(url)).headers["x-robots-tag"] == self.NOINDEX
+        bare = await harness.client.get(
+            url, headers=harness.headers(**{"sec-fetch-dest": "iframe"})
+        )
+        assert bare.headers["x-robots-tag"] == self.NOINDEX
+
+    async def test_disabled_bot(self, harness: Harness) -> None:
+        await harness.update_bot(enabled=False)
+        response = await harness.embed()
+        assert UNAVAILABLE in response.text
+        assert response.headers["x-robots-tag"] == self.NOINDEX
+
+    async def test_banned_visitor(self, harness: Harness) -> None:
+        for _ in range(7):
+            await harness.embed(referer="https://evil.example.net/")
+        assert await harness.ban() is not None
+        response = await harness.embed()
+        assert UNAVAILABLE in response.text
+        assert response.headers["x-robots-tag"] == self.NOINDEX
+
+    async def test_crawler_fetch_gets_the_tag_and_the_score_is_unchanged(
+        self, harness: Harness
+    ) -> None:
+        # Scoring is a separate concern: the tag must not change what a crawler hit costs.
+        response = await harness.client.get(
+            f"/embed/{harness.bot.public_id}",
+            headers=harness.headers(**{"user-agent": "Googlebot/2.1"}),
+        )
+        assert response.headers["x-robots-tag"] == self.NOINDEX
+        assert await harness.score() == 5

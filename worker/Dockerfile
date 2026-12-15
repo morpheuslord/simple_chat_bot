@@ -30,11 +30,14 @@ COPY worker/src worker/src
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --no-editable --package scb-worker
 
-# Download Docling, OCR and embedding models into the image.
+# Download Docling, OCR and embedding models into the image. The download runs as
+# root and some cache files come out owner-only; the worker runs as uid 10001, so
+# make everything readable.
 ENV PATH="/opt/venv/bin:$PATH"
 RUN scb-worker download-models --target /opt/models \
     && find /opt/models -name '*.lock' -delete \
-    && find /opt/models -name '*.pth' -delete
+    && find /opt/models -name '*.pth' -delete \
+    && chmod -R a+rX /opt/models
 
 FROM python:3.12.16-slim-trixie AS runtime
 

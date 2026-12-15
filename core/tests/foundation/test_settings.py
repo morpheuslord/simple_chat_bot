@@ -9,6 +9,7 @@ from scb_core.settings import AppSettings, Environment, get_settings
 
 GOOD_KEY = base64.b64encode(bytes(range(32))).decode()
 TUNNEL_TOKEN = "eyJhIjoi" + "t" * 60
+ABUSEIPDB_KEY = "0123456789abcdef" * 5
 
 REQUIRED_ENV = {
     "DATABASE_URL": "postgresql+asyncpg://scb:scb@db:5432/scb",
@@ -29,6 +30,7 @@ OPTIONAL_ENV = [
     "CF_ACCESS_AUD",
     "CONSOLE_DOMAIN",
     "CONSOLE_TUNNEL_TOKEN",
+    "ABUSEIPDB_API_KEY",
     "DASHBOARD_BIND",
     "OTEL_EXPORTER_OTLP_ENDPOINT",
 ]
@@ -280,6 +282,33 @@ class TestOtherValidation:
         with pytest.raises(ValidationError, match="CONSOLE_TUNNEL_TOKEN") as caught:
             build(console_tunnel_token="too short!")
         assert "too short!" not in str(caught.value)
+
+    def test_abuseipdb_key_is_optional_and_hidden(self, env: pytest.MonkeyPatch) -> None:
+        assert AppSettings().abuseipdb_api_key is None
+        env.setenv("ABUSEIPDB_API_KEY", f"  {ABUSEIPDB_KEY}\n")
+        settings = AppSettings()
+        assert settings.abuseipdb_api_key is not None
+        assert settings.abuseipdb_api_key.get_secret_value() == ABUSEIPDB_KEY
+        assert ABUSEIPDB_KEY not in repr(settings) + str(settings.model_dump())
+
+    @pytest.mark.parametrize("blank", ["", "   ", "\t\n"])
+    def test_blank_abuseipdb_key_means_unset(self, env: pytest.MonkeyPatch, blank: str) -> None:
+        env.setenv("ABUSEIPDB_API_KEY", blank)
+        assert AppSettings().abuseipdb_api_key is None
+
+    @pytest.mark.parametrize(
+        "bad", ["has a space", "x" * 201, "ключ", "nul\x00byte", "tab\tinside", "x" * 10_000]
+    )
+    def test_bad_abuseipdb_key_is_rejected_without_echoing_it(self, bad: str) -> None:
+        with pytest.raises(ValidationError, match="ABUSEIPDB_API_KEY") as caught:
+            build(abuseipdb_api_key=bad)
+        assert bad not in str(caught.value)
+
+    @pytest.mark.parametrize("good", ["k", "x" * 200, "!#$%&'()*+,-./:;<=>?@[]^_`{|}~"])
+    def test_any_visible_ascii_abuseipdb_key_is_accepted(self, good: str) -> None:
+        settings = build(abuseipdb_api_key=good)
+        assert settings.abuseipdb_api_key is not None
+        assert settings.abuseipdb_api_key.get_secret_value() == good
 
     def test_unknown_variables_are_ignored(self, env: pytest.MonkeyPatch) -> None:
         env.setenv("SOMETHING_ELSE", "1")

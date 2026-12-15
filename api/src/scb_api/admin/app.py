@@ -25,6 +25,8 @@ from .ports import (
     CostService,
     DomainProbe,
     EphemeralStore,
+    IpIntelStore,
+    IpReputationSource,
     KnowledgeService,
     LabService,
     OverviewService,
@@ -41,6 +43,7 @@ from .ports import (
 from .routes.auth import AuthRoutes
 from .routes.bots import BotRoutes
 from .routes.gateway import BanRoutes, RequestLogRoutes
+from .routes.ip_intel import IpIntelRoutes
 from .routes.knowledge import KnowledgeRoutes
 from .routes.lab import CostRoutes, PlaygroundRoutes
 from .routes.providers import ProviderRoutes
@@ -57,6 +60,12 @@ from .security.sessions import SessionManager
 from .security.throttle import LoginThrottle
 from .security.totp import TotpPolicy, TotpService
 from .security.uploads import UploadValidator
+from .services.ip_intel import (
+    AbuseIpdbClient,
+    IpIntelService,
+    IpReputationCache,
+    MemoryIpIntelStore,
+)
 from .services.remote_access import (
     HttpDomainProbe,
     MemoryRemoteAccessStore,
@@ -96,6 +105,9 @@ class AdminServices:
     remote_access: RemoteAccessStore | None = None
     connector_status: ConnectorStatusSource | None = None
     domain_probe: DomainProbe | None = None
+    # Left as None (tests): AbuseIPDB settings kept in memory, the real AbuseIPDB client.
+    ip_intel: IpIntelStore | None = None
+    ip_reputation: IpReputationSource | None = None
 
 
 class RequestContextMiddleware(BaseHTTPMiddleware):
@@ -170,6 +182,13 @@ class AdminAppFactory:
             services.ephemeral,
             services.clock,
         )
+        self._ip_intel = IpIntelService(
+            config,
+            services.ip_intel or MemoryIpIntelStore(),
+            services.sealer,
+            services.ip_reputation or AbuseIpdbClient(services.clock),
+            IpReputationCache(services.ephemeral),
+        )
 
     def build(self) -> FastAPI:
         app = FastAPI(
@@ -202,6 +221,7 @@ class AdminAppFactory:
             BotRoutes(a, s.bots, self._uploads),
             KnowledgeRoutes(a, s.knowledge, self._uploads),
             RequestLogRoutes(a, s.request_log),
+            IpIntelRoutes(a, self._ip_intel),
             BanRoutes(a, s.bans),
             ProviderRoutes(a, s.providers, s.prices),
             AdminRoutes(a, self._accounts),

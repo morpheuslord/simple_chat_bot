@@ -1,6 +1,6 @@
 [project]
 name = "simple-chat-bot"
-version = "1.0.0"
+version = "1.0.1"
 description = "Source-locked, self-hosted website chatbot platform"
 requires-python = ">=3.12,<3.14"
 

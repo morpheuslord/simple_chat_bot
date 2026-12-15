@@ -39,6 +39,7 @@ CONTRACT_ROUTES = {
     ("/v1/session/verify", "POST"),
     ("/v1/chat", "POST"),
     ("/healthz", "GET"),
+    ("/robots.txt", "GET"),
 }
 
 

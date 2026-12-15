@@ -90,6 +90,7 @@ services:
       CF_ACCESS_AUD:
       CONSOLE_DOMAIN:
       CONSOLE_TUNNEL_TOKEN:
+      ABUSEIPDB_API_KEY:
       TMPDIR: /data/media/.staging
     depends_on:
       postgres:
@@ -114,6 +115,7 @@ services:
       <<: *app-env
       OMP_NUM_THREADS: ${WORKER_THREADS:-2}
       WORKER_PAGE_IMAGES: ${WORKER_PAGE_IMAGES:-false}
+      WORKER_DOCUMENT_TIMEOUT_S: ${WORKER_DOCUMENT_TIMEOUT_S:-1200}
     depends_on:
       api-admin:
         condition: service_healthy

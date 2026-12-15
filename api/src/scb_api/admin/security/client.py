@@ -34,18 +34,19 @@ class ClientIp:
 
     def of(self, request: Request) -> str | None:
         """A valid IP address string, or None when the caller's address is unknown."""
-        peer = self._parse(request.client.host if request.client else None)
+        peer = self.parse(request.client.host if request.client else None)
         if peer is None or not any(peer in net for net in self._trusted):
             return str(peer) if peer else None
         for header in self._headers:
             # The trusted proxy sets this header; its value is the last entry.
-            reported = self._parse(request.headers.get(header, "").split(",")[-1])
+            reported = self.parse(request.headers.get(header, "").split(",")[-1])
             if reported is not None:
                 return str(reported)
         return str(peer)
 
     @classmethod
-    def _parse(cls, value: str | None) -> IPv4Address | IPv6Address | None:
+    def parse(cls, value: str | None) -> IPv4Address | IPv6Address | None:
+        """One plain address (IPv4-mapped IPv6 unwrapped to IPv4), or None for anything else."""
         if not value or len(value) > cls.MAX_HEADER_LENGTH:
             return None
         try:
@@ -58,7 +59,7 @@ class ClientIp:
 
     def from_trusted_proxy(self, request: Request) -> bool:
         """True when the direct peer is one of the trusted proxies (the dashboard's nginx)."""
-        peer = self._parse(request.client.host if request.client else None)
+        peer = self.parse(request.client.host if request.client else None)
         return peer is not None and any(peer in net for net in self._trusted)
 
     def route_of(self, request: Request) -> Route:

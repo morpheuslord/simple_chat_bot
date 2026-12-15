@@ -1,12 +1,13 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Admin, AdminSession, RemoteAccess, SessionList } from "../api/types";
+import type { Admin, AdminSession, IpIntelSettings, RemoteAccess, SessionList } from "../api/types";
 import { App } from "../app/App";
+import { IpReputation } from "../components/IpReputation";
 import { Access } from "../lib/access";
 import { sampleUser } from "../test/fixtures";
 import { json, renderWithApi, type Route } from "../test/render";
-import { RemoteForm, SecurityPage, checkTiles, connectorText } from "./Security";
+import { IpIntelForm, RemoteForm, SecurityPage, checkTiles, connectorText } from "./Security";
 
 const TOKEN = "eyJhIjoiYWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXoxMjM0NTY3ODkwIiwidCI6Inh5eiJ9";
 const err = (status: number, code: string, message: string) => json(status, { error: { code, message }, request_id: `req-${status}` });
@@ -452,5 +453,225 @@ describe("Access and security: two-factor sign-in", () => {
   it("warns when no recovery codes are left", async () => {
     renderWithApi(<SecurityPage />, backend({ codesLeft: 0 }));
     expect(await screen.findByText("You have no recovery codes.")).toBeInTheDocument();
+  });
+});
+
+describe("Access and security: AbuseIPDB", () => {
+  const KEY = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+  const off: IpIntelSettings = { configured: false, source: null, key_hint: null, max_age_days: 90 };
+  const saved: IpIntelSettings = { configured: true, source: "dashboard", key_hint: "cdef", max_age_days: 90 };
+  const fromEnv: IpIntelSettings = { configured: true, source: "env", key_hint: "9f9f", max_age_days: 30 };
+
+  /** The security page with AbuseIPDB settings `start`; each PUT answers with `answer(body)`. */
+  function intel(start: IpIntelSettings | Response, answer: (body: unknown) => Response = (b) => json(200, { ...saved, ...(b as object) }), admin?: Admin): Route {
+    return backend({
+      admin,
+      more: (m, p, body) => {
+        if (p !== "/ip-intel/settings") return undefined;
+        if (m === "PUT") return answer(body);
+        return start instanceof Response ? start : json(200, start);
+      },
+    });
+  }
+  const puts = (calls: { method: string; path: string; body: unknown }[]) => calls.filter((c) => c.method === "PUT" && c.path === "/ip-intel/settings").map((c) => c.body);
+
+  describe("form logic", () => {
+    it("asks for a key only when none is saved here or it is being replaced, never when the environment sets it", () => {
+      expect(IpIntelForm.wantsKey(IpIntelForm.fromSettings(off), off)).toBe(true);
+      expect(IpIntelForm.wantsKey(IpIntelForm.fromSettings(saved), saved)).toBe(false);
+      expect(IpIntelForm.wantsKey({ ...IpIntelForm.fromSettings(saved), replacing: true }, saved)).toBe(true);
+      expect(IpIntelForm.wantsKey({ ...IpIntelForm.fromSettings(fromEnv), replacing: true }, fromEnv)).toBe(false);
+    });
+
+    it.each(["0", "366", "-1", "1.5", "abc", "", " ", "1e2", "9999", "0x10"])("refuses a report age of %j", (maxAge) => {
+      expect(IpIntelForm.validate({ key: "", replacing: false, maxAge }, off).maxAge).toBe("Enter whole days from 1 to 365.");
+    });
+
+    it.each([["1", 1], ["365", 365], [" 42 ", 42], ["090", 90]])("accepts a report age of %j", (maxAge, days) => {
+      const d = { key: "", replacing: false, maxAge };
+      expect(IpIntelForm.validate(d, off)).toEqual({});
+      expect(IpIntelForm.toUpdate(d, off)).toEqual({ max_age_days: days });
+    });
+
+    it("sends a typed key trimmed, and leaves the key out otherwise so the saved one is kept", () => {
+      expect(IpIntelForm.toUpdate({ key: ` ${KEY} `, replacing: false, maxAge: "90" }, off)).toEqual({ max_age_days: 90, api_key: KEY });
+      expect(IpIntelForm.toUpdate({ key: KEY, replacing: false, maxAge: "90" }, saved)).toEqual({ max_age_days: 90 });
+      expect(IpIntelForm.toUpdate({ key: KEY, replacing: true, maxAge: "90" }, fromEnv)).toEqual({ max_age_days: 90 });
+    });
+
+    it("refuses keys that cannot be real and an empty replacement", () => {
+      for (const key of ["short", "has spaces in the middle of it ok", "<script>alert(1)</script>xxxxxxxxxx", "k".repeat(201)]) {
+        expect(IpIntelForm.validate({ key, replacing: false, maxAge: "90" }, off).key).toMatch(/does not look like an AbuseIPDB key/);
+      }
+      // The server takes at most 200 characters, so the longest key the form allows is exactly that.
+      expect(IpIntelForm.validate({ key: "k".repeat(200), replacing: false, maxAge: "90" }, off)).toEqual({});
+      expect(IpIntelForm.validate({ key: "  ", replacing: true, maxAge: "90" }, saved).key).toMatch(/Paste the new key/);
+      expect(IpIntelForm.validate({ key: "", replacing: false, maxAge: "90" }, off)).toEqual({});
+    });
+  });
+
+  it("saves a first key without ever showing it again", async () => {
+    const user = userEvent.setup();
+    const { calls } = renderWithApi(<SecurityPage />, intel(off));
+    const box = await section("AbuseIPDB");
+    expect(await within(box).findByText("No key is set, so addresses are not looked up.")).toBeInTheDocument();
+    const help = within(box).getByRole("link", { name: "API page of your AbuseIPDB account" });
+    expect(help).toHaveAttribute("href", "https://www.abuseipdb.com/account/api");
+    expect(help).toHaveAttribute("target", "_blank");
+    expect(help).toHaveAttribute("rel", "noopener noreferrer");
+    const input = within(box).getByLabelText("API key");
+    expect(input).toHaveAttribute("type", "password");
+    await user.type(input, KEY);
+    const age = within(box).getByLabelText("Report age (days)");
+    await user.clear(age);
+    await user.type(age, "30");
+    await user.click(within(box).getByRole("button", { name: "Save AbuseIPDB settings" }));
+    expect(await within(box).findByText("AbuseIPDB settings saved.")).toBeInTheDocument();
+    expect(puts(calls)).toEqual([{ max_age_days: 30, api_key: KEY }]);
+    expect(within(box).getByText(/Using the key saved here/)).toHaveTextContent("Using the key saved here (key ending cdef).");
+    expect(box.querySelector("input[type=password]")).toBeNull();
+    expect(document.body.textContent).not.toContain(KEY);
+    expect(Array.from(document.querySelectorAll("input")).some((i) => i.value === KEY)).toBe(false);
+  });
+
+  it("saves just the report age and keeps the saved key", async () => {
+    const user = userEvent.setup();
+    const { calls } = renderWithApi(<SecurityPage />, intel(saved));
+    const box = await section("AbuseIPDB");
+    const age = await within(box).findByLabelText("Report age (days)");
+    await user.clear(age);
+    await user.type(age, "365");
+    await user.click(within(box).getByRole("button", { name: "Save AbuseIPDB settings" }));
+    await within(box).findByText("AbuseIPDB settings saved.");
+    expect(puts(calls)).toEqual([{ max_age_days: 365 }]);
+  });
+
+  it.each(["0", "366", "abc"])("does not send a report age of %s", async (value) => {
+    const user = userEvent.setup();
+    const { calls } = renderWithApi(<SecurityPage />, intel(saved));
+    const box = await section("AbuseIPDB");
+    const age = await within(box).findByLabelText("Report age (days)");
+    await user.clear(age);
+    await user.type(age, value);
+    await user.click(within(box).getByRole("button", { name: "Save AbuseIPDB settings" }));
+    expect(await within(box).findByText("Enter whole days from 1 to 365.")).toBeInTheDocument();
+    expect(within(box).getByText("Fix the highlighted fields.")).toBeInTheDocument();
+    expect(age).toHaveAttribute("aria-invalid", "true");
+    expect(puts(calls)).toEqual([]);
+  });
+
+  it("clears the saved key after a second click", async () => {
+    const user = userEvent.setup();
+    const { calls } = renderWithApi(<SecurityPage />, intel(saved, () => json(200, off)));
+    const box = await section("AbuseIPDB");
+    await user.click(await within(box).findByRole("button", { name: "Clear key" }));
+    expect(puts(calls)).toEqual([]);
+    await user.click(within(box).getByRole("button", { name: "Confirm clear" }));
+    expect(await within(box).findByText(/The AbuseIPDB key is removed/)).toBeInTheDocument();
+    expect(puts(calls)).toEqual([{ api_key: null }]);
+    expect(within(box).getByText("No key is set, so addresses are not looked up.")).toBeInTheDocument();
+    expect(within(box).getByLabelText("API key")).toHaveValue("");
+  });
+
+  it("replaces a saved key, and will not save an empty replacement", async () => {
+    const user = userEvent.setup();
+    const { calls } = renderWithApi(<SecurityPage />, intel(saved));
+    const box = await section("AbuseIPDB");
+    await user.click(await within(box).findByRole("button", { name: "Replace key" }));
+    await user.click(within(box).getByRole("button", { name: "Save AbuseIPDB settings" }));
+    expect(await within(box).findByText("Paste the new key, or keep the saved one.")).toBeInTheDocument();
+    expect(puts(calls)).toEqual([]);
+    await user.click(within(box).getByRole("button", { name: "Keep saved key" }));
+    expect(box.querySelector("input[type=password]")).toBeNull();
+    await user.click(within(box).getByRole("button", { name: "Replace key" }));
+    await user.type(within(box).getByLabelText("API key"), KEY);
+    await user.click(within(box).getByRole("button", { name: "Save AbuseIPDB settings" }));
+    await within(box).findByText("AbuseIPDB settings saved.");
+    expect(puts(calls)).toEqual([{ max_age_days: 90, api_key: KEY }]);
+  });
+
+  it("explains that the server environment's key wins and offers no key to type or clear", async () => {
+    const user = userEvent.setup();
+    const { calls } = renderWithApi(<SecurityPage />, intel(fromEnv, () => json(200, fromEnv)));
+    const box = await section("AbuseIPDB");
+    expect(await within(box).findByText(/Set by ABUSEIPDB_API_KEY in the server environment/)).toHaveTextContent("A key saved in the dashboard is not used while that is set.");
+    expect(within(box).getByText(/Using the key from the server environment/)).toHaveTextContent("(key ending 9f9f)");
+    expect(box.querySelector("input[type=password]")).toBeNull();
+    expect(within(box).queryByRole("button", { name: "Clear key" })).toBeNull();
+    expect(within(box).queryByRole("button", { name: "Replace key" })).toBeNull();
+    await user.click(within(box).getByRole("button", { name: "Save AbuseIPDB settings" }));
+    await within(box).findByText("AbuseIPDB settings saved.");
+    expect(puts(calls)).toEqual([{ max_age_days: 30 }]);
+  });
+
+  it("shows the server's refusal and keeps the typed values", async () => {
+    const user = userEvent.setup();
+    const refuse = () => json(400, { error: { code: "validation_error", message: "Some fields are wrong.", fields: [{ path: "max_age_days", message: "too big" }] }, request_id: "req-v" });
+    renderWithApi(<SecurityPage />, intel(off, refuse));
+    const box = await section("AbuseIPDB");
+    await user.type(await within(box).findByLabelText("API key"), KEY);
+    await user.click(within(box).getByRole("button", { name: "Save AbuseIPDB settings" }));
+    const alert = await within(box).findByRole("alert");
+    expect(alert).toHaveTextContent("Some fields are wrong.");
+    expect(alert).toHaveTextContent("too big");
+    expect(within(box).getByLabelText("API key")).toHaveValue(KEY);
+    expect(within(box).queryByText("AbuseIPDB settings saved.")).toBeNull();
+  });
+
+  it("shows settings viewers the state without letting them change it", async () => {
+    const admin = sampleUser("custom", { permissions: { ...Access.none.permissions, settings: "view" } });
+    const { calls } = renderWithApi(<SecurityPage />, intel(saved, undefined, admin));
+    const box = await section("AbuseIPDB");
+    expect(await within(box).findByText("View only.")).toBeInTheDocument();
+    expect(within(box).getByLabelText("Report age (days)")).toBeDisabled();
+    expect(within(box).getByRole("button", { name: "Replace key" })).toBeDisabled();
+    expect(within(box).queryByRole("button", { name: "Clear key" })).toBeNull();
+    expect(within(box).queryByRole("button", { name: "Save AbuseIPDB settings" })).toBeNull();
+    expect(puts(calls)).toEqual([]);
+  });
+
+  it("is hidden from users who cannot view settings", async () => {
+    const { calls } = renderWithApi(<SecurityPage />, intel(saved, undefined, sampleUser("viewer")));
+    expect(await screen.findByRole("heading", { name: "Signed-in devices" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "AbuseIPDB" })).toBeNull();
+    expect(calls.some((c) => c.path === "/ip-intel/settings")).toBe(false);
+  });
+
+  it("explains an older API that has no AbuseIPDB settings", async () => {
+    renderWithApi(<SecurityPage />, intel(err(404, "not_found", "Not found")));
+    const box = await section("AbuseIPDB");
+    expect(await within(box).findByText(/cannot show AbuseIPDB settings yet/)).toBeInTheDocument();
+    expect(within(box).getByRole("button", { name: "Try again" })).toBeInTheDocument();
+  });
+
+  it("lets an open reputation panel ask again once a key is saved", async () => {
+    const user = userEvent.setup();
+    let configured = false;
+    const route = backend({
+      more: (m, p, body) => {
+        if (p === "/ip-intel/settings") {
+          if (m === "PUT") configured = true;
+          return json(200, m === "PUT" ? { ...saved, ...(body as object) } : off);
+        }
+        if (p === "/ip-intel/lookup")
+          return configured
+            ? json(200, { ip: "203.0.113.7", abuse_confidence_score: 100, total_reports: 1, distinct_reporters: 1, last_reported_at: null, country_code: null, usage_type: null, isp: null, domain: null, hostnames: [], is_tor: true, is_whitelisted: null, categories: [], checked_at: new Date().toISOString(), cached: false, report_url: "" })
+            : err(409, "ip_intel_not_configured", "No key");
+        return undefined;
+      },
+    });
+    renderWithApi(
+      <>
+        <SecurityPage />
+        <IpReputation ip="203.0.113.7" />
+      </>,
+      route,
+    );
+    expect(await screen.findByText(/no AbuseIPDB key is set/)).toBeInTheDocument();
+    const box = await section("AbuseIPDB");
+    await user.type(await within(box).findByLabelText("API key"), KEY);
+    await user.click(within(box).getByRole("button", { name: "Save AbuseIPDB settings" }));
+    expect(await screen.findByText("100% abuse confidence")).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText(/no AbuseIPDB key is set/)).toBeNull());
   });
 });

@@ -4,6 +4,7 @@ import type { Ban, BanSignal, ScoreHistory } from "../api/types";
 import { useApi, useAuth, usePagedList } from "../app/context";
 import { ReadOnlyNote } from "../components/access";
 import { AreaField, Badge, Card, ConfirmButton, Empty, ErrorNote, LoadMore, Loading, Modal, PageHead, Stat, Tabs, TextField, type Tone } from "../components/ui";
+import { IpReputation } from "../components/IpReputation";
 import { LabelBadge } from "../components/Trace";
 import { Format } from "../lib/format";
 import { Network } from "../lib/network";
@@ -114,20 +115,27 @@ function SignalList({ signals }: { signals: BanSignal[] }) {
   );
 }
 
-/** The reason, a soft/medium/hard summary and, on request, the signals behind the ban. */
+/**
+ * The reason, a soft/medium/hard summary and, on request, the signals behind the ban and
+ * AbuseIPDB's view of the address. Reputation is only looked up once the details are opened,
+ * so a long list of bans does not spend the AbuseIPDB quota, and only for a single address.
+ */
 function BanWhy({ ban }: { ban: Ban }) {
+  const [open, setOpen] = useState(false);
   const signals = ban.signals ?? [];
   const summary = signalSummary(signalTotals(ban));
   const evidence = ban.evidence_request_ids?.length ?? 0;
+  const address = useAuth().can("requests", "view") ? Network.singleAddress(ban.network) : null;
   return (
     <div className="ban-why">
       <div className="cell-text" title={ban.reason}>{banReason(ban.reason)}</div>
       <div className="hint">{summary ?? (ban.kind === "manual" ? "Banned by hand" : "No signals recorded")}</div>
-      {(signals.length > 0 || evidence > 0) && (
-        <details>
-          <summary>{signals.length > 0 ? `Show ${signals.length === 1 ? "the signal" : `${signals.length} signals`}` : "Show evidence"}</summary>
+      {(signals.length > 0 || evidence > 0 || address) && (
+        <details onToggle={(e) => setOpen(e.currentTarget.open)}>
+          <summary>{signals.length > 0 ? `Show ${signals.length === 1 ? "the signal" : `${signals.length} signals`}` : evidence > 0 ? "Show evidence" : "Show IP reputation"}</summary>
           {signals.length > 0 && <SignalList signals={signals} />}
           {evidence > 0 && <p className="hint">{evidence === 1 ? "1 linked request" : `${evidence} linked requests`} in the Requests log.</p>}
+          {open && <IpReputation ip={address} />}
         </details>
       )}
     </div>

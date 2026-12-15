@@ -30,6 +30,8 @@ class AdminConfig(BaseModel):
     # Whether CONSOLE_TUNNEL_TOKEN is set (it then wins over the stored token). The
     # token itself is only read by the console-tunnel service, never by this app.
     console_tunnel_token_set: bool = False
+    # ABUSEIPDB_API_KEY: when set it wins over the key saved from the dashboard.
+    abuseipdb_api_key: SecretStr | None = Field(default=None, repr=False)
     # Key for hashing two-factor recovery codes (derived from the master key).
     # Left out (tests), it is derived from csrf_key instead.
     recovery_code_key: bytes | None = Field(default=None, min_length=32, repr=False)

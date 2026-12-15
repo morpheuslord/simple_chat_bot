@@ -11,6 +11,7 @@ Install-wide settings. Changes apply immediately.
 | Environment (read only) | Chat domain, retention days, Turnstile site key, whether secrets are set, whether Cloudflare Access is on | [Environment variables](../configuration/environment.md) |
 | Dashboard sign-in | **Require two-factor for every user** | [Two-factor sign-in](#two-factor-for-every-user) |
 | Signing keys | **Rotate now** | [Key rotation](../operations/key-rotation.md) |
+| IP lookups | AbuseIPDB API key, how many days of reports to count | [IP lookups](#ip-lookups-abuseipdb) |
 
 ## Read-only environment panel
 
@@ -42,6 +43,46 @@ skip it, unless the Users page requires it for them. Switched on, nobody can ski
 Switch it on whenever the dashboard can be reached from beyond your LAN. Without
 two-factor, a leaked password is enough to get in. See the
 [threat model](../concepts/threat-model.md#optional-two-factor-on-the-dashboard).
+
+## IP lookups (AbuseIPDB)
+
+With an [AbuseIPDB](https://www.abuseipdb.com/) API key, the request log and the bans
+page can show who is behind an address: AbuseIPDB's abuse confidence score (0 to 100),
+how many reports and reporters it has, when it was last reported, the country, ISP,
+domain and usage type (hosting, residential and so on), whether it is a Tor exit, and
+the report categories that come up most. Reporters' comments are never shown or kept.
+
+It only looks addresses up. Nothing is ever reported to AbuseIPDB from here.
+
+- **The key.** Paste it here, or set `ABUSEIPDB_API_KEY` in the
+  [environment](../configuration/environment.md). The environment key wins; a key saved
+  here is then kept but not used until the variable is removed. The saved key is sealed
+  with the install's master key, like the remote console's tunnel token. The page only
+  ever shows its last four characters and where it came from (`env` or `dashboard`).
+  Saving an empty key removes the saved one.
+- **Days of reports.** How far back AbuseIPDB counts reports, 1 to 365 days (90 by
+  default).
+- **Cache.** Each answer is kept for a day, per address and number of days, because the
+  free AbuseIPDB plan allows 1000 lookups a day. **Refresh** on a lookup asks again.
+  Changing the key or the number of days starts a fresh cache.
+- **Which addresses.** Only one public address at a time. Private, loopback, link-local,
+  reserved, multicast and documentation addresses and network ranges are refused
+  (`400 invalid_ip`), and IPv4-mapped IPv6 such as `::ffff:10.0.0.1` counts as the IPv4
+  address inside it.
+- **Who can use it.** Seeing the key's status needs `settings: view`, changing it needs
+  `settings: edit`, and a lookup needs `requests: view`. Changes are audited as
+  `admin.ip_intel.settings`, with the changed field names but never the key.
+
+| Error code | HTTP | Meaning |
+|---|---|---|
+| `invalid_ip` | 400 | Not one single public address. |
+| `ip_intel_not_configured` | 409 | No key in the environment or the dashboard, or the saved one cannot be opened with this master key. |
+| `ip_intel_rate_limited` | 429 | AbuseIPDB's limit was reached. `Retry-After` gives the wait in seconds when AbuseIPDB sent one. |
+| `ip_intel_key_rejected` | 502 | AbuseIPDB refused the key (HTTP 401 or 403). |
+| `ip_intel_unavailable` | 502 | AbuseIPDB timed out, could not be reached, answered with an error, or sent something unreadable or too large. |
+
+The server only ever talks to `api.abuseipdb.com` over HTTPS for this, with 5-second
+timeouts, no redirects and a cap on the answer's size.
 
 ## Rotating signing keys
 

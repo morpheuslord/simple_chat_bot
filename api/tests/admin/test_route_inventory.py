@@ -53,6 +53,8 @@ EXPECTED_AREAS = [
     (r"^/(bots|media)(/|$)", "bots"),
     (r"^/(playground|test-sets|test-cases|test-runs)(/|$)", "playground"),
     (r"^/(requests|scores|overview)(/|$)", "requests"),
+    (r"^/ip-intel/lookup$", "requests"),
+    (r"^/ip-intel/settings$", "settings"),
     (r"^/(bans|exemptions)(/|$)", "bans"),
     (r"^/(providers|prices)(/|$)", "providers"),
     (r"^/cost(/|$)", "cost"),

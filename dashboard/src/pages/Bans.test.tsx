@@ -1,7 +1,8 @@
 import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
-import type { Ban, ScoreHistory } from "../api/types";
+import type { Admin, Ban, IpReputation, ScoreHistory } from "../api/types";
+import { Access } from "../lib/access";
 import { sampleUser } from "../test/fixtures";
 import { json, renderWithApi, type Route } from "../test/render";
 import { BansPage } from "./Bans";
@@ -162,5 +163,82 @@ describe("Bans page", () => {
     const signalRow = screen.getByText("Forged request header").closest("tr")!;
     expect(within(signalRow).getByText("+8")).toBeInTheDocument();
     expect(within(signalRow).getByText("Hard")).toBeInTheDocument();
+  });
+});
+
+describe("Bans page: AbuseIPDB reputation", () => {
+  const reputation = (ip: string): IpReputation => ({
+    ip, abuse_confidence_score: 64, total_reports: 9, distinct_reporters: 4, last_reported_at: "2026-12-12T00:00:00Z",
+    country_code: "US", usage_type: "Data Center/Web Hosting/Transit", isp: "Example Cloud", domain: "example.com", hostnames: [],
+    is_tor: false, is_whitelisted: null, categories: [{ id: 22, name: "SSH", count: 9 }], checked_at: new Date().toISOString(), cached: true,
+    report_url: `https://www.abuseipdb.com/check/${ip}`,
+  });
+
+  /** Bans as given; every lookup answers for the address it was asked about. */
+  function withLookups(bans: Ban[], admin: Admin = sampleUser("owner")): Route {
+    return (_m, p) => {
+      if (p === "/auth/me") return json(200, { admin, csrf_token: "c" });
+      if (p === "/bans") return page(bans);
+      if (p === "/ip-intel/lookup") return json(200, reputation("203.0.113.7"));
+      return undefined;
+    };
+  }
+  const lookups = (calls: { path: string }[]) => calls.filter((c) => c.path.startsWith("/ip-intel/lookup"));
+
+  it("looks up a single banned address only once its details are opened", async () => {
+    const user = userEvent.setup();
+    const { calls } = renderWithApi(<BansPage />, withLookups([ban()]));
+    const row = (await screen.findByText("B-1A2B3C4D")).closest("tr")!;
+    expect(lookups(calls)).toHaveLength(0);
+    await user.click(within(row).getByText("Show 4 signals"));
+    const panel = await within(row).findByRole("region", { name: "AbuseIPDB reputation for 203.0.113.7" });
+    expect(await within(panel).findByText("64% abuse confidence")).toHaveClass("bad");
+    expect(within(panel).getByText("SSH · 9")).toBeInTheDocument();
+    // The /32 suffix is dropped before asking.
+    expect(lookups(calls).map((c) => c.path)).toEqual(["/ip-intel/lookup?ip=203.0.113.7&refresh=false"]);
+  });
+
+  it("offers reputation on its own for a hand-made ban with no signals", async () => {
+    const user = userEvent.setup();
+    const manual = ban({ kind: "manual", reason: "spam from a script", signals: [], evidence_request_ids: [], hard_points: 0, soft_points: 0, medium_events: 0, network: "2001:db8::1/128" });
+    const { calls } = renderWithApi(<BansPage />, withLookups([manual]));
+    const row = (await screen.findByText("B-1A2B3C4D")).closest("tr")!;
+    await user.click(within(row).getByText("Show IP reputation"));
+    expect(await within(row).findByRole("region", { name: "AbuseIPDB reputation for 2001:db8::1" })).toBeInTheDocument();
+    expect(lookups(calls).map((c) => c.path)).toEqual(["/ip-intel/lookup?ip=2001%3Adb8%3A%3A1&refresh=false"]);
+  });
+
+  it("never looks up a range", async () => {
+    const user = userEvent.setup();
+    const range = ban({ id: "b2", reference: "B-RANGE", network: "203.0.113.0/24" });
+    const bare = ban({ id: "b3", reference: "B-BARE", network: "198.51.100.0/24", signals: [], evidence_request_ids: [], hard_points: 0, soft_points: 0, medium_events: 0 });
+    const { calls } = renderWithApi(<BansPage />, withLookups([range, bare]));
+    const row = (await screen.findByText("B-RANGE")).closest("tr")!;
+    await user.click(within(row).getByText("Show 4 signals"));
+    expect(within(row).getByText("Asked something off topic")).toBeInTheDocument();
+    expect(within(row).queryByRole("region")).toBeNull();
+    // A range with nothing else to show has no details at all.
+    const bareRow = screen.getByText("B-BARE").closest("tr")!;
+    expect(within(bareRow).queryByText(/^Show/)).toBeNull();
+    expect(lookups(calls)).toHaveLength(0);
+  });
+
+  it("does not spend lookups on a long list of bans", async () => {
+    const many = Array.from({ length: 40 }, (_, i) => ban({ id: `b${i}`, reference: `B-${i}`, network: `203.0.113.${i}` }));
+    const { calls } = renderWithApi(<BansPage />, withLookups(many));
+    expect(await screen.findByText("B-39")).toBeInTheDocument();
+    expect(lookups(calls)).toHaveLength(0);
+  });
+
+  it("leaves reputation out for accounts that cannot read the request log", async () => {
+    const user = userEvent.setup();
+    const admin = sampleUser("custom", { permissions: { ...Access.none.permissions, bans: "view" } });
+    const manual = ban({ kind: "manual", signals: [], evidence_request_ids: [], hard_points: 0, soft_points: 0, medium_events: 0 });
+    const { calls } = renderWithApi(<BansPage />, withLookups([ban({ id: "b9", reference: "B-SIGNALS" }), manual], admin));
+    const row = (await screen.findByText("B-SIGNALS")).closest("tr")!;
+    await user.click(within(row).getByText("Show 4 signals"));
+    expect(within(row).queryByRole("region")).toBeNull();
+    expect(screen.queryByText("Show IP reputation")).toBeNull();
+    expect(lookups(calls)).toHaveLength(0);
   });
 });

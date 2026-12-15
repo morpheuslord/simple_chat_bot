@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { REPLY_LABELS, type RequestRow } from "../api/types";
 import { useApi, usePagedList } from "../app/context";
+import { IpReputation } from "../components/IpReputation";
 import { BotSelect } from "../components/pickers";
 import { LabelBadge, UsageTable } from "../components/Trace";
 import { Badge, Card, Drawer, Empty, ErrorNote, Json, LoadMore, Loading, PageHead, SelectField, TextField } from "../components/ui";
@@ -136,7 +137,11 @@ export function RequestDrawer({ id, onClose }: { id: number; onClose: () => void
             <dt>Bot</dt><dd>{r.bot_name ?? Format.dash}</dd>
             <dt>Reply type</dt><dd>{r.kind === "security" ? <Badge tone="bad">{sentence(r.event)}</Badge> : <LabelBadge label={r.label} details={r.details} />}</dd>
             <dt>Outcome</dt><dd>{sentence(r.outcome)}</dd>
-            <dt>IP address</dt><dd className="mono">{r.ip ?? Format.dash}</dd>
+            <dt>IP address</dt>
+            <dd>
+              <span className="mono">{r.ip ?? Format.dash}</span>
+              <IpReputation ip={r.ip} />
+            </dd>
             <dt>IP hash</dt><dd className="mono">{r.ip_hash}</dd>
             <dt>Country</dt><dd>{r.country ?? Format.dash}</dd>
             <dt>Session</dt><dd className="mono">{r.session_id ?? Format.dash}</dd>

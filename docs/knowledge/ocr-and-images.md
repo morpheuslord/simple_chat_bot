@@ -34,6 +34,32 @@ flowchart LR
 
 OCR on a small ARM board is slow. `WORKER_THREADS` caps the threads OCR uses, so a long scan runs for minutes without taking every CPU from the API.
 
+### How long conversion may take
+
+`WORKER_DOCUMENT_TIMEOUT_S` (default `1200`, 20 minutes) is the time Docling may spend converting one document. For a PDF that mixes text pages and scanned pages, it covers **every pass together**, not each pass. The clock starts when conversion starts, so time spent waiting behind another document does not count. Each pass gets only what is left as Docling's own limit, so Docling stops at the deadline instead of finishing work that would be thrown away.
+
+When the time runs out the source is marked `failed` with a message like:
+
+> Converting this file took longer than the 20-minute limit on this server, so it was stopped. Split it into smaller files, or ask whoever runs the server to raise WORKER_DOCUMENT_TIMEOUT_S (now 1200 seconds).
+
+A document that runs out of time is never kept half-converted. Docling would return the pages it finished, with OCR and tables cut off on the pages it was working on, and the bot would quietly not know the rest. So the source fails, and you can split the file or raise the limit.
+
+| Setting | Default | Rule |
+|---|---|---|
+| `WORKER_DOCUMENT_TIMEOUT_S` | `1200` | Greater than 0, and at most 75% of `WORKER_JOB_TIMEOUT_S`, so chunking, screening and embedding still fit in the job. The worker refuses to start otherwise. |
+| `WORKER_JOB_TIMEOUT_S` | `1800` | Hard limit for the whole job. Raise it with `WORKER_DOCUMENT_TIMEOUT_S`. |
+
+For example, to allow 45 minutes of conversion set `WORKER_DOCUMENT_TIMEOUT_S=2700` and `WORKER_JOB_TIMEOUT_S=3600`.
+
+The worker logs one line per Docling pass, so `docker logs` shows which pass was slow:
+
+```text
+INFO Docling pass: pages 1-40, full-page OCR on, 655.2 s (limit 1200.0 s), success
+INFO Docling pass: pages 41-120, full-page OCR off, 98.7 s (limit 544.8 s), success
+```
+
+Full-page OCR passes are the slow ones. A 100-page scan on a small CPU-only server can take most of the default. If scanned PDFs keep hitting the limit, split them, raise both settings, or give the worker more CPUs and raise `WORKER_THREADS`.
+
 !!! tip "Improve OCR quality"
     Use 300 dpi scans, upright pages, good contrast. Avoid photos taken at an angle. For important documents, ask for the original digital file.
 

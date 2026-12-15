@@ -6,7 +6,9 @@ import logging
 import sys
 from datetime import timedelta
 from pathlib import Path
+from typing import ClassVar, Self
 
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from scb_core.clock import Clock
 from scb_core.db import Database
@@ -41,7 +43,11 @@ class WorkerSettings(BaseSettings):
     model_config = SettingsConfigDict(extra="ignore", case_sensitive=False)
 
     worker_concurrency: int = 1
-    worker_job_timeout_s: float = 1800.0
+    worker_job_timeout_s: float = Field(default=1800.0, gt=0, allow_inf_nan=False)
+    # Time Docling may spend converting one document (every OCR pass together). Must stay
+    # at most CONVERSION_SHARE of the job timeout, so chunking, screening and embedding
+    # still fit in the job after a slow conversion.
+    worker_document_timeout_s: float = Field(default=1200.0, gt=0, allow_inf_nan=False)
     worker_threads: int = 4
     worker_recrawl_check_s: float = 300.0
     worker_retention_check_s: float = 3600.0
@@ -57,6 +63,23 @@ class WorkerSettings(BaseSettings):
     # no model is wired to the worker yet. The deterministic graph is always built.
     worker_llm_relations: bool = False
 
+    CONVERSION_SHARE: ClassVar[float] = 0.75
+
+    @model_validator(mode="after")
+    def _conversion_fits_in_job(self) -> Self:
+        """Refuse to start with a conversion time limit the job timeout would cut short."""
+        room = self.worker_job_timeout_s * self.CONVERSION_SHARE
+        if self.worker_document_timeout_s > room:
+            document, job = self.worker_document_timeout_s, self.worker_job_timeout_s
+            raise ValueError(
+                f"WORKER_DOCUMENT_TIMEOUT_S ({document:g} s) must be at most "
+                f"{self.CONVERSION_SHARE:.0%} of WORKER_JOB_TIMEOUT_S ({job:g} s), "
+                f"so at most {room:g} s: the rest of the job (chunking, screening, embedding) "
+                "needs the remaining time. Lower WORKER_DOCUMENT_TIMEOUT_S or raise "
+                "WORKER_JOB_TIMEOUT_S."
+            )
+        return self
+
 
 class WorkerApplication:
     """Builds the runner and its dependencies, and owns their cleanup."""
@@ -70,7 +93,10 @@ class WorkerApplication:
 
     def build_runner(self) -> WorkerRunner:
         tuning, settings = self._tuning, self._settings
-        limits = ProcessingLimits(max_page_images=50 if tuning.worker_page_images else 0)
+        limits = ProcessingLimits(
+            max_page_images=50 if tuning.worker_page_images else 0,
+            document_timeout_s=tuning.worker_document_timeout_s,
+        )
         chunker = KnowledgeChunker(limits.max_chunk_tokens)
         if tuning.worker_contextual_retrieval:
             logging.getLogger(__name__).warning(
