@@ -59,3 +59,31 @@ describe("AdminApi.uploadFiles", () => {
     expect((forms[0]!.get("files") as File).name).toBe('../../etc/passwd"<script>.txt');
   });
 });
+
+describe("AdminApi IP reputation", () => {
+  it("reads and saves the AbuseIPDB settings and looks up one address, refreshing only when asked", async () => {
+    const seen: { url: string; method: string; body: unknown }[] = [];
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      seen.push({ url: String(input), method: init?.method ?? "GET", body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined });
+      return json(200, {});
+    });
+    const api = new AdminApi(new ApiClient({ fetchImpl: fetchImpl as unknown as typeof fetch, onUnauthorized: vi.fn(), cookieSource: () => "" }));
+    await api.ipIntelSettings();
+    await api.updateIpIntelSettings({ api_key: null, max_age_days: 30 });
+    await api.ipReputation("2001:db8::1");
+    await api.ipReputation("203.0.113.7", true);
+    expect(seen).toEqual([
+      { url: "/api/v1/ip-intel/settings", method: "GET", body: undefined },
+      { url: "/api/v1/ip-intel/settings", method: "PUT", body: { api_key: null, max_age_days: 30 } },
+      { url: "/api/v1/ip-intel/lookup?ip=2001%3Adb8%3A%3A1&refresh=false", method: "GET", body: undefined },
+      { url: "/api/v1/ip-intel/lookup?ip=203.0.113.7&refresh=true", method: "GET", body: undefined },
+    ]);
+  });
+
+  it("raises the API's own error code for a lookup that fails", async () => {
+    const fetchImpl = vi.fn(async () => json(409, { error: { code: "ip_intel_not_configured", message: "No key" } }));
+    const api = new AdminApi(new ApiClient({ fetchImpl: fetchImpl as unknown as typeof fetch, onUnauthorized: vi.fn(), cookieSource: () => "" }));
+    await expect(api.ipReputation("203.0.113.7")).rejects.toMatchObject({ status: 409, code: "ip_intel_not_configured" });
+    await expect(api.ipReputation("203.0.113.7")).rejects.toBeInstanceOf(ApiError);
+  });
+});

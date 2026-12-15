@@ -38,6 +38,10 @@ ADMIN_SESSION_IDLE_TTL_S = 30 * 60
 # The shape of a Cloudflare Tunnel token (CONSOLE_TUNNEL_TOKEN).
 _TUNNEL_TOKEN = re.compile(r"[A-Za-z0-9+/=_.-]{32,4096}", re.ASCII)
 
+# The shape of an AbuseIPDB API key (ABUSEIPDB_API_KEY, or one saved from the
+# dashboard): visible ASCII only, since it travels in an HTTP header.
+ABUSEIPDB_KEY = re.compile(r"[\x21-\x7e]{1,200}", re.ASCII)
+
 
 class Environment(StrEnum):
     PRODUCTION = "production"
@@ -117,6 +121,9 @@ class AppSettings(BaseSettings):
     # runs this cloudflared binary.
     console_tunnel_poll_s: float = Field(default=10.0, ge=1, le=300)
     cloudflared_path: str = "cloudflared"
+    # AbuseIPDB key for the dashboard's IP lookups. When set it wins over a key
+    # saved from the dashboard. Lookups only: nothing is ever reported to AbuseIPDB.
+    abuseipdb_api_key: SecretStr | None = None
 
     @field_validator("environment", mode="before")
     @classmethod
@@ -160,7 +167,7 @@ class AppSettings(BaseSettings):
                 "CHAT_DOMAIN must be a host name only, e.g. chat.example.com"
             ) from None
 
-    @field_validator("console_domain", "console_tunnel_token", mode="before")
+    @field_validator("console_domain", "console_tunnel_token", "abuseipdb_api_key", mode="before")
     @classmethod
     def _blank_is_unset(cls, value: object) -> object:
         if isinstance(value, SecretStr):
@@ -192,6 +199,17 @@ class AppSettings(BaseSettings):
         if value is not None and not _TUNNEL_TOKEN.fullmatch(value.get_secret_value()):
             raise ValueError(
                 "CONSOLE_TUNNEL_TOKEN must be the tunnel token Cloudflare shows for the connector"
+            )
+        return value
+
+    @field_validator("abuseipdb_api_key")
+    @classmethod
+    def _abuseipdb_key_shape(cls, value: SecretStr | None) -> SecretStr | None:
+        # The message never repeats the value: it is a secret.
+        if value is not None and not ABUSEIPDB_KEY.fullmatch(value.get_secret_value()):
+            raise ValueError(
+                "ABUSEIPDB_API_KEY must be the API key AbuseIPDB shows (up to 200 visible "
+                "characters, no spaces)"
             )
         return value
 

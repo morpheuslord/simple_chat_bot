@@ -114,6 +114,7 @@ If login keeps sending you back to the sign-in page, a proxy in front is probabl
 | Source stuck in `queued` | Worker down or Redis queue lost. Check worker logs. Press **Re-ingest**. |
 | `failed` with a reason | Read the reason. Corrupt, password-protected or oversized files fail by design. |
 | Worker killed (OOM) | Give the host more memory or free some, lower `WORKER_THREADS` (and keep `WORKER_CONCURRENCY` at 1), upload fewer or smaller files. A job lost this way is retried after 5 minutes, and fails after 3 attempts. |
+| `failed`: "Converting this file took longer than the … limit" | OCR and table detection ran past `WORKER_DOCUMENT_TIMEOUT_S` (20 minutes). The worker log has one `Docling pass` line per pass with its time. Split the document, give the worker more CPUs (and raise `WORKER_THREADS`), or raise the limit (at most 75% of `WORKER_JOB_TIMEOUT_S`). |
 | `failed`: "Ingestion took too long" | The job ran past `WORKER_JOB_TIMEOUT_S` (30 minutes). Split the document, or raise the timeout on the worker. |
 | `failed`: "kept failing and was stopped" | Three attempts crashed. The file may be too large or damaged. Check the worker log. |
 | Compose shows `worker` unhealthy | The Redis heartbeat is missing. Check the worker logs and that Redis is reachable. |

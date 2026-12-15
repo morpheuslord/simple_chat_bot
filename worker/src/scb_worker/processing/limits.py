@@ -22,7 +22,10 @@ class ProcessingLimits(BaseModel):
     max_table_columns: int = Field(default=500, gt=0)
     max_cell_chars: int = Field(default=2000, gt=0)
     rows_per_chunk_max: int = Field(default=50, gt=0)
-    document_timeout_s: float = Field(default=600.0, gt=0)
+    # Time Docling may spend on one document, all of its OCR passes together, counted from
+    # when conversion starts. A long scanned PDF on a small CPU-only server needs most of
+    # this. WORKER_DOCUMENT_TIMEOUT_S sets it, kept well inside WORKER_JOB_TIMEOUT_S.
+    document_timeout_s: float = Field(default=1200.0, gt=0, allow_inf_nan=False)
     max_images_per_source: int = Field(default=200, gt=0)
     min_image_side_px: int = Field(default=48, gt=0)
     # Rendered PDF pages kept as page images (they count towards max_images_per_source).

@@ -26,6 +26,18 @@ export class Network {
     return Number(prefix) <= (v4 ? 32 : 128);
   }
 
+  /**
+   * The one address a network names: "203.0.113.7", "203.0.113.7/32" and "2001:db8::1/128" all name
+   * a single address. A wider range or anything that is not a network gives null.
+   */
+  static singleAddress(value: string | null | undefined): string | null {
+    const text = (value ?? "").trim();
+    if (!Network.isNetwork(text)) return null;
+    const [addr, prefix] = text.split("/") as [string, string | undefined];
+    if (prefix === undefined) return addr;
+    return Number(prefix) === (Network.isIpv4(addr) ? 32 : 128) ? addr : null;
+  }
+
   /** The API refuses very wide networks: wider than /16 (IPv4) or /48 (IPv6). */
   static tooWide(value: string): boolean {
     const [addr, prefix] = value.trim().split("/");

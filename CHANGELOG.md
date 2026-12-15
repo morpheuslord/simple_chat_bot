@@ -8,6 +8,49 @@ Every version lives in `pyproject.toml` (root, `core`, `api`, `worker`) and in
 `widget/package.json` and `dashboard/package.json`. The release workflow
 refuses a release whose tag does not match all of them.
 
+## [1.0.1] - 2026-12-15
+
+Bug fixes and abuse tooling. No migrations.
+
+### Upgrade note
+- Take the new `deploy/compose.yaml` and `.env.example`. Two optional
+  settings are forwarded: `ABUSEIPDB_API_KEY` (to `api-admin`) and
+  `WORKER_DOCUMENT_TIMEOUT_S` (to the worker, default 1200).
+- The worker now refuses to start when `WORKER_DOCUMENT_TIMEOUT_S` is more
+  than 75% of `WORKER_JOB_TIMEOUT_S`. With the defaults (1200 and 1800) this
+  holds; if you lowered the job timeout below 1600, lower the document
+  timeout too.
+
+### Added
+- AbuseIPDB lookups. The Requests drawer and ban details show who is behind
+  an address: abuse confidence, ISP, usage type, domain, hostnames, Tor,
+  report counts and the most reported abuse categories, with a link to the
+  full AbuseIPDB page. Results are cached for 24 hours (the free tier allows
+  1000 checks a day). Set the key in `ABUSEIPDB_API_KEY` or under Access and
+  security; the environment wins. The key is stored sealed and never shown
+  again. Lookups only: nothing is reported to AbuseIPDB.
+- `WORKER_DOCUMENT_TIMEOUT_S`: how long one document may spend converting.
+  The worker log now has one `Docling pass` line per pass with its time.
+- The public API serves `/robots.txt` (disallow everything) and sends
+  `X-Robots-Tag: noindex, nofollow` on the embed and unavailable pages, so
+  search crawlers stop fetching `/embed/…` and filling the request log with
+  header-mismatch events.
+
+### Fixed
+- Large mixed PDFs (text pages and scanned pages) failed with "The document
+  took too long to convert." The first conversion pass could use the whole
+  600 s budget, Docling stopped its OCR and table stages mid-page, and the
+  next pass was refused. Each pass now gets only the time that is left, the
+  clock starts after the worker picks the file up rather than while it waits
+  for another file, and the default budget is 20 minutes.
+- A document that ran out of conversion time in a single pass was kept with
+  its remaining pages silently dropped. It now fails with a message that
+  names the limit and how to raise it.
+- The baked-in embedding model files were readable only by root, so the
+  public API logged "Ignoring corrupted tree cache file … Permission denied"
+  on its first chat. The api and worker images now make the model folders
+  readable by the app user.
+
 ## [1.0.0] - 2026-12-15
 
 ### Breaking changes

@@ -115,6 +115,39 @@ export type RemoteAccessUpdate = {
   access_aud: string | null;
 };
 
+/** AbuseIPDB lookups (GET/PUT /ip-intel/settings). The key is write-only: the API only shows its last few characters. */
+export type IpIntelSettings = {
+  configured: boolean;
+  /** "env": ABUSEIPDB_API_KEY in the server environment wins and a key saved here is not used. */
+  source: "env" | "dashboard" | null;
+  key_hint: string | null;
+  /** How far back AbuseIPDB looks for reports, 1 to 365 days. */
+  max_age_days: number;
+};
+/** PUT body. `api_key` left out keeps the stored key, null or "" clears it, a string replaces it. */
+export type IpIntelSettingsUpdate = { api_key?: string | null; max_age_days?: number };
+/** What AbuseIPDB knows about one public address (GET /ip-intel/lookup). The server caches each answer for a day. */
+export type IpReputation = {
+  ip: string;
+  /** 0 to 100: how sure AbuseIPDB's reporters are that this address is abusive. */
+  abuse_confidence_score: number;
+  total_reports: number;
+  distinct_reporters: number;
+  last_reported_at: string | null;
+  country_code: string | null;
+  usage_type: string | null;
+  isp: string | null;
+  domain: string | null;
+  hostnames: string[];
+  is_tor: boolean;
+  is_whitelisted: boolean | null;
+  categories: { id: number; name: string; count: number }[];
+  checked_at: string;
+  /** True when the server answered from its own cache instead of asking AbuseIPDB again. */
+  cached: boolean;
+  report_url: string;
+};
+
 export type CtaLink = { label: string; url: string };
 
 // The bot's look (core BotLook). PATCH replaces the whole section, so always send every key.

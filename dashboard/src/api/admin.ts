@@ -46,6 +46,11 @@ export class AdminApi {
   updateRemoteAccess = (body: T.RemoteAccessUpdate) => this.client.put<T.RemoteAccess>("/system/remote-access", body);
   checkRemoteAccess = () => this.client.post<T.RemoteAccess>("/system/remote-access/check");
 
+  // IP reputation from AbuseIPDB. `refresh` asks AbuseIPDB again instead of using the server's cached answer.
+  ipIntelSettings = () => this.client.get<T.IpIntelSettings>("/ip-intel/settings");
+  updateIpIntelSettings = (body: T.IpIntelSettingsUpdate) => this.client.put<T.IpIntelSettings>("/ip-intel/settings", body);
+  ipReputation = (ip: string, refresh = false) => this.client.get<T.IpReputation>("/ip-intel/lookup", { query: { ip, refresh } });
+
   // Bots
   bots = () => this.client.get<T.Page<T.Bot>>("/bots");
   bot = (id: string) => this.client.get<T.Bot>(`/bots/${id}`);

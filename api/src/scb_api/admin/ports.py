@@ -18,6 +18,7 @@ from scb_core.pipeline.cache import CacheStats
 
 from .schemas.bots import BotCreate, BotOut, EmbedOut, MediaOut
 from .schemas.common import Page, PageParams
+from .schemas.ip_intel import IpReputation
 from .schemas.knowledge import (
     ChunkOut,
     ImageOut,
@@ -207,9 +208,43 @@ class RemoteAccessRecord:
     access_aud: str | None = None
 
 
-class RemoteAccessStore(Protocol):
-    async def load(self) -> RemoteAccessRecord: ...
-    async def save(self, record: RemoteAccessRecord) -> None: ...
+class SettingRowStore[RecordT](Protocol):
+    """One settings record the dashboard can change (a row in `settings` in production)."""
+
+    async def load(self) -> RecordT: ...
+    async def save(self, record: RecordT) -> None: ...
+
+
+class RemoteAccessStore(SettingRowStore[RemoteAccessRecord], Protocol):
+    """The remote access settings."""
+
+
+@dataclass
+class IpIntelRecord:
+    """The stored AbuseIPDB settings (the `ip_intel` row in `settings`).
+
+    The key is sealed with the install's SecretBox. ABUSEIPDB_API_KEY in the
+    environment, when set, is used instead of it.
+    """
+
+    api_key_sealed: bytes | None = None
+    max_age_days: int = 90
+
+
+class IpIntelStore(SettingRowStore[IpIntelRecord], Protocol):
+    """The AbuseIPDB settings."""
+
+
+class IpReputationSource(Protocol):
+    """Somewhere to ask who is behind a public IP address (AbuseIPDB in production).
+
+    Failures are raised as the admin errors the dashboard knows:
+    `IpIntelKeyRejected`, `IpIntelRateLimited` and `IpIntelUnavailable`.
+    """
+
+    async def check(self, ip: str, max_age_days: int, api_key: str) -> IpReputation:
+        """What is known about `ip` (already normalised and public); `cached` is False."""
+        ...
 
 
 @dataclass

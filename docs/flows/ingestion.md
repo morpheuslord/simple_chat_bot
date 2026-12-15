@@ -97,7 +97,7 @@ Every status is visible in the dashboard's Knowledge page. A failed source shows
 |---|---|
 | File size | 1 GB (the worker needs free memory comfortably above the file size) |
 | Pages per document | 300 |
-| Time converting one document | 600 s |
+| Time converting one document | 1,200 s (`WORKER_DOCUMENT_TIMEOUT_S`), then the source is `failed` |
 | Time for one whole job | 1,800 s (`WORKER_JOB_TIMEOUT_S`), then the source is `failed` |
 | Office files (DOCX, PPTX, XLSX) | at most 5,000 parts, 2 GB unpacked, and no more than 200 times the packed size |
 | Images | at most 60 million pixels, 200 images per source (figures and page images together), figures under 48 px on a side are ignored, at most 50 rendered PDF pages |

@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import io
+import logging
 import sys
 import threading
-import time
 import zipfile
+from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import ClassVar
+from typing import ClassVar, cast
 
 from docling.datamodel.backend_options import HTMLBackendOptions
 from docling.datamodel.base_models import ConversionStatus, InputFormat
@@ -29,6 +30,7 @@ from docling.document_converter import (
 from docling_core.types.doc import DocItemLabel, DoclingDocument, PageItem, Size
 from docling_core.types.io import DocumentStream
 from PIL import Image
+from scb_core.clock import Clock
 
 from scb_worker.processing.errors import (
     CorruptSourceError,
@@ -39,6 +41,8 @@ from scb_worker.processing.errors import (
 )
 from scb_worker.processing.limits import PdfOcrPolicy, ProcessingLimits
 from scb_worker.processing.pdf import PageQuality
+
+log = logging.getLogger(__name__)
 
 
 class SourceFormat(StrEnum):
@@ -55,6 +59,40 @@ class SourceFormat(StrEnum):
     @property
     def is_tabular(self) -> bool:
         return self in {SourceFormat.CSV, SourceFormat.XLSX}
+
+
+class ConversionBudget:
+    """How long one document may spend in Docling, across every pass it needs.
+
+    The clock starts the first time `remaining()` is asked, which happens once the pass
+    holds the converter, so time spent queued behind another document is not charged.
+    """
+
+    SETTING: ClassVar[str] = "WORKER_DOCUMENT_TIMEOUT_S"
+
+    def __init__(self, seconds: float, clock: Clock) -> None:
+        self.seconds = seconds
+        self._clock = clock
+        self._started: datetime | None = None
+
+    def remaining(self) -> float:
+        """Seconds left, starting the clock on the first call."""
+        now = self._clock.now()
+        if self._started is None:
+            self._started = now
+        return self.seconds - (now - self._started).total_seconds()
+
+    def exceeded(self) -> SourceTooLargeError:
+        """The error an admin sees when the time runs out, with what they can do about it."""
+        if self.seconds >= 60:
+            limit = f"{round(self.seconds / 60, 1):g}-minute"
+        else:
+            limit = f"{round(self.seconds, 1):g}-second"
+        return SourceTooLargeError(
+            f"Converting this file took longer than the {limit} limit on this server, so it "
+            "was stopped. Split it into smaller files, or ask whoever runs the server to "
+            f"raise {self.SETTING} (now {self.seconds:g} seconds)."
+        )
 
 
 class SourceConverter:
@@ -103,13 +141,17 @@ class SourceConverter:
         artifacts_path: Path | None = None,
         threads: int = 4,
         policy: PdfOcrPolicy | None = None,
+        clock: Clock | None = None,
     ) -> None:
         self._limits = limits or ProcessingLimits()
         self._policy = policy or PdfOcrPolicy()
         self._artifacts_path = artifacts_path
         self._threads = threads
+        self._clock = clock or Clock()
         self._converter: DocumentConverter | None = None
         self._ocr_converter: DocumentConverter | None = None
+        # The PDF options each converter's pipeline reads, keyed by "full-page OCR".
+        self._pass_options: dict[bool, PdfPipelineOptions] = {}
         self._lock = threading.Lock()
 
     # Validation
@@ -242,16 +284,16 @@ class SourceConverter:
         if len(pages) > self._limits.max_pages:
             raise SourceTooLargeError(f"The document has more than {self._limits.max_pages} pages.")
         runs = self.plan_runs(pages, self._policy)
+        # Every pass draws on the one budget for the document.
+        budget = ConversionBudget(self._limits.document_timeout_s, self._clock)
         if len(runs) == 1:
-            return self._run("source.pdf", data, filename, ocr=runs[0][2])
+            return self._run("source.pdf", data, filename, ocr=runs[0][2], budget=budget)
         # Docling cannot mix OCR modes in one pass: convert each run, then join in page order.
-        # All runs share the one document budget.
-        deadline = time.monotonic() + self._limits.document_timeout_s
         parts: list[DoclingDocument] = []
         for first, last, ocr in runs:
-            if time.monotonic() >= deadline:
-                raise SourceTooLargeError("The document took too long to convert.")
-            part = self._run("source.pdf", data, filename, ocr=ocr, page_range=(first, last))
+            part = self._run(
+                "source.pdf", data, filename, ocr=ocr, page_range=(first, last), budget=budget
+            )
             parts.append(self._keep_numbering(part, first, last))
         document = DoclingDocument.concatenate(parts)
         document.name = Path(filename).name or filename
@@ -274,12 +316,27 @@ class SourceConverter:
         *,
         ocr: bool = False,
         page_range: tuple[int, int] | None = None,
+        budget: ConversionBudget | None = None,
     ) -> DoclingDocument:
+        """One Docling pass. A PDF pass gets only what is left of `budget` (a fresh one when
+        not given) as Docling's own time limit, so Docling stops itself at the deadline.
+
+        A pass Docling stopped for time is refused, never kept: pages after the cut are
+        missing and the pages in flight lost their OCR and tables part-way, so keeping it
+        would leave the bot quietly not knowing part of the document.
+        """
         stream = DocumentStream(name=stream_name, stream=io.BytesIO(data))
         pages = page_range or (1, sys.maxsize)
+        budget = budget or ConversionBudget(self._limits.document_timeout_s, self._clock)
         converter = self._get_ocr_converter() if ocr else self._get_converter()
-        try:
-            with self._lock:
+        with self._lock:
+            seconds = budget.remaining()
+            if seconds <= 0:
+                raise budget.exceeded()
+            started = self._clock.now()
+            try:
+                if stream_name.endswith(".pdf"):
+                    self._timed_options(converter, ocr).document_timeout = seconds
                 result = converter.convert(
                     stream,
                     raises_on_error=False,
@@ -287,8 +344,20 @@ class SourceConverter:
                     max_file_size=self._limits.max_file_bytes,
                     page_range=pages,
                 )
-        except Exception as exc:
-            raise self._failure(data, exc) from exc
+            except Exception as exc:
+                raise self._failure(data, exc) from exc
+            took = (self._clock.now() - started).total_seconds()
+        span = "all" if page_range is None else f"{page_range[0]}-{page_range[1]}"
+        log.info(
+            "Docling pass: pages %s, full-page OCR %s, %.1f s (limit %.1f s), %s",
+            span,
+            "on" if ocr else "off",
+            took,
+            seconds,
+            "timed out" if result.has_timeout_errors() else result.status.value,
+        )
+        if result.has_timeout_errors():
+            raise budget.exceeded()
         if result.status not in {ConversionStatus.SUCCESS, ConversionStatus.PARTIAL_SUCCESS}:
             if any("max_num_pages" in e.error_message for e in result.errors):
                 raise SourceTooLargeError(
@@ -322,6 +391,25 @@ class SourceConverter:
             if paragraph.strip():
                 document.add_text(label=DocItemLabel.PARAGRAPH, text=paragraph.strip())
         return document
+
+    def _timed_options(self, converter: DocumentConverter, ocr: bool) -> PdfPipelineOptions:
+        """The PDF options that `converter`'s pipeline reads, safe to give a new time limit.
+
+        Docling reads `document_timeout` from its pipeline's options at the start of every
+        conversion, but it also caches the pipeline under a hash of those options. Changing
+        the limit on the object the format option holds would change that hash, and Docling
+        would build a new pipeline (loading every model again) on each pass. So the first
+        time, the pipeline is built, the format option is handed an identical copy to hash,
+        and the pipeline keeps the original, which we retime before each pass.
+        """
+        options = self._pass_options.get(ocr)
+        if options is None:
+            option = converter.format_to_options[InputFormat.PDF]
+            options = cast(PdfPipelineOptions, option.pipeline_options)
+            converter.initialize_pipeline(InputFormat.PDF)
+            option.pipeline_options = options.model_copy()
+            self._pass_options[ocr] = options
+        return options
 
     def _get_converter(self) -> DocumentConverter:
         if self._converter is None:
@@ -364,10 +452,12 @@ class SourceConverter:
             enable_remote_fetch=False,
             enable_local_fetch=False,
         )
+        # Images get their own copy: the PDF options are retimed per pass (`_timed_options`),
+        # and that must never change the options an image conversion is cached under.
         return DocumentConverter(
             format_options={
                 InputFormat.PDF: PdfFormatOption(pipeline_options=scan if full_page_ocr else pdf),
-                InputFormat.IMAGE: ImageFormatOption(pipeline_options=scan),
+                InputFormat.IMAGE: ImageFormatOption(pipeline_options=scan.model_copy()),
                 InputFormat.HTML: HTMLFormatOption(backend_options=html),
             }
         )

@@ -20,6 +20,7 @@ from scb_api.public.health import HealthController
 from scb_api.public.media import KnowledgeImageSource, MediaController, MediaFiles
 from scb_api.public.pages import PageRenderer
 from scb_api.public.responder import Responder
+from scb_api.public.robots import RobotsController
 from scb_api.public.session import SessionController
 from scb_api.security.challenges import ChallengeService
 from scb_api.security.errors import ErrorCode, GatewayRejection
@@ -61,7 +62,7 @@ type Lifespan = Callable[[FastAPI], AbstractAsyncContextManager[None]]
 class PublicApp:
     """Builds the public app from ready-made controllers.
 
-    Only the routes of contract section 7 (plus the internal ``/healthz``)
+    Only the routes of contract section 7 (plus the internal ``/healthz`` and ``/robots.txt``)
     are mounted. There are no docs or OpenAPI routes and no CORS headers.
     Unknown paths and wrong methods get an empty 404. Anything that crashes
     gets the same JSON error envelope as a refusal (an error code and the
@@ -77,10 +78,11 @@ class PublicApp:
         media: MediaController,
         assets: StaticAssetController,
         health: HealthController,
+        robots: RobotsController,
         max_body_bytes: int,
     ) -> None:
         self._gateway = gateway
-        self._routers = [c.router for c in (embed, session, chat, media, assets, health)]
+        self._routers = [c.router for c in (embed, session, chat, media, assets, health, robots)]
         self._max_body = max_body_bytes
         self._failures = FailureClassifier()
 
@@ -230,6 +232,7 @@ class PublicAppFactory:
             MediaController(gateway, bots, codec, sessions, media, self._images),
             assets,
             HealthController([store.ping, self._database_ok]),
+            RobotsController(),
             defaults.max_body_bytes,
         )
         return public.build(lifespan=self._lifespan)

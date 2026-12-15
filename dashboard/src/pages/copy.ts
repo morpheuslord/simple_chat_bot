@@ -127,3 +127,15 @@ export const CREDENTIAL_LABEL: Record<string, string> = {
 };
 
 export const SPEND_GROUP: Record<SpendGroup, string> = { day: "Day", bot: "Bot", stage: "Stage", model: "Model", outcome: "Outcome" };
+
+/**
+ * Why an AbuseIPDB lookup has no answer, by the API's error code. Each one says what happened in
+ * plain words; the reputation panel adds the next step (a link to the key, a wait) after it.
+ */
+export const IP_INTEL_PROBLEM: Record<string, string> = {
+  invalid_ip: "AbuseIPDB only knows public addresses, so there is nothing to show for this one.",
+  ip_intel_not_configured: "IP reputation is off because no AbuseIPDB key is set.",
+  ip_intel_rate_limited: "AbuseIPDB's lookup limit is used up for now.",
+  ip_intel_key_rejected: "AbuseIPDB did not accept the saved key.",
+  ip_intel_unavailable: "AbuseIPDB is not answering right now. Try again in a few minutes.",
+};

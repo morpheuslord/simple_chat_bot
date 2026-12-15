@@ -9,8 +9,6 @@ reports its state to Redis, which `RedisConnectorStatus` reads back here.
 from __future__ import annotations
 
 import asyncio
-import base64
-import binascii
 import contextlib
 import hashlib
 import json
@@ -18,18 +16,15 @@ import logging
 import math
 import os
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
 from typing import Any, Protocol
 
 import httpx
 from pydantic import SecretStr
-from scb_core.db import Database
 from scb_core.db.enums import AdminRole
-from scb_core.db.models import SettingEntry
 from scb_core.redis_store import RedisStore
 from scb_core.settings import HostName
-from sqlalchemy.dialects.postgresql import insert
 
 from ..config import AdminConfig
 from ..errors import Forbidden, ValidationFailed
@@ -54,6 +49,7 @@ from ..schemas.remote_access import (
     RemoteAccessOut,
 )
 from ..security.remote import RemoteAccessSettings, RemoteAccessView, access_issuer_host
+from .setting_rows import MemorySettingRow, SqlSettingRow
 
 log = logging.getLogger(__name__)
 
@@ -75,33 +71,17 @@ _CHECK_STATES: dict[str, CheckState] = {
 }
 
 
-class SqlRemoteAccessStore:
+class SqlRemoteAccessStore(SqlSettingRow[RemoteAccessRecord]):
     """The `remote_access` row in `settings`; a missing or damaged row reads as "off"."""
 
-    def __init__(self, database: Database) -> None:
-        self._db = database
-
-    async def load(self) -> RemoteAccessRecord:
-        async with self._db.session() as s:
-            row = await s.get(SettingEntry, SETTINGS_KEY)
-        return self.decode(row.value if row else None)
-
-    async def save(self, record: RemoteAccessRecord) -> None:
-        value = self.encode(record)
-        async with self._db.session() as s:
-            stmt = insert(SettingEntry).values(key=SETTINGS_KEY, value=value)
-            await s.execute(
-                stmt.on_conflict_do_update(index_elements=["key"], set_={"value": value})
-            )
-            await s.commit()
+    KEY = SETTINGS_KEY
 
     @staticmethod
     def encode(record: RemoteAccessRecord) -> dict[str, Any]:
-        sealed = record.tunnel_token_sealed
         return {
             "enabled": record.enabled,
             "console_domain": record.console_domain,
-            "tunnel_token_sealed": base64.b64encode(sealed).decode() if sealed else None,
+            "tunnel_token_sealed": SqlSettingRow.pack_sealed(record.tunnel_token_sealed),
             "access_team_domain": record.access_team_domain,
             "access_aud": record.access_aud,
         }
@@ -115,32 +95,22 @@ class SqlRemoteAccessStore:
             item = value.get(name)
             return item if isinstance(item, str) and item else None
 
-        sealed: bytes | None = None
-        if raw := text("tunnel_token_sealed"):
-            try:
-                sealed = base64.b64decode(raw, validate=True)
-            except (binascii.Error, ValueError):
-                log.warning("the stored tunnel token is damaged; treating it as missing")
         return RemoteAccessRecord(
             enabled=value.get("enabled") is True,
             console_domain=text("console_domain"),
-            tunnel_token_sealed=sealed,
+            tunnel_token_sealed=SqlSettingRow.unpack_sealed(
+                value.get("tunnel_token_sealed"), "tunnel token"
+            ),
             access_team_domain=text("access_team_domain"),
             access_aud=text("access_aud"),
         )
 
 
-class MemoryRemoteAccessStore:
+class MemoryRemoteAccessStore(MemorySettingRow[RemoteAccessRecord]):
     """Settings kept in memory: for tests and an app built without a database."""
 
     def __init__(self, record: RemoteAccessRecord | None = None) -> None:
-        self.record = record or RemoteAccessRecord()
-
-    async def load(self) -> RemoteAccessRecord:
-        return replace(self.record)
-
-    async def save(self, record: RemoteAccessRecord) -> None:
-        self.record = replace(record)
+        super().__init__(record or RemoteAccessRecord())
 
 
 class NoConnectorStatus:

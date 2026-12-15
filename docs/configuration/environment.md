@@ -23,6 +23,7 @@ Read by `scb_core.settings.AppSettings` in every app container.
 | `CF_ACCESS_AUD` | no | none | Cloudflare Access application AUD tag. |
 | `CONSOLE_DOMAIN` | no | none | Hostname of the [remote console](../getting-started/remote-console.md), host only: `console.example.com`. Must be different from `CHAT_DOMAIN`. Passed to `api-admin` and `console-tunnel`. Set here, it locks the console domain field in the dashboard. Leave empty to enter it in the dashboard instead. |
 | `CONSOLE_TUNNEL_TOKEN` | no | none | Token of the console tunnel, run by the `console-tunnel` service. A secret: the API never returns it. Passed to `api-admin` and `console-tunnel`. Set here, it locks the tunnel token field in the dashboard. Leave empty to paste it in the dashboard instead. Remote access is still switched on in the dashboard. |
+| `ABUSEIPDB_API_KEY` | no | none | [AbuseIPDB](https://www.abuseipdb.com/account/api) API key for the dashboard's IP lookups on the request log and bans (see [IP lookups](../dashboard/settings.md#ip-lookups-abuseipdb)). A secret: the API only ever shows its last four characters. Passed to `api-admin` only. Set here, it wins over a key saved in the dashboard. Leave empty to paste the key in the dashboard instead, or to leave lookups off. Lookups only: nothing is ever reported to AbuseIPDB. |
 | `DASHBOARD_BIND` | no | `127.0.0.1` | Also a field of `AppSettings`, but only compose uses it (see below). |
 | `PUBLIC_TRUSTED_PROXIES` | no | loopback and private ranges | Comma-separated networks allowed to tell `api-public` the visitor's address (`CF-Connecting-IP`, else `X-Forwarded-For`). The default (`127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, ::1/128, fc00::/7`) covers the `cloudflared` container on the compose network. Empty trusts nothing. The default compose file does not pass it; add it to `api-public`'s `environment` in an override file to narrow it, for example to your compose network's subnet. |
 | `ADMIN_TRUSTED_PROXIES` | no | loopback and private ranges | The same for `api-admin`, whose caller is the dashboard's nginx. Same format and default, and also not passed by the default compose file. |
@@ -44,15 +45,17 @@ Used by `compose.yaml`, not by the application.
 | `PUBLIC_API_PORT` | no | `8080` | Host port for `api-public`, for testing on the host. Visitors use the chat tunnel, so keep this port closed to the internet. It is published on every host address, and a machine on your private network that reaches it directly is inside the default `PUBLIC_TRUSTED_PROXIES`, so it can claim any visitor address. Firewall the port if you don't trust your network. |
 | `WORKER_THREADS` | no | `2` | Compose sets the worker's `OMP_NUM_THREADS` to this value (threads for the embedding model and OCR runtime). Keep it at or below the host's CPU count. |
 | `WORKER_PAGE_IMAGES` | no | `false` | Forwarded to the worker. See the table below. |
+| `WORKER_DOCUMENT_TIMEOUT_S` | no | `1200` | Forwarded to the worker. See the table below. |
 
 ## Worker tunables
 
-Read by the worker process itself (`scb_worker.app.WorkerSettings`), not by the API. The compose file forwards only `WORKER_PAGE_IMAGES`. To change another one, add it to the `worker` service's `environment` in `compose.yaml` or an override file.
+Read by the worker process itself (`scb_worker.app.WorkerSettings`), not by the API. The compose file forwards only `WORKER_PAGE_IMAGES` and `WORKER_DOCUMENT_TIMEOUT_S`. To change another one, add it to the `worker` service's `environment` in `compose.yaml` or an override file.
 
 | Variable | Default | Description |
 |---|---|---|
 | `WORKER_CONCURRENCY` | `1` | How many ingestion jobs run at once (1 to 8). More jobs need more memory. |
 | `WORKER_JOB_TIMEOUT_S` | `1800` | Hard limit for one job, in seconds. A job that runs longer is stopped and its source is marked `failed` ("Ingestion took too long and was stopped."). |
+| `WORKER_DOCUMENT_TIMEOUT_S` | `1200` | Seconds one document may spend converting (all of a PDF's passes together). A document that runs out fails with a message naming the limit. Must be at most 75% of `WORKER_JOB_TIMEOUT_S`, or the worker refuses to start. See [OCR and images](../knowledge/ocr-and-images.md). |
 | `WORKER_THREADS` | `4` | Threads Docling uses for layout, tables and OCR. Compose's own `WORKER_THREADS` variable sets `OMP_NUM_THREADS` instead, and is not forwarded under this name. |
 | `WORKER_PAGE_IMAGES` | `false` | Keep a JPEG of each PDF page that has text, so answers can show the page. Every image waits for approval, so with this on every PDF lands in the review queue. |
 | `WORKER_CONTEXTUAL_RETRIEVAL` | `false` | Reserved: an LLM-written context line per chunk. No model is wired yet, so turning it on only logs a warning. |
@@ -78,7 +81,7 @@ flowchart LR
     ENV --> DIR["postgres, redis, api-*, worker<br/>SCB_DATA_DIR mounts"]
 ```
 
-`ADMIN_BOOTSTRAP_*` and `CF_ACCESS_*` are passed only to `api-admin`. `CONSOLE_DOMAIN` and `CONSOLE_TUNNEL_TOKEN` are passed to `api-admin` and `console-tunnel`. `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY` are required by compose, but the app starts without them: the embed page then has no site key and verification answers `503 unavailable`.
+`ADMIN_BOOTSTRAP_*`, `CF_ACCESS_*` and `ABUSEIPDB_API_KEY` are passed only to `api-admin`. `CONSOLE_DOMAIN` and `CONSOLE_TUNNEL_TOKEN` are passed to `api-admin` and `console-tunnel`. `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY` are required by compose, but the app starts without them: the embed page then has no site key and verification answers `503 unavailable`.
 
 ## Generating values
 

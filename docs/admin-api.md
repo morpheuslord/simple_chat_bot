@@ -510,6 +510,37 @@ type RemoteAccess = {
 - `POST /system/remote-access/check` (`settings: view`) -> `RemoteAccess` with fresh
   checks.
 
+### IP lookups (AbuseIPDB)
+
+Who is behind an address in the request log or on a ban. Lookups only: nothing is
+reported to AbuseIPDB. The key comes from `ABUSEIPDB_API_KEY` or is saved here
+(sealed); the environment wins.
+
+```ts
+type IpIntelSettings = {
+  configured: boolean; source: "env" | "dashboard" | null;
+  key_hint: string | null;                    // "…" + last 4 characters; the key is write-only
+  max_age_days: number;                       // report window, 1..365, default 90
+};
+type IpReputation = {
+  ip: string; abuse_confidence_score: number; // 0..100
+  total_reports: number; distinct_reporters: number; last_reported_at: string | null;
+  country_code: string | null; usage_type: string | null; isp: string | null;
+  domain: string | null; hostnames: string[]; is_tor: boolean; is_whitelisted: boolean | null;
+  categories: { id: number; name: string; count: number }[];  // top 8
+  checked_at: string; cached: boolean; report_url: string;
+};
+```
+
+- `GET /ip-intel/settings` (`settings: view`) -> `IpIntelSettings`
+- `PUT /ip-intel/settings` (`settings: edit`) body `{ api_key?; max_age_days? }` ->
+  `IpIntelSettings`. `api_key` absent keeps the saved key, `null` or `""` clears it.
+- `GET /ip-intel/lookup?ip=&refresh=false` (`requests: view`) -> `IpReputation`. Cached
+  for 24 hours per address and report window; `refresh=true` asks AbuseIPDB again.
+  Errors: `400 invalid_ip` (not one public address), `409 ip_intel_not_configured`,
+  `429 ip_intel_rate_limited` (with `Retry-After` when AbuseIPDB sent one),
+  `502 ip_intel_key_rejected`, `502 ip_intel_unavailable`.
+
 ## 9. Users and access
 
 Dashboard users (the API keeps the `/admins` path). `GET` needs `users: view`,

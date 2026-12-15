@@ -160,6 +160,58 @@ class Unavailable(AdminError):
     code = "unavailable"
 
 
+# ---- AbuseIPDB lookups (the dashboard matches on these codes) ----
+
+
+class InvalidIp(BadRequest):
+    """The address to look up is not one single public IP."""
+
+    code = "invalid_ip"
+
+    def __init__(self) -> None:
+        super().__init__("Only a single public IP address can be looked up.")
+
+
+class IpIntelNotConfigured(Conflict):
+    code = "ip_intel_not_configured"
+
+    def __init__(
+        self, message: str = "Add an AbuseIPDB API key in Settings to look up addresses."
+    ) -> None:
+        super().__init__(message)
+
+
+class IpIntelRateLimited(AdminError):
+    """AbuseIPDB's daily or per-second limit was hit; `Retry-After` carries its wait, if any."""
+
+    status_code = 429
+    code = "ip_intel_rate_limited"
+
+    def __init__(self, retry_after: int | None = None) -> None:
+        if retry_after is None:
+            super().__init__("AbuseIPDB's lookup limit was reached. Try again later.")
+            return
+        wait = max(1, retry_after)
+        super().__init__(
+            f"AbuseIPDB's lookup limit was reached. Try again in {wait} seconds.",
+            headers={"Retry-After": str(wait)},
+        )
+
+
+class IpIntelKeyRejected(ProviderError):
+    code = "ip_intel_key_rejected"
+
+    def __init__(self) -> None:
+        super().__init__("AbuseIPDB did not accept the API key. Check it in Settings.")
+
+
+class IpIntelUnavailable(ProviderError):
+    code = "ip_intel_unavailable"
+
+    def __init__(self, message: str = "AbuseIPDB could not be reached. Try again later.") -> None:
+        super().__init__(message)
+
+
 def new_request_id() -> str:
     return secrets.token_hex(8)
 

@@ -2,15 +2,18 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { ApiError } from "../api/client";
-import type { AdminSession, ConnectorState, RemoteAccess, RemoteAccessCheck, RemoteAccessUpdate, RemoteCheckState } from "../api/types";
+import type { AdminSession, ConnectorState, IpIntelSettings, IpIntelSettingsUpdate, RemoteAccess, RemoteAccessCheck, RemoteAccessUpdate, RemoteCheckState } from "../api/types";
 import { useApi, useAuth } from "../app/context";
-import { Badge, Banner, CopyButton, Empty, ErrorNote, FormSection, Loading, Modal, PageHead, TextField } from "../components/ui";
+import { ReadOnlyNote } from "../components/access";
+import { Reputation } from "../components/IpReputation";
+import { Badge, Banner, ConfirmButton, CopyButton, Empty, ErrorNote, FormSection, Loading, Modal, PageHead, TextField } from "../components/ui";
 import { Format } from "../lib/format";
 
 /*
  * Access and security: how the console is reached from outside (owners change it, settings
- * viewers see it), where you are signed in, and your two-factor recovery codes. Open to every
- * signed-in user; each section shows only what that user's access allows.
+ * viewers see it), the AbuseIPDB key for looking up visitors' addresses, where you are signed
+ * in, and your two-factor recovery codes. Open to every signed-in user; each section shows
+ * only what that user's access allows.
  */
 export function SecurityPage() {
   const { can } = useAuth();
@@ -19,6 +22,7 @@ export function SecurityPage() {
       <PageHead title="Access and security" subtitle="How this console is reached, where you are signed in, and how you sign in." />
       <div className="sections">
         {can("settings", "view") && <RemoteAccessSection />}
+        {can("settings", "view") && <IpIntelSection />}
         <DevicesSection />
         <TwoFactorSection />
       </div>
@@ -403,6 +407,199 @@ function RemoteAccessEditor({ ra }: { ra: RemoteAccess }) {
           </div>
         </Modal>
       )}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------------------------
+// AbuseIPDB key for IP reputation
+
+export interface IpIntelDraft {
+  key: string;
+  /** Typing a new key over a saved one. */
+  replacing: boolean;
+  maxAge: string;
+}
+
+/** AbuseIPDB form logic, kept out of the component so it can be tested on its own. The key is never read back, only replaced or cleared. */
+export class IpIntelForm {
+  static fromSettings(s: IpIntelSettings): IpIntelDraft {
+    return { key: "", replacing: false, maxAge: String(s.max_age_days) };
+  }
+
+  /** True when the form asks for a key: none is saved here, or the person chose Replace. Never when the environment sets it. */
+  static wantsKey(d: IpIntelDraft, s: IpIntelSettings): boolean {
+    if (s.source === "env") return false;
+    return !(s.configured && s.source === "dashboard") || d.replacing;
+  }
+
+  static validate(d: IpIntelDraft, s: IpIntelSettings): Partial<Record<keyof IpIntelDraft, string>> {
+    const e: Partial<Record<keyof IpIntelDraft, string>> = {};
+    const days = d.maxAge.trim();
+    if (!/^\d{1,3}$/.test(days) || Number(days) < 1 || Number(days) > 365) e.maxAge = "Enter whole days from 1 to 365.";
+    if (IpIntelForm.wantsKey(d, s)) {
+      const key = d.key.trim();
+      if (!key && d.replacing) e.key = "Paste the new key, or keep the saved one.";
+      else if (key && !/^[A-Za-z0-9_-]{20,200}$/.test(key)) e.key = "That does not look like an AbuseIPDB key. Copy it from the API page of your AbuseIPDB account.";
+    }
+    return e;
+  }
+
+  /** The PUT body. The key is only sent when one was typed; leaving it out keeps the saved key. */
+  static toUpdate(d: IpIntelDraft, s: IpIntelSettings): IpIntelSettingsUpdate {
+    const key = d.key.trim();
+    return { max_age_days: Number(d.maxAge.trim()), ...(IpIntelForm.wantsKey(d, s) && key ? { api_key: key } : {}) };
+  }
+}
+
+const ABUSEIPDB_KEYS = "https://www.abuseipdb.com/account/api";
+
+function IpIntelSection() {
+  const api = useApi();
+  const q = useQuery({ queryKey: Reputation.SETTINGS, queryFn: () => api.ipIntelSettings() });
+  return (
+    <FormSection
+      id="abuseipdb"
+      title="AbuseIPDB"
+      description={
+        <>
+          Look up visitors' addresses in the request log and on the Bans page: how often they were reported for abuse, who runs the network, and whether they
+          are a Tor exit. A free key from the{" "}
+          <a href={ABUSEIPDB_KEYS} target="_blank" rel="noopener noreferrer">
+            API page of your AbuseIPDB account
+          </a>{" "}
+          is enough; answers are kept for a day so the daily limit goes a long way.
+        </>
+      }
+    >
+      {q.isPending ? (
+        <Loading label="Reading AbuseIPDB settings" />
+      ) : q.data ? (
+        <IpIntelEditor settings={q.data} />
+      ) : (
+        <ReadFailed error={q.error} what="AbuseIPDB settings" onRetry={() => void q.refetch()} />
+      )}
+    </FormSection>
+  );
+}
+
+function IpIntelEditor({ settings: s }: { settings: IpIntelSettings }) {
+  const api = useApi();
+  const qc = useQueryClient();
+  const editable = useAuth().can("settings", "edit");
+  const [d, setD] = useState<IpIntelDraft>(() => IpIntelForm.fromSettings(s));
+  const [errors, setErrors] = useState<Partial<Record<keyof IpIntelDraft, string>>>({});
+  const [message, setMessage] = useState<string | null>(null);
+  const edit = (patch: Partial<IpIntelDraft>) => {
+    setMessage(null);
+    setD((x) => ({ ...x, ...patch }));
+  };
+  /** Keeps the new answer, forgets the typed key, and lets open reputation panels ask again with the new settings. */
+  const store = (next: IpIntelSettings, text: string) => {
+    qc.setQueryData(Reputation.SETTINGS, next);
+    void qc.invalidateQueries({ queryKey: Reputation.LOOKUPS });
+    setD(IpIntelForm.fromSettings(next));
+    setErrors({});
+    setMessage(text);
+  };
+  const save = useMutation({
+    mutationFn: (body: IpIntelSettingsUpdate) => api.updateIpIntelSettings(body),
+    onMutate: () => setMessage(null),
+    onSuccess: (next) => store(next, "AbuseIPDB settings saved."),
+  });
+  const clear = useMutation({
+    mutationFn: () => api.updateIpIntelSettings({ api_key: null }),
+    onMutate: () => setMessage(null),
+    onSuccess: (next) => store(next, "The AbuseIPDB key is removed. Addresses are not looked up until you add a key again."),
+  });
+
+  function submit(e: FormEvent) {
+    e.preventDefault();
+    const found = IpIntelForm.validate(d, s);
+    setErrors(found);
+    if (Object.keys(found).length === 0) save.mutate(IpIntelForm.toUpdate(d, s));
+  }
+
+  const fromEnv = s.source === "env";
+  const hint = s.key_hint ? <> (key ending <span className="mono">{s.key_hint}</span>)</> : null;
+  return (
+    <div className="stack">
+      <div className="row">
+        {s.configured ? <Badge tone="ok">On</Badge> : <Badge>Off</Badge>}
+        <span>
+          {!s.configured
+            ? "No key is set, so addresses are not looked up."
+            : fromEnv
+              ? <>Using the key from the server environment{hint}.</>
+              : <>Using the key saved here{hint}.</>}
+        </span>
+      </div>
+
+      {!editable && <ReadOnlyNote area="settings" />}
+      {message && <Banner tone="ok">{message}</Banner>}
+      {Object.keys(errors).length > 0 && <Banner tone="bad">Fix the highlighted fields.</Banner>}
+      <ErrorNote error={save.error || clear.error} />
+
+      <form className="stack" onSubmit={submit} noValidate>
+        <fieldset className="editable stack" disabled={!editable}>
+          {fromEnv ? (
+            <div className="field">
+              <span className="lbl" id="abuseipdb-key-label">API key</span>
+              <div className="row" role="group" aria-labelledby="abuseipdb-key-label">
+                <Badge tone="ok">Saved</Badge>
+                <span className="hint">Set by ABUSEIPDB_API_KEY in the server environment, so change it there. A key saved in the dashboard is not used while that is set.</span>
+              </div>
+            </div>
+          ) : !IpIntelForm.wantsKey(d, s) ? (
+            <div className="field">
+              <span className="lbl" id="abuseipdb-key-label">API key</span>
+              <div className="row" role="group" aria-labelledby="abuseipdb-key-label">
+                <Badge tone="ok">Saved</Badge>
+                <span className="hint">Never shown again; only its last characters are.</span>
+                <button type="button" className="small" onClick={() => edit({ replacing: true, key: "" })}>
+                  Replace key
+                </button>
+                {editable && (
+                  <ConfirmButton label="Clear key" confirmLabel="Confirm clear" disabled={clear.isPending} onConfirm={() => clear.mutate()} />
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="row form-row">
+              <TextField
+                label="API key"
+                type="password"
+                autoComplete="off"
+                spellCheck={false}
+                value={d.key}
+                onChange={(key) => edit({ key })}
+                error={errors.key}
+                hint={s.configured ? "The new key replaces the saved one when you save." : "Leave empty to keep lookups off."}
+              />
+              {d.replacing && (
+                <button type="button" className="small" onClick={() => edit({ replacing: false, key: "" })}>
+                  Keep saved key
+                </button>
+              )}
+            </div>
+          )}
+          <TextField
+            label="Report age (days)"
+            inputMode="numeric"
+            value={d.maxAge}
+            onChange={(maxAge) => edit({ maxAge })}
+            error={errors.maxAge}
+            hint="Only reports from this many recent days count toward the score. 1 to 365."
+          />
+        </fieldset>
+        {editable && (
+          <div className="row">
+            <button type="submit" className="primary" disabled={save.isPending}>
+              {save.isPending ? "Saving…" : "Save AbuseIPDB settings"}
+            </button>
+          </div>
+        )}
+      </form>
     </div>
   );
 }

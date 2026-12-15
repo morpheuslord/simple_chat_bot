@@ -31,9 +31,12 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 COPY --from=widget /build/widget/dist/widget/ /opt/static/widget/
 COPY --from=widget /build/widget/dist/loader.js /opt/static/loader.js
 
-# Embedding model baked in so the runtime stays offline.
+# Embedding model baked in so the runtime stays offline. The download runs as root
+# and some cache files come out owner-only, so open the folder up for reading: the
+# app runs as uid 10001 and otherwise logs "Permission denied" on the tree cache.
 ENV HF_HOME=/opt/hf
-RUN /opt/venv/bin/python -c "from huggingface_hub import snapshot_download; snapshot_download('BAAI/bge-small-en-v1.5')"
+RUN /opt/venv/bin/python -c "from huggingface_hub import snapshot_download; snapshot_download('BAAI/bge-small-en-v1.5')" \
+    && chmod -R a+rX /opt/hf
 
 # ---- 3. cloudflared, for the console-tunnel service ----
 # The official release binary for the target architecture, checked against a
