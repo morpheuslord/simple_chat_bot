@@ -8,7 +8,7 @@ Every version lives in `pyproject.toml` (root, `core`, `api`, `worker`) and in
 `widget/package.json` and `dashboard/package.json`. The release workflow
 refuses a release whose tag does not match all of them.
 
-## [1.0.2] - Unreleased
+## [1.0.2] - 2026-12-15
 
 Collects changes until there is enough for a release. Version files stay at
 1.0.1 until then.
