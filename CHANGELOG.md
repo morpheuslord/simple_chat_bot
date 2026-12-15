@@ -8,7 +8,7 @@ Every version lives in `pyproject.toml` (root, `core`, `api`, `worker`) and in
 `widget/package.json` and `dashboard/package.json`. The release workflow
 refuses a release whose tag does not match all of them.
 
-## [1.0.0] - 2026-12-14
+## [1.0.0] - 2026-12-15
 
 ### Breaking changes
 - `SCB_DATA_DIR` must be set in `.env`. Compose no longer falls back to a
