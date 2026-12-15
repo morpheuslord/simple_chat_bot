@@ -21,7 +21,7 @@ class RunnerSettings(BaseModel):
     """Tunables for the loop. Defaults suit one small worker."""
 
     concurrency: int = Field(default=1, ge=1, le=8)
-    job_timeout_s: float = Field(default=1800.0, gt=0)
+    job_timeout_s: float = Field(default=3600.0, gt=0)
     poll_interval_s: float = Field(default=2.0, gt=0)
     shutdown_grace_s: float = Field(default=25.0, ge=0)
     extend_interval_s: float = Field(default=60.0, gt=0)

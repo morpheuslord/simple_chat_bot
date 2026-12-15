@@ -256,6 +256,9 @@ class AdminAppFactory:
     async def _lifespan(self, _app: FastAPI) -> AsyncIterator[None]:
         await asyncio.to_thread(self._uploads.prepare)
         await self._bootstrap.ensure_first_admin()
+        # Read the remote access settings once now, so the log says at startup
+        # whether the console domain is open because of the environment.
+        await self._remote_settings.current()
         try:
             yield
         finally:

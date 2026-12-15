@@ -16,6 +16,7 @@ const ago = (seconds: number) => new Date(Date.now() - seconds * 1000).toISOStri
 function remote(extra: Partial<RemoteAccess> = {}): RemoteAccess {
   return {
     enabled: false,
+    enabled_from_environment: false,
     console_domain: null,
     chat_domain: "chat.example.com",
     token_set: false,
@@ -130,7 +131,7 @@ describe("Remote access form logic", () => {
 
   it("describes the connector", () => {
     expect(connectorText(onRemote.connector)).toBe("Connected to Cloudflare (4 connections).");
-    expect(connectorText({ state: "not_deployed", connections: 0, detail: null, updated_at: null })).toMatch(/console-tunnel container/);
+    expect(connectorText({ state: "not_deployed", connections: 0, detail: null, updated_at: null })).toMatch(/docker compose logs console-tunnel/);
   });
 });
 
@@ -204,6 +205,73 @@ describe("Access and security: remote access", () => {
     await user.click(screen.getByRole("button", { name: "Save remote access" }));
     expect(await screen.findByText(/Remote access saved/)).toBeInTheDocument();
     expect(calls.find((c) => c.method === "PUT")?.body).toMatchObject({ enabled: true, console_domain: "console.example.com", tunnel_token: null });
+  });
+
+  describe("says where the on or off comes from", () => {
+    const fromEnv = { ...onRemote, console_domain_from_environment: true, token_from_environment: true };
+    const onByEnv = /On because CONSOLE_DOMAIN and CONSOLE_TUNNEL_TOKEN are set/;
+    const offHere = /Turned off here, so it stays off/;
+
+    it("on because of the environment: says why and that turning it off is remembered", async () => {
+      renderWithApi(<SecurityPage />, backend({ remote: { ...fromEnv, enabled_from_environment: true } }));
+      expect(await screen.findByText(onByEnv)).toHaveTextContent(/stays off, also after a restart/);
+      expect(screen.queryByText(offHere)).toBeNull();
+      expect(screen.getByRole("button", { name: "Turn off remote access" })).toBeInTheDocument();
+    });
+
+    it("turned off here with the environment set: says it stays off and how to undo it", async () => {
+      renderWithApi(<SecurityPage />, backend({ remote: { ...fromEnv, enabled: false } }));
+      expect(await screen.findByText(offHere)).toHaveTextContent(/Save remote access to turn it back on/);
+      expect(screen.queryByText(onByEnv)).toBeNull();
+      expect(screen.getByText("Saving turns remote access on.")).toBeInTheDocument();
+    });
+
+    it("turned on here: no note about the environment", async () => {
+      renderWithApi(<SecurityPage />, backend({ remote: fromEnv }));
+      expect(await screen.findByRole("button", { name: "Turn off remote access" })).toBeInTheDocument();
+      expect(screen.queryByText(onByEnv)).toBeNull();
+      expect(screen.queryByText(offHere)).toBeNull();
+    });
+
+    it.each([
+      ["only the domain", { console_domain_from_environment: true }],
+      ["only the token", { token_from_environment: true }],
+      ["neither", {}],
+    ])("off with %s in the environment: no note about the environment", async (_name, env) => {
+      renderWithApi(<SecurityPage />, backend({ remote: remote({ ...env, console_domain: "console.example.com" }) }));
+      expect(await screen.findByText("Saving turns remote access on.")).toBeInTheDocument();
+      expect(screen.queryByText(onByEnv)).toBeNull();
+      expect(screen.queryByText(offHere)).toBeNull();
+    });
+
+    it("an older API without the flag shows no note", async () => {
+      const older: Partial<RemoteAccess> = { ...fromEnv };
+      delete older.enabled_from_environment;
+      renderWithApi(<SecurityPage />, backend({ remote: older as RemoteAccess }));
+      expect(await screen.findByRole("button", { name: "Turn off remote access" })).toBeInTheDocument();
+      expect(screen.queryByText(onByEnv)).toBeNull();
+    });
+
+    it("turning off from the environment's default warns it sticks, sends enabled false, and then says it stays off", async () => {
+      const user = userEvent.setup();
+      const ra = { ...fromEnv, enabled_from_environment: true };
+      const { calls } = renderWithApi(<SecurityPage />, backend({ remote: ra, more: (m, p) => (p === "/system/remote-access" && m === "PUT" ? json(200, { ...ra, enabled: false, enabled_from_environment: false }) : undefined) }));
+      await user.click(await screen.findByRole("button", { name: "Turn off remote access" }));
+      const dialog = screen.getByRole("dialog", { name: "Turn off remote access?" });
+      expect(within(dialog).getByText(/stays off after a restart, even though CONSOLE_DOMAIN and CONSOLE_TUNNEL_TOKEN are set/)).toBeInTheDocument();
+      await user.click(within(dialog).getByRole("button", { name: "Turn off remote access" }));
+      expect(await screen.findByText(offHere)).toBeInTheDocument();
+      expect(screen.queryByText(onByEnv)).toBeNull();
+      expect(calls.find((c) => c.method === "PUT")?.body).toMatchObject({ enabled: false, console_domain: "console.example.com", tunnel_token: null });
+    });
+
+    it("the off dialog says nothing about the environment when it is not set there", async () => {
+      const user = userEvent.setup();
+      renderWithApi(<SecurityPage />, backend());
+      await user.click(await screen.findByRole("button", { name: "Turn off remote access" }));
+      const dialog = screen.getByRole("dialog", { name: "Turn off remote access?" });
+      expect(within(dialog).queryByText(/CONSOLE_DOMAIN/)).toBeNull();
+    });
   });
 
   it("runs Test connection and shows the fresh checks", async () => {

@@ -3,20 +3,23 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import AsyncIterator
 from typing import Any
 
 import httpx
 import pytest
 from pydantic import SecretStr
-from scb_api.admin import AdminAppFactory
+from scb_api.admin import AdminAppFactory, AdminConfig
 from scb_api.admin.ports import ConnectorStatus, DomainProbeResult, RemoteAccessRecord
+from scb_api.admin.security.remote import RemoteAccessSettings, RemoteAccessView
 from scb_api.admin.services.remote_access import (
     TOKEN_CONTEXT,
     CloudflaredLauncher,
     ConsoleTunnelSupervisor,
     HttpDomainProbe,
     MemoryRemoteAccessStore,
+    SqlRemoteAccessStore,
 )
 from scb_core.db.enums import AdminRole
 
@@ -386,6 +389,467 @@ class TestDomainProbe:
         assert result.status is None and result.error == "timed out"
 
 
+# ---- on by default when the environment sets up the console ----
+
+ENV_DOMAIN = "admin.example.org"
+# Both CONSOLE_DOMAIN and CONSOLE_TUNNEL_TOKEN set, as compose passes them to api-admin.
+ENV: dict[str, Any] = {"console_domain": ENV_DOMAIN, "console_tunnel_token_set": True}
+ONLY_DOMAIN: dict[str, Any] = {"console_domain": ENV_DOMAIN}
+ONLY_TOKEN: dict[str, Any] = {"console_tunnel_token_set": True}
+STORED_ON = RemoteAccessRecord(enabled=True, console_domain=CONSOLE, tunnel_token_sealed=b"x")
+STORED_OFF = RemoteAccessRecord(enabled=False, console_domain=CONSOLE, tunnel_token_sealed=b"x")
+
+
+def admin_config(**overrides: Any) -> AdminConfig:
+    return AdminConfig(environment="test", csrf_key=b"k" * 32, **overrides)
+
+
+class BrokenStore(MemoryRemoteAccessStore):
+    """A settings row that cannot be read while `broken`, like a database that is down."""
+
+    def __init__(self, record: RemoteAccessRecord | None = None) -> None:
+        super().__init__(record)
+        self.broken = True
+
+    async def load(self) -> RemoteAccessRecord:
+        if self.broken:
+            raise ConnectionError("the database is down")
+        return await super().load()
+
+
+class TestTheRule:
+    """A choice saved in the dashboard wins; until there is one, the environment decides."""
+
+    @pytest.mark.parametrize(
+        ("stored", "environment", "on"),
+        [
+            (None, True, True),
+            (None, False, False),
+            (True, True, True),
+            (True, False, True),
+            (False, True, False),
+            (False, False, False),
+        ],
+    )
+    def test_turned_on(self, stored: bool | None, environment: bool, on: bool) -> None:
+        assert RemoteAccessRecord(enabled=stored).turned_on(environment) is on
+
+    def test_a_new_record_has_no_choice_yet(self) -> None:
+        assert RemoteAccessRecord().enabled is None
+
+    @pytest.mark.parametrize(
+        ("config", "on"), [(ENV, True), (ONLY_DOMAIN, False), (ONLY_TOKEN, False), ({}, False)]
+    )
+    def test_no_choice_needs_both_environment_values(self, config: Any, on: bool) -> None:
+        view = RemoteAccessView.of(RemoteAccessRecord(), admin_config(**config))
+        assert view.enabled is on
+        assert view.enabled_from_environment is on
+
+    @pytest.mark.parametrize("config", [ENV, ONLY_DOMAIN, ONLY_TOKEN, {}])
+    @pytest.mark.parametrize("record", [STORED_ON, STORED_OFF], ids=["on", "off"])
+    def test_a_saved_choice_wins_and_is_never_flagged_as_the_environments(
+        self, record: RemoteAccessRecord, config: Any
+    ) -> None:
+        view = RemoteAccessView.of(record, admin_config(**config))
+        assert view.enabled is record.enabled
+        assert view.enabled_from_environment is False
+
+
+class TestStoredRow:
+    """Only a real true or false in the row is a choice; anything else means "never decided"."""
+
+    @pytest.mark.parametrize(
+        ("value", "enabled"),
+        [
+            ({"enabled": True}, True),
+            ({"enabled": False}, False),
+            # An older row saved from the dashboard with remote access left off,
+            # for example to store Access values: that was a choice, so it stays off.
+            (
+                {
+                    "enabled": False,
+                    "console_domain": CONSOLE,
+                    "tunnel_token_sealed": None,
+                    "access_team_domain": TEAM,
+                    "access_aud": AUD,
+                },
+                False,
+            ),
+            (None, None),  # no row
+            ({}, None),
+            ({"console_domain": CONSOLE}, None),
+            ({"enabled": None}, None),
+            ({"enabled": "yes"}, None),
+            ({"enabled": "true"}, None),
+            ({"enabled": "false"}, None),
+            ({"enabled": ""}, None),
+            ({"enabled": 1}, None),
+            ({"enabled": 0}, None),
+            ({"enabled": 1.0}, None),
+            ({"enabled": [True]}, None),
+            ({"enabled": {"on": True}}, None),
+            # Damaged rows: not an object at all.
+            ("enabled", None),
+            ([{"enabled": False}], None),
+            (42, None),
+            (True, None),
+            (False, None),
+        ],
+    )
+    def test_decode(self, value: Any, enabled: bool | None) -> None:
+        assert SqlRemoteAccessStore.decode(value).enabled is enabled
+
+    def test_damaged_fields_next_to_a_choice_keep_the_choice(self) -> None:
+        record = SqlRemoteAccessStore.decode(
+            {"enabled": False, "console_domain": 7, "tunnel_token_sealed": "%%not base64%%"}
+        )
+        assert record == RemoteAccessRecord(enabled=False)
+
+    @pytest.mark.parametrize("enabled", [True, False, None])
+    def test_encode_and_decode_keep_the_choice(self, enabled: bool | None) -> None:
+        record = RemoteAccessRecord(
+            enabled=enabled, console_domain=CONSOLE, tunnel_token_sealed=b"s"
+        )
+        encoded = SqlRemoteAccessStore.encode(record)
+        assert encoded["enabled"] is enabled
+        assert SqlRemoteAccessStore.decode(encoded) == record
+
+
+class TestSettingsInForce:
+    async def test_an_unreadable_row_counts_as_off_even_with_the_environment(self) -> None:
+        settings = RemoteAccessSettings(admin_config(**ENV), BrokenStore(), FakeClock())
+        view = await settings.current()
+        assert view.enabled is False and view.enabled_from_environment is False
+        # The domain is still known, so requests for it are recognised and refused.
+        assert view.is_console_host(ENV_DOMAIN)
+
+    async def test_a_failed_read_is_not_kept_and_the_next_one_recovers(self) -> None:
+        store = BrokenStore()
+        settings = RemoteAccessSettings(admin_config(**ENV), store, FakeClock())
+        assert (await settings.current()).enabled is False
+        store.broken = False  # the database is back
+        assert (await settings.current()).enabled is True
+
+    async def test_says_once_in_the_log_that_the_environment_turned_it_on(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        clock = FakeClock()
+        settings = RemoteAccessSettings(admin_config(**ENV), MemoryRemoteAccessStore(), clock)
+        with caplog.at_level(logging.INFO, logger="scb_api.admin.security.remote"):
+            await settings.current()
+            clock.advance(60)  # past the cache: read again
+            settings.invalidate()
+            await settings.current()
+        lines = [r for r in caplog.records if ENV_DOMAIN in r.getMessage()]
+        assert len(lines) == 1
+        assert lines[0].levelno == logging.INFO
+        assert "CONSOLE_DOMAIN and CONSOLE_TUNNEL_TOKEN" in lines[0].getMessage()
+
+    @pytest.mark.parametrize(
+        ("store", "config"),
+        [
+            (MemoryRemoteAccessStore(STORED_ON), ENV),
+            (MemoryRemoteAccessStore(STORED_OFF), ENV),
+            (MemoryRemoteAccessStore(), ONLY_DOMAIN),
+            (MemoryRemoteAccessStore(), ONLY_TOKEN),
+            (MemoryRemoteAccessStore(), {}),
+            (BrokenStore(), ENV),
+        ],
+        ids=["saved-on", "saved-off", "only-domain", "only-token", "neither", "unreadable"],
+    )
+    async def test_says_nothing_when_the_environment_did_not_decide(
+        self, caplog: pytest.LogCaptureFixture, store: MemoryRemoteAccessStore, config: Any
+    ) -> None:
+        settings = RemoteAccessSettings(admin_config(**config), store, FakeClock())
+        with caplog.at_level(logging.INFO, logger="scb_api.admin.security.remote"):
+            await settings.current()
+        assert not [r for r in caplog.records if r.levelno == logging.INFO]
+
+    async def test_the_line_is_written_at_startup(self, caplog: pytest.LogCaptureFixture) -> None:
+        h = Harness(**ENV)
+        build(h, MemoryRemoteAccessStore())
+        try:
+            with caplog.at_level(logging.INFO, logger="scb_api.admin.security.remote"):
+                async with h.app.router.lifespan_context(h.app):
+                    pass
+            assert any(
+                f"remote access is on for {ENV_DOMAIN}" in r.getMessage() for r in caplog.records
+            )
+        finally:
+            await h.close()
+
+    async def test_startup_survives_unreadable_settings(self) -> None:
+        h = Harness(**ENV)
+        build(h, BrokenStore())
+        try:
+            async with h.app.router.lifespan_context(h.app):
+                pass
+        finally:
+            await h.close()
+
+
+# The cases for the gate: (stored record, environment, whether console requests get through).
+GATE_CASES = [
+    pytest.param(RemoteAccessRecord(), ENV, True, id="no-row+both"),
+    pytest.param(RemoteAccessRecord(), ONLY_DOMAIN, False, id="no-row+domain-only"),
+    pytest.param(RemoteAccessRecord(), ONLY_TOKEN, False, id="no-row+token-only"),
+    pytest.param(RemoteAccessRecord(), {}, False, id="no-row+neither"),
+    pytest.param(STORED_ON, ENV, True, id="saved-on+env"),
+    pytest.param(STORED_ON, {}, True, id="saved-on+no-env"),
+    pytest.param(STORED_OFF, ENV, False, id="saved-off+env"),
+    pytest.param(STORED_OFF, {}, False, id="saved-off+no-env"),
+    pytest.param(SqlRemoteAccessStore.decode({"enabled": False}), ENV, False, id="old-off+env"),
+    pytest.param(SqlRemoteAccessStore.decode({"enabled": True}), ENV, True, id="old-on+env"),
+    pytest.param(
+        SqlRemoteAccessStore.decode({"enabled": True, "console_domain": CONSOLE}),
+        {},
+        True,
+        id="old-on+no-env",
+    ),
+    pytest.param(
+        SqlRemoteAccessStore.decode({"console_domain": CONSOLE}), ENV, True, id="old-missing+env"
+    ),
+    pytest.param(
+        SqlRemoteAccessStore.decode({"console_domain": CONSOLE}), {}, False, id="old-missing+no-env"
+    ),
+    pytest.param(SqlRemoteAccessStore.decode({"enabled": "yes"}), ENV, True, id="junk-yes+env"),
+    pytest.param(SqlRemoteAccessStore.decode({"enabled": "yes"}), {}, False, id="junk-yes+no-env"),
+    pytest.param(
+        SqlRemoteAccessStore.decode({"enabled": 1}), ONLY_TOKEN, False, id="junk-1+token-only"
+    ),
+    pytest.param(SqlRemoteAccessStore.decode({"enabled": None}), ENV, True, id="null+env"),
+    pytest.param(SqlRemoteAccessStore.decode(["damaged"]), ENV, True, id="damaged+env"),
+    pytest.param(SqlRemoteAccessStore.decode("damaged"), {}, False, id="damaged+no-env"),
+]
+
+
+class TestConsoleGate:
+    """The console route is let through or refused by the effective setting."""
+
+    @staticmethod
+    async def answer(h: Harness, **kw: Any) -> int:
+        r = await h.get("/auth/me", **kw)
+        if r.status_code == 403:
+            assert r.json()["error"]["code"] == "access_denied"
+        # 401 means the gate let it through and only the sign-in is missing.
+        assert r.status_code in {401, 403}, r.text
+        return r.status_code
+
+    @pytest.mark.parametrize(("record", "config", "through"), GATE_CASES)
+    async def test_console_route(
+        self, record: RemoteAccessRecord, config: Any, through: bool
+    ) -> None:
+        h = Harness(**config)
+        build(h, MemoryRemoteAccessStore(record))
+        await h.open()
+        try:
+            assert await self.answer(h, headers=CONSOLE_HEADERS) == (401 if through else 403)
+            assert await self.answer(h) == 401  # the local listener never changes
+        finally:
+            await h.close()
+
+    @pytest.mark.parametrize(
+        ("record", "through"),
+        [(RemoteAccessRecord(), True), (STORED_OFF, False), (STORED_ON, True)],
+        ids=["no-row", "saved-off", "saved-on"],
+    )
+    async def test_console_host_from_the_environment(
+        self, record: RemoteAccessRecord, through: bool
+    ) -> None:
+        h = Harness(**ENV)
+        build(h, MemoryRemoteAccessStore(record))
+        await h.open(f"https://{ENV_DOMAIN}")
+        try:
+            assert await self.answer(h) == (401 if through else 403)
+        finally:
+            await h.close()
+
+    async def test_unreadable_settings_fail_closed_on_the_console_only(self) -> None:
+        h = Harness(**ENV)
+        build(h, BrokenStore())
+        await h.open()
+        try:
+            assert await self.answer(h, headers=CONSOLE_HEADERS) == 403
+            assert await self.answer(h, headers={"Host": ENV_DOMAIN}) == 403
+            assert await self.answer(h) == 401
+        finally:
+            await h.close()
+
+
+class TestConsoleHostOnByEnvironment:
+    """Cookies and the Origin check on the console domain when only the environment turned it on."""
+
+    async def open(self, record: RemoteAccessRecord | None = None) -> Harness:
+        h = Harness(**ENV)
+        build(h, MemoryRemoteAccessStore(record))
+        await h.open(f"https://{ENV_DOMAIN}")
+        await h.add_admin()
+        return h
+
+    async def test_sign_in_gets_host_prefixed_secure_cookies(self) -> None:
+        h = await self.open()
+        try:
+            r = await h.post(
+                "/auth/login",
+                json={"email": "owner@example.com", "password": "correct horse battery staple"},
+                headers=CONSOLE_HEADERS,
+            )
+            assert r.status_code == 200, r.text
+            cookie = r.headers["set-cookie"]
+            assert cookie.startswith("__Host-scb_pending=")
+            assert "Secure" in cookie and "Path=/" in cookie and "Domain" not in cookie
+        finally:
+            await h.close()
+
+    async def test_origin_must_be_the_console_on_https(self) -> None:
+        h = await self.open()
+        try:
+            await h.sign_in()
+            for origin in (f"http://{ENV_DOMAIN}", "https://evil.example.net"):
+                headers = {**CONSOLE_HEADERS, "Origin": origin}
+                r = await h.post("/auth/logout", headers=headers)
+                assert r.status_code == 403 and r.json()["error"]["code"] == "csrf_failed"
+            headers = {**CONSOLE_HEADERS, "Origin": f"https://{ENV_DOMAIN}"}
+            assert (await h.post("/auth/logout", headers=headers)).status_code < 400
+        finally:
+            await h.close()
+
+    async def test_turned_off_the_console_host_sets_no_cookie(self) -> None:
+        h = await self.open(RemoteAccessRecord(enabled=False))
+        try:
+            r = await h.post(
+                "/auth/login",
+                json={"email": "owner@example.com", "password": "correct horse battery staple"},
+            )
+            assert r.status_code == 403 and r.json()["error"]["code"] == "access_denied"
+            assert "set-cookie" not in r.headers
+        finally:
+            await h.close()
+
+
+class TestTurningOffIsRemembered:
+    """The dashboard's "Turn off" is saved, wins over the environment and survives a restart."""
+
+    async def start(self, store: MemoryRemoteAccessStore, **config: Any) -> Harness:
+        h = Harness(**config)
+        build(
+            h,
+            store,
+            connector_status=FakeStatus(),
+            domain_probe=FakeProbe(DomainProbeResult(status=200, body="ok\n")),
+        )
+        await h.open()
+        await h.add_admin()
+        await h.sign_in()
+        return h
+
+    @staticmethod
+    def turn_off() -> dict[str, Any]:
+        # What the dashboard sends (RemoteForm.toDisable): the values shown, enabled false.
+        return {
+            "enabled": False,
+            "console_domain": ENV_DOMAIN,
+            "tunnel_token": None,
+            "access_team_domain": None,
+            "access_aud": None,
+        }
+
+    async def test_round_trip(self) -> None:
+        store = MemoryRemoteAccessStore()
+        h = await self.start(store, **ENV)
+        try:
+            out = (await h.get("/system/remote-access")).json()
+            assert out["enabled"] is True and out["enabled_from_environment"] is True
+            assert (await h.get("/auth/me", headers=CONSOLE_HEADERS)).status_code == 200
+
+            r = await h.put("/system/remote-access", json=self.turn_off())
+            assert r.status_code == 200, r.text
+            assert r.json()["enabled"] is False
+            assert r.json()["enabled_from_environment"] is False
+            assert store.record.enabled is False
+            assert h.audit.events[-1]["details"]["enabled"] is False
+            # Refused at once, without waiting for the cache.
+            assert (await h.get("/auth/me", headers=CONSOLE_HEADERS)).status_code == 403
+        finally:
+            await h.close()
+
+        # A restart with the same .env and the same row: still off.
+        h = await self.start(store, **ENV)
+        try:
+            out = (await h.get("/system/remote-access")).json()
+            assert out["enabled"] is False and out["enabled_from_environment"] is False
+            assert (await h.get("/auth/me", headers=CONSOLE_HEADERS)).status_code == 403
+
+            # Turning it back on is a saved choice too, no longer the environment's.
+            r = await h.put("/system/remote-access", json={**self.turn_off(), "enabled": True})
+            assert r.status_code == 200, r.text
+            assert r.json()["enabled"] is True
+            assert r.json()["enabled_from_environment"] is False
+            assert store.record.enabled is True
+        finally:
+            await h.close()
+
+    async def test_the_sql_encoding_of_the_saved_off_reads_back_as_off(self) -> None:
+        store = MemoryRemoteAccessStore()
+        h = await self.start(store, **ENV)
+        try:
+            await h.put("/system/remote-access", json=self.turn_off())
+        finally:
+            await h.close()
+        row = SqlRemoteAccessStore.encode(store.record)
+        assert row["enabled"] is False
+        reread = SqlRemoteAccessStore.decode(row)
+        assert RemoteAccessView.of(reread, admin_config(**ENV)).enabled is False
+
+    async def test_saving_other_fields_with_the_switch_on_keeps_it_on(self) -> None:
+        store = MemoryRemoteAccessStore()
+        h = await self.start(store, **ENV)
+        try:
+            body = {**self.turn_off(), "enabled": True, "access_team_domain": TEAM}
+            r = await h.put("/system/remote-access", json={**body, "access_aud": AUD})
+            assert r.status_code == 200, r.text
+            assert r.json()["enabled"] is True and store.record.enabled is True
+        finally:
+            await h.close()
+
+    async def test_checks_follow_the_effective_setting(self) -> None:
+        h = await self.start(MemoryRemoteAccessStore(), **ENV)
+        try:
+            checks = {c["id"]: c for c in (await h.get("/system/remote-access")).json()["checks"]}
+            # On by the environment: missing Access is a problem. The plain cloudflared
+            # connector never reports, so its check is "not checked" with a pointer to its logs.
+            assert checks["connector"]["state"] == "unknown"
+            assert "docker compose logs console-tunnel" in checks["connector"]["detail"]
+            assert checks["access"]["state"] == "warn"
+            await h.put("/system/remote-access", json=self.turn_off())
+            checks = {c["id"]: c for c in (await h.get("/system/remote-access")).json()["checks"]}
+            assert checks["connector"]["state"] == "unknown"
+            assert checks["connector"]["detail"] == "Remote access is off."
+            assert checks["access"]["state"] == "unknown"
+        finally:
+            await h.close()
+
+    @pytest.mark.parametrize("config", [ONLY_DOMAIN, ONLY_TOKEN, {}])
+    async def test_without_both_environment_values_it_starts_off(self, config: Any) -> None:
+        h = await self.start(MemoryRemoteAccessStore(), **config)
+        try:
+            out = (await h.get("/system/remote-access")).json()
+            assert out["enabled"] is False and out["enabled_from_environment"] is False
+        finally:
+            await h.close()
+
+    async def test_a_store_that_fails_on_read_is_an_error_not_a_guess(self) -> None:
+        store = BrokenStore()
+        store.broken = False
+        h = await self.start(store, **ENV)
+        try:
+            store.broken = True
+            r = await h.get("/system/remote-access")
+            assert r.status_code == 500
+        finally:
+            await h.close()
+
+
 # ---- the console-tunnel supervisor ----
 
 
@@ -540,3 +1004,58 @@ class TestSupervisor:
         assert TOKEN not in " ".join(launcher.argv())
         env = launcher.environment(TOKEN)
         assert env["TUNNEL_TOKEN"] == TOKEN and "APP_MASTER_KEY" not in env
+
+
+class TestSupervisorFollowsTheEnvironmentDefault:
+    """The old console-tunnel supervisor uses the same rule as the admin app."""
+
+    ENV_TOKEN = "eyJlbnYi" + "e" * 60
+
+    def supervisor(self, t: Tunnel, *, domain: bool = True, token: bool = True) -> None:
+        t.sup = ConsoleTunnelSupervisor(
+            t.store,
+            t.sealer,
+            t.status,
+            t.launcher,
+            t.readiness,
+            t.clock,
+            env_domain=ENV_DOMAIN if domain else None,
+            env_token=SecretStr(self.ENV_TOKEN) if token else None,
+            poll_s=10,
+        )
+
+    async def test_no_row_with_both_runs_the_environment_token(self) -> None:
+        t = Tunnel()
+        self.supervisor(t)
+        assert (await t.sup.step()).state == "connected"
+        assert [tok for tok, _ in t.launcher.started] == [self.ENV_TOKEN]
+
+    @pytest.mark.parametrize(("domain", "token"), [(True, False), (False, True), (False, False)])
+    async def test_no_row_without_both_stays_off(self, domain: bool, token: bool) -> None:
+        t = Tunnel()
+        self.supervisor(t, domain=domain, token=token)
+        assert (await t.sup.step()).detail == "Remote access is off."
+        assert t.launcher.started == []
+
+    async def test_a_saved_off_wins_and_stops_a_running_connector(self) -> None:
+        t = Tunnel()
+        self.supervisor(t)
+        await t.sup.step()
+        t.store.record = RemoteAccessRecord(enabled=False)
+        status = await t.sup.step()
+        assert (status.state, status.detail) == ("stopped", "Remote access is off.")
+        assert t.launcher.started[0][1].terminated
+
+    async def test_junk_in_the_row_counts_as_no_choice(self) -> None:
+        t = Tunnel()
+        self.supervisor(t)
+        t.store.record = SqlRemoteAccessStore.decode({"enabled": "yes"})
+        assert (await t.sup.step()).state == "connected"
+
+    async def test_unreadable_settings_leave_things_as_they_are(self) -> None:
+        t = Tunnel()
+        t.store = BrokenStore()
+        self.supervisor(t)
+        status = await t.sup.step()
+        assert status.state == "stopped" and t.launcher.started == []
+        assert status.detail == "Could not read the remote access settings."

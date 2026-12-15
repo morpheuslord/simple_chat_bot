@@ -133,13 +133,13 @@ export class RemoteForm {
 }
 
 const CONNECTOR_TEXT: Record<ConnectorState, string> = {
-  not_deployed: "The console tunnel service is not running in this install. Start the console-tunnel container, then test again.",
+  not_deployed: "The console-tunnel container does not report here. Check its logs (docker compose logs console-tunnel); the console domain check tests the whole path.",
   stopped: "Stopped. It starts when remote access is turned on.",
   starting: "Starting and connecting to Cloudflare.",
   connected: "Connected to Cloudflare.",
   error: "Cannot connect to Cloudflare.",
 };
-const CONNECTOR_TONE: Record<ConnectorState, "ok" | "warn" | "bad" | ""> = { not_deployed: "warn", stopped: "", starting: "warn", connected: "ok", error: "bad" };
+const CONNECTOR_TONE: Record<ConnectorState, "ok" | "warn" | "bad" | ""> = { not_deployed: "", stopped: "", starting: "warn", connected: "ok", error: "bad" };
 
 export function connectorText(c: RemoteAccess["connector"]): string {
   const base = CONNECTOR_TEXT[c.state] ?? "Connector state unknown.";
@@ -252,6 +252,8 @@ function RemoteAccessEditor({ ra }: { ra: RemoteAccess }) {
   }
 
   const tone = CONNECTOR_TONE[ra.connector.state] ?? "";
+  // Both set in the environment: remote access is on by default until someone turns it off here.
+  const envReady = ra.console_domain_from_environment && ra.token_from_environment;
   return (
     <div className="stack remote">
       <div className="remote-status">
@@ -259,6 +261,8 @@ function RemoteAccessEditor({ ra }: { ra: RemoteAccess }) {
           {ra.enabled ? <Badge tone="ok">On</Badge> : <Badge>Off</Badge>}
           <span>{ra.enabled && ra.console_domain ? <>The console answers on <span className="mono">{ra.console_domain}</span>.</> : "The console is only reachable on your network."}</span>
         </div>
+        {ra.enabled_from_environment && <p className="hint">On because CONSOLE_DOMAIN and CONSOLE_TUNNEL_TOKEN are set in the server environment. If you turn it off here, it stays off, also after a restart.</p>}
+        {envReady && !ra.enabled && <p className="hint">Turned off here, so it stays off even though CONSOLE_DOMAIN and CONSOLE_TUNNEL_TOKEN are set. Save remote access to turn it back on.</p>}
         <p className="connector-line" data-tone={tone || undefined}>
           <span className="check-dot" aria-hidden="true" />
           <span>
@@ -403,6 +407,7 @@ function RemoteAccessEditor({ ra }: { ra: RemoteAccess }) {
               through it is cut off.
             </p>
             <p className="muted">The console keeps working on its published port on your network, and the chat is not affected. Your settings are kept for next time.</p>
+            {envReady && <p className="muted">It stays off after a restart, even though CONSOLE_DOMAIN and CONSOLE_TUNNEL_TOKEN are set in the server environment.</p>}
             <ErrorNote error={off.error} />
           </div>
         </Modal>

@@ -36,7 +36,7 @@ flowchart TB
 | 8080 | `api-public` | the compose network, and the host on `PUBLIC_API_PORT` (default `8080`) |
 | 8081 | `api-admin` | the compose network only |
 | 8080 (container) | `dashboard`, local listener | the host on `DASHBOARD_BIND:DASHBOARD_PORT` (default `127.0.0.1:8090`) |
-| 8088 (container) | `dashboard`, console listener | the compose network only, used by `console-tunnel` |
+| 8088 (container) | `dashboard`, console listener | the host on `CONSOLE_BIND:CONSOLE_PORT` (default `127.0.0.1:8095`; set the LAN IP), used by `console-tunnel` |
 | 5432 | `postgres` | the compose network only |
 | 6379 | `redis` | the compose network only |
 
@@ -44,7 +44,7 @@ flowchart TB
 
 - **Cloudflare decides what is public.** The chat tunnel's only public hostname
   points at `http://api-public:8080`. The console tunnel's only public hostname
-  points at `http://dashboard:8088`. Because every service shares one network,
+  points at the console listener, `http://<CONSOLE_BIND>:<CONSOLE_PORT>`. Because every service shares one network,
   a connector could reach any of them, so never add other hostnames to either
   tunnel.
 - **Two host ports, both for local use.** The dashboard binds to `127.0.0.1` by
@@ -56,7 +56,7 @@ flowchart TB
   it.
 - **Two dashboard listeners.** Port 8080 is the local listener and strips any
   `CF-*` and `X-SCB-Route` headers, so nothing on your network can pretend to be
-  a console request. Port 8088 is not published on the host. Everything that
+  a console request. Port 8088 is published only on `CONSOLE_BIND` (the LAN IP, never public). Everything that
   arrives there counts as a console request: it is refused while remote access
   is off, and needs a Cloudflare Access token when Access is set.
 - **Outbound traffic.** `api-public` and `api-admin` call LLM providers and

@@ -75,6 +75,9 @@ class RemoteAccessCheck(ApiModel):
 
 class RemoteAccessOut(ApiModel):
     enabled: bool
+    # On only because CONSOLE_DOMAIN and CONSOLE_TUNNEL_TOKEN are set and no
+    # owner has turned it off; turning it off is saved and wins from then on.
+    enabled_from_environment: bool
     console_domain: str | None
     console_domain_from_environment: bool
     chat_domain: str

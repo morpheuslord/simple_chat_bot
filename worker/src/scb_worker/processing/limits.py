@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from typing import Self
+
+from pydantic import BaseModel, Field, model_validator
 
 
 class ProcessingLimits(BaseModel):
@@ -22,10 +24,17 @@ class ProcessingLimits(BaseModel):
     max_table_columns: int = Field(default=500, gt=0)
     max_cell_chars: int = Field(default=2000, gt=0)
     rows_per_chunk_max: int = Field(default=50, gt=0)
-    # Time Docling may spend on one document, all of its OCR passes together, counted from
-    # when conversion starts. A long scanned PDF on a small CPU-only server needs most of
-    # this. WORKER_DOCUMENT_TIMEOUT_S sets it, kept well inside WORKER_JOB_TIMEOUT_S.
+    # Time Docling may spend on one document, all of its passes together, counted from when
+    # conversion starts: `document_timeout_s` for any document, plus
+    # `document_timeout_per_page_s` for each PDF page, never more than
+    # `max_document_timeout_s`. A fixed limit cannot suit both a 3-page letter and a
+    # 300-page manual, so the allowance grows with the page count.
+    # WORKER_DOCUMENT_TIMEOUT_S and WORKER_DOCUMENT_TIMEOUT_PER_PAGE_S set the first two.
+    # The worker sets the ceiling from WORKER_JOB_TIMEOUT_S, so the rest of the job still
+    # fits after the slowest conversion it allows.
     document_timeout_s: float = Field(default=1200.0, gt=0, allow_inf_nan=False)
+    document_timeout_per_page_s: float = Field(default=6.0, ge=0, allow_inf_nan=False)
+    max_document_timeout_s: float = Field(default=2700.0, gt=0, allow_inf_nan=False)
     max_images_per_source: int = Field(default=200, gt=0)
     min_image_side_px: int = Field(default=48, gt=0)
     # Rendered PDF pages kept as page images (they count towards max_images_per_source).
@@ -35,6 +44,24 @@ class ProcessingLimits(BaseModel):
     page_image_scale: float = Field(default=1.5, gt=0, le=4)
     page_image_max_width: int = Field(default=1000, ge=100)
     page_image_quality: int = Field(default=80, ge=30, le=95)
+
+    @model_validator(mode="after")
+    def _ceiling_covers_the_base(self) -> Self:
+        """A ceiling below the base allowance would quietly overrule it, so refuse it."""
+        if self.max_document_timeout_s < self.document_timeout_s:
+            raise ValueError(
+                f"max_document_timeout_s ({self.max_document_timeout_s:g} s) must be at least "
+                f"document_timeout_s ({self.document_timeout_s:g} s)."
+            )
+        return self
+
+    def document_timeout_for(self, pages: int) -> float:
+        """Seconds Docling may spend on a document with this many pages.
+
+        Formats without pages (and PDFs that could not be counted) pass 0 and get the base.
+        """
+        allowance = self.document_timeout_s + self.document_timeout_per_page_s * max(pages, 0)
+        return min(allowance, self.max_document_timeout_s)
 
 
 class ChunkingSettings(BaseModel):
@@ -64,6 +91,9 @@ class PdfOcrPolicy(BaseModel):
     # pass is cheaper.
     max_ocr_runs: int = Field(default=4, ge=1)
     full_ocr_share: float = Field(default=0.5, gt=0, le=1)
+    # Longest single Docling pass. A 188-page manual becomes a handful of passes, each
+    # with its own log line, instead of one silent half hour.
+    max_pages_per_pass: int = Field(default=40, ge=1)
 
 
 class HtmlSettings(BaseModel):

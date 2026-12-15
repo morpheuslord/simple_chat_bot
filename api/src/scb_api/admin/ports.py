@@ -199,13 +199,28 @@ class RecoveryCodeStore(Protocol):
 
 @dataclass
 class RemoteAccessRecord:
-    """The stored remote access settings (the `remote_access` row in `settings`)."""
+    """The stored remote access settings (the `remote_access` row in `settings`).
 
-    enabled: bool = False
+    `enabled` is True or False once an owner has saved a choice in the
+    dashboard, and None while nobody has (no row yet, or a row without a
+    yes/no in it).
+    """
+
+    enabled: bool | None = None
     console_domain: str | None = None
     tunnel_token_sealed: bytes | None = None
     access_team_domain: str | None = None
     access_aud: str | None = None
+
+    def turned_on(self, environment_configured: bool) -> bool:
+        """Whether remote access is on.
+
+        A choice saved in the dashboard always wins, so turning it off sticks
+        across restarts. Until someone makes that choice, it is on exactly when
+        the environment sets up the console (`environment_configured`: both
+        CONSOLE_DOMAIN and CONSOLE_TUNNEL_TOKEN are set).
+        """
+        return environment_configured if self.enabled is None else self.enabled
 
 
 class SettingRowStore[RecordT](Protocol):

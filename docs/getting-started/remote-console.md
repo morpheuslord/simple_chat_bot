@@ -8,22 +8,27 @@ touched and never learns about the console. Local access keeps working the
 whole time.
 
 ```
- Your browser ── Cloudflare Access ── console tunnel ──► dashboard:8088 ──► api-admin
- (console.example.com)  (optional)    (console-tunnel service)   (console listener)
+ Your browser ── Cloudflare Access ── console tunnel ──► LAN-IP:8095 ──► dashboard:8088 ──► api-admin
+ (console.example.com)  (optional)    (console-tunnel service)               (console listener)
 
  Visitors ────── Cloudflare ───────── chat tunnel ─────► api-public:8080
  (chat.example.com)                   (cloudflared service)
 ```
 
-- The `console-tunnel` service is part of the compose stack. It stays idle
-  until you turn remote access on, then runs `cloudflared` with the token,
-  restarts it when you change the settings, and stops it when you turn
-  remote access off.
-- The token comes from `CONSOLE_TUNNEL_TOKEN` in `.env`, or you paste it in
-  the dashboard. A pasted token is stored sealed (encrypted with a key derived
-  from `APP_MASTER_KEY`) in the database. Either way it is never shown again.
-- The dashboard's port 8088 exists only for this tunnel and is never published
-  on the host. Everything that arrives there is treated as a console request:
+- The `console-tunnel` service is a plain `cloudflare/cloudflared` container
+  in the compose stack, like the chat tunnel. It stays connected all the time;
+  whether remote access is on decides whether the console answers.
+- With both `CONSOLE_DOMAIN` and `CONSOLE_TUNNEL_TOKEN` set in `.env`, remote
+  access is **on by default**. Once an owner turns it off (or on) in the
+  dashboard, that choice is saved and wins over the default, also after a
+  restart.
+- The token comes from `CONSOLE_TUNNEL_TOKEN` in `.env` only. Compose refuses
+  to start without it; delete the `console-tunnel` service if you don't use
+  the remote console.
+- The dashboard's port 8088 exists only for this tunnel. Compose publishes it
+  on `CONSOLE_BIND:CONSOLE_PORT` (default `127.0.0.1:8095`); set `CONSOLE_BIND`
+  to the host's LAN IP, never a public address. Everything that arrives there
+  is treated as a console request:
   the admin API refuses it while remote access is off, and when Access is set
   it also needs a valid Cloudflare Access token. Port 8080, your local
   listener, strips any `CF-*` and `X-SCB-Route` headers, so nothing on your
@@ -36,9 +41,9 @@ them.
 
 - The stack runs and you can sign in on your network, for example at
   `http://127.0.0.1:8090`.
-- `docker compose ps` lists `console-tunnel` as running. If it is missing, your
-  `compose.yaml` is older than 1.0.0: download the release's file and run
-  `docker compose up -d`.
+- `CONSOLE_TUNNEL_TOKEN`, `CONSOLE_BIND` (the host's LAN IP) and, if you
+  like, `CONSOLE_DOMAIN` are set in `.env`, and `docker compose ps` lists
+  `console-tunnel` as running.
 - Your domain is on Cloudflare, the same as for the chat tunnel.
 - Two-factor sign-in is set up for your account, and you have
   [recovery codes](../dashboard/security.md#recovery-codes).
@@ -50,7 +55,8 @@ them.
 2. Name it, for example `scb-console`. This must be a second tunnel, not the
    chat tunnel.
 3. On the install step, copy the token: the long text after `--token` in the
-   install command. Do not install a connector; the stack runs one for you.
+   install command, and put it in `CONSOLE_TUNNEL_TOKEN` in `.env`. Do not
+   install a connector; the stack's `console-tunnel` service is the connector.
 
 ## 2. Give it one public hostname
 
@@ -61,11 +67,12 @@ call it a published application route.
 |---|---|
 | Subdomain / domain | `console` / `<your domain>` |
 | Service type | HTTP |
-| URL | `dashboard:8088` |
+| URL | `192.168.1.40:8095` (your `CONSOLE_BIND`:`CONSOLE_PORT`) |
 
-The service is `http://dashboard:8088` and nothing else. `dashboard` is the
-service name on the compose network, so the connector reaches it directly. Do
-not route it to `dashboard:8080` (the local listener) or to `api-admin`, and do
+The service is the console listener on the host, for example
+`http://192.168.1.40:8095`, and nothing else. Using the host's LAN address
+means the connector does not depend on Docker's service-name lookup. Do not
+route it to the local listener (`DASHBOARD_PORT`) or to `api-admin`, and do
 not add this hostname to the chat tunnel.
 
 ## 3. Protect it with Cloudflare Access (optional, recommended)
@@ -85,7 +92,28 @@ allow ever see its sign-in page. You can skip this step and add it later.
 
 The console's own sign-in and two-factor still apply on top of Access.
 
-## 4. Turn it on in the dashboard
+## 4. Turn it on
+
+### With `CONSOLE_DOMAIN` in `.env` (on by default)
+
+If `.env` sets both `CONSOLE_DOMAIN` and `CONSOLE_TUNNEL_TOKEN`, there is
+nothing to switch on: after `docker compose up -d`, console requests are
+accepted. `docker logs` for `api-admin` shows one line at startup that says
+so:
+
+```
+remote access is on for console.example.com: CONSOLE_DOMAIN and CONSOLE_TUNNEL_TOKEN are set and it has not been turned off in the dashboard
+```
+
+**Access and security** shows remote access as **On**, with a note that it
+comes from the environment. To add Cloudflare Access values there, fill them
+in and press **Save remote access**; that also saves "on" as your choice.
+
+This default only applies while nobody has made a choice. If remote access was
+turned off in the dashboard before, it stays off; press **Save remote access**
+to turn it on again.
+
+### Without `CONSOLE_DOMAIN` in `.env`
 
 Sign in on your local network (for example `http://127.0.0.1:8090`) and open
 **Access and security**. Under **Reach the console through Cloudflare**:
@@ -93,18 +121,17 @@ Sign in on your local network (for example `http://127.0.0.1:8090`) and open
 | Field | Value |
 |---|---|
 | Console domain | `console.example.com` (hostname only, no `https://`) |
-| Tunnel token | the token from step 1 |
 | Access team domain | `yourteam.cloudflareaccess.com` |
 | Access audience tag | the AUD tag from step 3 |
 
 Leave both Access fields empty if you skipped step 3. Fill both or neither.
 
-You can set the console domain and the token in `.env` instead (see the note
-below). Remote access is still turned on here.
+The tunnel token is not entered here: it comes from `CONSOLE_TUNNEL_TOKEN` in
+`.env` and the field shows as locked. You can set the console domain in `.env`
+too (see the note below), and then remote access is on by default.
 
-Press **Save remote access**. Saving turns remote access on, and
-`console-tunnel` starts the connector with your token. Give it a minute, then
-press **Test connection**.
+Press **Save remote access**. Saving turns remote access on, and console
+requests are accepted from then on. Press **Test connection**.
 
 !!! note "Access values from the environment"
     If `CF_ACCESS_TEAM_DOMAIN` and `CF_ACCESS_AUD` are set in `.env`, those win:
@@ -113,13 +140,13 @@ press **Test connection**.
     token. Entered in the dashboard instead, Access applies to console requests
     only and your local network keeps working without it.
 
-!!! note "Console domain and token from the environment"
-    Instead of typing them here, you can set `CONSOLE_DOMAIN` and
-    `CONSOLE_TUNNEL_TOKEN` in `.env`, then run `docker compose up -d`. Values
-    set there win: the console domain field and the tunnel token are locked
-    and say they are set by `CONSOLE_DOMAIN` or `CONSOLE_TUNNEL_TOKEN`. To
-    change them, edit `.env` and run `docker compose up -d` again. You still
-    press **Save remote access** to turn remote access on.
+!!! note "Console domain from the environment"
+    Instead of typing it here, you can set `CONSOLE_DOMAIN` in `.env`, then run
+    `docker compose up -d`. A value set there wins: the console domain field is
+    locked and says it is set by `CONSOLE_DOMAIN`. To change it, edit `.env`
+    and run `docker compose up -d` again. With `CONSOLE_TUNNEL_TOKEN` set as
+    well, remote access is then on without pressing **Save remote access**,
+    unless it was turned off in the dashboard before.
 
 ## 5. Read the checks
 
@@ -129,14 +156,11 @@ of them show **Not checked**.
 
 ### Tunnel connector
 
-Whether `console-tunnel` has a live connection to Cloudflare.
-
-| State | What it means | What to do |
-|---|---|---|
-| Working | Connected, with the number of connections. | Nothing. |
-| Needs a look | The connector is starting. | Wait a minute and test again. |
-| Not working, "not running" | The `console-tunnel` service is missing from your compose file or stopped. | Use the release's `compose.yaml`, then `docker compose up -d`. |
-| Not working, an error | Cloudflare refused the connector, usually a wrong or rotated token. | Copy the token again from the tunnel in Cloudflare and save it (or update `CONSOLE_TUNNEL_TOKEN` in `.env` if it is set there). Check `docker compose logs console-tunnel`. |
+The `console-tunnel` container is plain `cloudflared` and does not report to
+the console, so this check shows **Not checked** with a pointer to its logs.
+Use the **Console domain** check below, which tests the whole path, and
+`docker compose logs console-tunnel` (look for `Registered tunnel connection`)
+for the connector itself.
 
 ### Console domain
 
@@ -147,7 +171,7 @@ The console fetches `https://<console domain>/healthz` through Cloudflare.
 | Working | The domain answers through the tunnel, behind Access if you set it. | Nothing. |
 | Needs a look | You set Access, but the domain answers without an Access sign-in. | Make the Access application cover exactly this hostname. |
 | Not working, "could not reach" | No DNS record yet, or no public hostname on the tunnel. | Check step 2. A new record can take a few minutes. |
-| Not working, HTTP 502, 503 or 530 | Cloudflare could not reach the console through the tunnel. | Check the connector, and that the service is `http://dashboard:8088`. |
+| Not working, HTTP 502, 503 or 530 | Cloudflare could not reach the console through the tunnel. | Check `docker compose logs console-tunnel`, that the service is `http://<CONSOLE_BIND>:<CONSOLE_PORT>`, and that the host's firewall lets the connector reach that port. If more than one connector runs with this token, every one of them must reach that address. |
 | Not working, another status or a redirect | Something else answers on that hostname. | Remove other routes or redirect rules for the hostname. |
 
 ### Cloudflare Access
@@ -163,7 +187,7 @@ The console fetches `https://<console domain>/healthz` through Cloudflare.
 | State | What it means | What to do |
 |---|---|---|
 | Working | Sign-in cookies on the console domain are `Secure` and host-only. | Nothing. |
-| Not working | A console request did not arrive as HTTPS. | Run the dashboard image from the same release as the API, and route the hostname to port 8088, whose listener sets `X-Forwarded-Proto: https`. |
+| Not working | A console request did not arrive as HTTPS. | Run the dashboard image from the same release as the API, and route the hostname to `CONSOLE_PORT` (container port 8088), whose listener sets `X-Forwarded-Proto: https`. |
 | Not checked | No console domain is set yet. | Save one. |
 
 When the checks are working, open `https://console.example.com`, pass the
@@ -171,14 +195,20 @@ Access sign-in if you set it, then sign in to the console as usual.
 
 ## Turn it off
 
-Open **Access and security** and press **Turn off remote access**. The
-connector stops within a few seconds and console requests are refused at once.
+Open **Access and security** and press **Turn off remote access**. Console
+requests are refused at once. The connector stays connected; stop it with
+`docker compose stop console-tunnel` if you want it gone too.
 The chat is not affected, and your settings are kept for next time, so turning
 it on again needs only **Save remote access**.
 
+Turning it off is saved, so it also wins over the default from
+`CONSOLE_DOMAIN` and `CONSOLE_TUNNEL_TOKEN`: remote access stays off after
+`docker compose up -d` or a restart, and the dashboard says it was turned off
+there. Leaving `.env` as it is does not turn it back on.
+
 To remove it completely, also delete the console tunnel and the Access
-application in Cloudflare. The old token stays sealed in the database, but a
-deleted tunnel makes it useless.
+application in Cloudflare, remove the `console-tunnel` service from
+`compose.yaml` and `CONSOLE_TUNNEL_TOKEN` from `.env`.
 
 ## Local access stays
 

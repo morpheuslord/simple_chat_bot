@@ -1,16 +1,19 @@
 # Cloudflare setup
 
-The stack uses two Cloudflare Tunnels, each with its own token and its own
-public hostname.
+The stack uses two Cloudflare Tunnels, each run by its own plain
+`cloudflare/cloudflared` container with its own token and its own public
+hostname.
 
 | Tunnel | Compose service | Token lives in | Public hostname | Service URL |
 |---|---|---|---|---|
 | Chat (required) | `cloudflared` | `TUNNEL_TOKEN` in `.env` | `chat.example.com` | `http://api-public:8080` |
-| Console (optional) | `console-tunnel` | `CONSOLE_TUNNEL_TOKEN` in `.env`, or pasted in the dashboard (stored sealed) | `console.example.com` | `http://dashboard:8088` |
+| Console (optional) | `console-tunnel` | `CONSOLE_TUNNEL_TOKEN` in `.env` | `console.example.com` | `http://<CONSOLE_BIND>:<CONSOLE_PORT>`, for example `http://192.168.1.40:8095` |
 
-Both run on the stack's default compose network, so Cloudflare reaches each
-service by its compose name (`api-public`, `dashboard`). The dashboard's port
-8088 is never published on the host; only the console tunnel uses it.
+The chat tunnel reaches `api-public` by its compose name. The console tunnel
+reaches the dashboard's console listener (container port 8088) where compose
+publishes it on the host, `CONSOLE_BIND:CONSOLE_PORT`. Set `CONSOLE_BIND` to
+the host's LAN IP, never a public address: that listener treats every request
+as coming through Cloudflare.
 
 ## 1. Create the chat tunnel
 
@@ -74,23 +77,28 @@ that port:
 
 1. Create a second tunnel (for example `scb-console`) and copy its token.
 2. Give it one public hostname, for example `console.example.com`, with
-   service type HTTP and URL `dashboard:8088` (that is, `http://dashboard:8088`).
+   service type HTTP and URL `<CONSOLE_BIND>:<CONSOLE_PORT>`, for example
+   `192.168.1.40:8095` (that is, `http://192.168.1.40:8095`).
    Skip the connector install step: the `console-tunnel` service runs
-   cloudflared with the token from step 4.
+   cloudflared with this token.
 3. Create a Cloudflare Access application for that hostname with an allow
    policy for your own identity only.
-4. Give the stack the console domain and the tunnel token, one of two ways:
-   - in `.env`: set `CONSOLE_DOMAIN` and `CONSOLE_TUNNEL_TOKEN` (and
-     optionally `CF_ACCESS_TEAM_DOMAIN` and `CF_ACCESS_AUD`), then
-     `docker compose up -d`. Values set here win and show as locked in the
-     dashboard.
-   - in the dashboard: open Settings, Access and security and paste the
-     console domain, the tunnel token, the Access team domain and the
-     application's audience (AUD) tag.
-5. In the dashboard, open Settings, Access and security, turn remote access on
-   and save. Remote access is only switched on there, even when the values come
-   from `.env`. The connector check on that page shows whether the tunnel
-   connected.
+4. Set `CONSOLE_TUNNEL_TOKEN` in `.env` and run `docker compose up -d`. The
+   token is read only from `.env`: the `console-tunnel` container is plain
+   cloudflared and cannot use a token pasted in the dashboard. Set the console
+   domain and the Access values (`CONSOLE_DOMAIN`, `CF_ACCESS_TEAM_DOMAIN`,
+   `CF_ACCESS_AUD`) in `.env` too, or enter them in the dashboard under
+   Settings, Access and security; values in `.env` win and show as locked.
+5. With both `CONSOLE_DOMAIN` and `CONSOLE_TUNNEL_TOKEN` in `.env`, remote
+   access is on by default and api-admin logs a line saying so at startup.
+   Otherwise turn it on in the dashboard (Settings, Access and security). A
+   choice saved there, on or off, wins over the default, also after restarts.
+   The tunnel itself stays connected either way; while remote access is off,
+   the admin API refuses every request that comes through it. Use **Test
+   connection** on that page to check the console domain answers through the
+   tunnel. The "Tunnel connector" line shows "Not checked": the plain
+   cloudflared container does not report there, so read
+   `docker compose logs console-tunnel` instead.
 
 The full walk-through, including what each status check means, is in
 `docs/getting-started/remote-console.md`.
