@@ -513,9 +513,17 @@ describe("accessibility and keyboard", () => {
     launcher.click();
     expect(launcher.getAttribute("aria-expanded")).toBe("true");
     expect(document.activeElement).toBe(h.host.querySelector("textarea"));
-    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
-    expect(h.host.querySelector<HTMLElement>(".scb-panel")?.hidden).toBe(true);
-    expect(document.activeElement).toBe(launcher);
+    // jsdom has matchMedia (no reduced motion), so the panel folds away first.
+    vi.useFakeTimers();
+    try {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+      expect(launcher.getAttribute("aria-expanded")).toBe("false");
+      expect(document.activeElement).toBe(launcher);
+      vi.runOnlyPendingTimers();
+      expect(h.host.querySelector<HTMLElement>(".scb-panel")?.hidden).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("Enter sends, Shift+Enter does not", async () => {
@@ -550,8 +558,14 @@ describe("accessibility and keyboard", () => {
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
     expect(h.host.querySelector(".scb-lightbox")).toBeNull();
     expect(h.host.querySelector<HTMLElement>(".scb-panel")?.hidden).toBe(false);
-    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
-    expect(h.host.querySelector<HTMLElement>(".scb-panel")?.hidden).toBe(true);
+    vi.useFakeTimers();
+    try {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+      vi.runOnlyPendingTimers();
+      expect(h.host.querySelector<HTMLElement>(".scb-panel")?.hidden).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

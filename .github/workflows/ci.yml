@@ -209,10 +209,15 @@ jobs:
         run: >-
           uv export --locked --all-packages --no-dev --no-emit-workspace
           --format requirements-txt --output-file "$RUNNER_TEMP/requirements.txt"
+      # GHSA-rr9w-vmjp-9cg9 (CVE-2026-137940): a crash in Pillow's ImageMath
+      # divide/modulo. Pillow 13.0.0 is the newest release and has no fix yet.
+      # Nothing here or in the locked dependencies imports ImageMath, so the
+      # flaw can't be reached. Remove this ignore once a fixed Pillow is locked.
       - name: pip-audit
         run: >-
           uvx --from "pip-audit==2.10.1" pip-audit
           --disable-pip --progress-spinner off
+          --ignore-vuln GHSA-rr9w-vmjp-9cg9
           --requirement "$RUNNER_TEMP/requirements.txt"
 
   node-audit:
