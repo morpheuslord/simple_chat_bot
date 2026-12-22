@@ -209,8 +209,16 @@ describe("WidgetStage", () => {
     fireEvent.click(doc().querySelector(".scb-launcher")!);
     expect(onState).toHaveBeenLastCalledWith("open");
     s.show(content(), view({ state: "open" }));
-    fireEvent.click(doc().querySelector(".scb-close")!);
-    expect(onState).toHaveBeenLastCalledWith("launcher");
+    // jsdom has matchMedia (no reduced motion), so the widget reports the
+    // close once its fold-away animation timer has run.
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(doc().querySelector(".scb-close")!);
+      vi.runOnlyPendingTimers();
+      expect(onState).toHaveBeenLastCalledWith("launcher");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("answers a typed message with a preview note instead of sending it", () => {
