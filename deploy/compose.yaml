@@ -141,7 +141,7 @@ services:
       - "${CONSOLE_BIND:-127.0.0.1}:${CONSOLE_PORT:-8095}:8088"
 
   cloudflared:
-    image: cloudflare/cloudflared:2026.12.0
+    image: cloudflare/cloudflared:2026.12.2
     restart: unless-stopped
     command: ["tunnel", "--no-autoupdate", "run"]
     environment:
@@ -156,7 +156,7 @@ services:
   # dashboard (api-admin refuses console requests otherwise). Not using the
   # remote console? Delete this service.
   console-tunnel:
-    image: cloudflare/cloudflared:2026.12.0
+    image: cloudflare/cloudflared:2026.12.2
     restart: unless-stopped
     command: ["tunnel", "--no-autoupdate", "run"]
     environment:
